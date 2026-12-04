@@ -23,12 +23,15 @@
   --text:#182540; --muted:#64748f; --line:#e3eaf5;
   --ok:#12805c; --ok-bg:#e2f4ec; --bad:#cf3f57; --bad-bg:#fbe7ea; --warn:#a86e0a; --warn-bg:#faf0da;
   --info-bg:#e9effd; --info-line:#c7d6fa;
-  --r-sm:10px; --radius:18px; --r-lg:24px;
+  /* v25 design tokens: ONE spacing scale (4/8/12/16/24/32), ONE card radius
+     (16px) and ONE soft card shadow level, applied across every shell. */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
+  --r-sm:10px; --radius:16px; --r-lg:24px;
   --shadow:0 1px 3px rgba(16,39,94,.05),0 12px 32px rgba(16,39,94,.08);
   --shadow-sm:0 1px 3px rgba(16,39,94,.06),0 4px 14px rgba(16,39,94,.05);
 }
 *{box-sizing:border-box} html{direction:rtl}
-body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px}
+body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px}
 a{color:var(--royal)}
 header.top{background:var(--royal);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(16,39,94,.22)}
 header.top .logo img{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
@@ -36,7 +39,8 @@ header.top .logo img{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
 .logo small{display:block;font-size:11px;font-weight:400;color:#d3e0fd}
 header.top .spacer{flex:1}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
-button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px}
+button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
+button:active{transform:scale(.98)}
 .btn{background:var(--royal);color:#fff}.btn:hover{background:var(--royal-dark)}
 /* Primary actions: solid royal blue (the old cyan→blue gradient is retired) */
 .btn-accent{background:var(--royal);color:#fff;font-weight:700;box-shadow:0 4px 14px rgba(29,78,216,.28)}
@@ -49,8 +53,11 @@ button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding
 .btn-ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
 .btn-ok{background:var(--ok);color:#fff}.btn-bad{background:var(--bad);color:#fff}
 .btn-sm{padding:6px 12px;font-size:12.5px;border-radius:var(--r-sm);min-height:38px}
-main{max-width:1080px;margin:0 auto;padding:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:16px;box-shadow:var(--shadow)}
+main{max-width:1080px;margin:0 auto;padding:var(--sp-4)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:var(--sp-4);box-shadow:var(--shadow)}
+/* v25 micro-interactions: views fade-slide in on every render (150–250ms) */
+@keyframes viewIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+#app .card,#app .hero{animation:viewIn .22s ease both}
 .grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.g3{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow-sm)}
 .kpi b{font-size:24px;color:var(--royal)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
@@ -82,7 +89,7 @@ main:has(.login-wrap){background:var(--royal-soft)}
 .login-wrap{max-width:430px;margin:36px auto}
 .login-wrap .card{border-radius:var(--r-lg);border-color:var(--royal-line);box-shadow:0 18px 44px rgba(16,39,94,.16);padding:24px}
 .demo-accts{background:var(--royal-soft);color:var(--text);border:1px solid var(--royal-line);border-radius:var(--radius);padding:12px 14px;font-size:13px;line-height:1.9}
-h2{margin:4px 0 12px;font-size:20px;font-weight:800} h3{margin:10px 0 8px;font-size:15px}
+h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-size:15px;font-weight:700}
 .switch{display:flex;background:var(--royal-soft);border-radius:999px;padding:4px;gap:4px}
 .switch button{background:transparent;color:var(--royal-dark);padding:7px 16px;border-radius:999px;min-height:40px}
 .switch button.active{background:var(--royal);color:#fff}
@@ -125,7 +132,11 @@ h2{margin:4px 0 12px;font-size:20px;font-weight:800} h3{margin:10px 0 8px;font-s
    keeps its top .tabs (dense data work) and never renders .bottom-nav. */
 .bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:1080px;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(16,39,94,.10);display:flex;z-index:30;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 .bnav-btn{flex:1;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px 2px;min-height:54px;color:var(--muted);border-radius:12px;position:relative}
-.bnav-ic{font-size:20px;line-height:1.25}
+.bnav-ic{font-size:20px;line-height:1.25;display:flex}
+/* v25: navigation/menu icons are inline SVG (one stroke style, currentColor) */
+.ic{width:22px;height:22px;flex:none}
+.bnav-ic .ic{width:22px;height:22px}
+h2 .ic{width:20px;height:20px;vertical-align:-4px}
 .bnav-lb{font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
 .bnav-btn.active{color:var(--royal)}
 .bnav-btn.active::before{content:'';position:absolute;top:-7px;left:50%;transform:translateX(-50%);width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--royal)}
@@ -139,10 +150,16 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
 .hero{background:var(--royal);color:#fff;border-radius:var(--r-lg);padding:22px 20px;margin-bottom:14px;box-shadow:0 10px 28px rgba(16,39,94,.22)}
 .hero-greet{font-size:22px;font-weight:800}
 .hero-sub{color:#d3e0fd;margin:2px 0 14px;font-size:14px}
-.hero-search{display:flex;align-items:center;gap:10px;width:100%;background:#fff;color:var(--text);border-radius:999px;padding:14px 20px;font-size:16.5px;font-weight:700;min-height:56px;box-shadow:0 6px 18px rgba(16,39,94,.25);text-align:right}
-.hero-search-ic{font-size:18px}
+.hero-search{display:flex;align-items:center;gap:10px;width:100%;background:#fff;color:var(--text);border-radius:999px;padding:8px 10px 8px 20px;font-size:16.5px;font-weight:700;min-height:56px;box-shadow:0 6px 18px rgba(16,39,94,.25);text-align:right}
+.hero-search-main{flex:1;display:flex;align-items:center;gap:10px;cursor:pointer;padding:6px 0}
+.hero-search-ic{font-size:18px;display:flex;color:var(--royal)}
+.hero-search-ic .ic{width:20px;height:20px}
+/* v25: the «📅 لاحقاً» chip inside the pill — advance booking in one tap */
+.hero-later{background:var(--royal);color:#fff;border-radius:999px;padding:8px 16px;min-height:42px;font-weight:700;font-size:14px;flex:none;box-shadow:0 3px 10px rgba(29,78,216,.35)}
+.hero-later:hover{background:var(--royal-dark)}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
-.tile{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px 16px;box-shadow:var(--shadow-sm);cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px 16px;box-shadow:var(--shadow-sm);cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:transform .15s ease,box-shadow .2s ease}
+.tile:active{transform:scale(.98)}
 .tile-visual{font-size:40px;line-height:1.2}
 .tile b{font-size:17px;color:var(--royal-deep)}
 .tile span:last-child{color:var(--muted);font-size:12.5px}
@@ -160,7 +177,10 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
 .menu-sec{color:var(--royal-deep);font-size:14px;font-weight:800;margin:18px 0 4px}
 .menu-row{display:flex;align-items:center;gap:12px;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);border-radius:0;padding:12px 2px;min-height:52px;text-align:right;font-size:15px;color:var(--text)}
 .menu-row:last-child{border-bottom:none}
-.menu-ic{font-size:19px;width:27px;text-align:center;flex:none}
+.menu-ic{font-size:19px;width:27px;text-align:center;flex:none;display:flex;align-items:center;justify-content:center;color:var(--royal)}
+.menu-ic .ic{width:21px;height:21px}
+.menu-row{transition:background .18s ease}
+.menu-row:active{background:var(--royal-softer)}
 .menu-lb{flex:1;font-weight:600}
 .menu-val{color:var(--muted);font-size:13px;font-weight:700}
 .menu-chv{font-size:23px;color:var(--royal);font-weight:800;line-height:1;flex:none}
@@ -169,5 +189,41 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
    key no .barq-map element ever reaches the DOM and the app looks unchanged. */
 .map-block{margin:12px 0}
 .barq-map{height:230px;border-radius:var(--radius);border:1px solid var(--line);background:var(--royal-soft);overflow:hidden}
-@media(max-width:640px){ main{padding:10px} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} .bnav-lb{font-size:10px} .bnav-ic{font-size:18px} }
+@media(max-width:640px){ main{padding:var(--sp-4)} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} .bnav-lb{font-size:10px} .bnav-ic{font-size:18px} }
 footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
+/* ----- v25 components: filter chips, departure board, chat booking,
+   profile screen, empty states, skeleton loading ----- */
+.fchip{background:#fff;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;min-height:38px;font-size:13px;font-weight:700}
+.fchip.active{background:var(--royal);color:#fff;border-color:var(--royal)}
+.board-filters{margin-bottom:var(--sp-2)}
+.board-filters label{display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;font-weight:700}
+.board-filters select{width:auto;min-height:40px;padding:6px 10px}
+.board-chips{margin-bottom:var(--sp-3)}
+.plate{font-weight:800;color:var(--royal-deep);font-size:14.5px}
+.chat-log{display:flex;flex-direction:column;gap:var(--sp-2);margin-bottom:var(--sp-3)}
+.chat-msg{max-width:86%;padding:10px 14px;border-radius:16px;font-size:14px;line-height:1.6;animation:viewIn .2s ease both}
+.chat-msg.bot{background:var(--royal-softer);border:1px solid var(--info-line);align-self:flex-start;border-bottom-right-radius:4px}
+.chat-msg.me{background:var(--royal);color:#fff;align-self:flex-end;border-bottom-left-radius:4px}
+.chat-chips{display:flex;gap:var(--sp-2);flex-wrap:wrap;margin:var(--sp-2) 0}
+.chat-chip{min-height:42px;padding:8px 16px;font-size:14px}
+.chat-inputs{margin:var(--sp-2) 0}
+.pf-head{display:flex;flex-direction:column;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-2)}
+.pf-avatar{width:96px;height:96px;border-radius:50%;object-fit:cover;box-shadow:var(--shadow-sm)}
+.pf-initials{background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:700}
+.pf-name{font-size:18px;font-weight:700;color:var(--royal-deep)}
+.pf-photo-btn{cursor:pointer;display:inline-flex;align-items:center}
+.pf-rowwrap{border-bottom:1px solid var(--line)}
+.pf-row{border-bottom:none}
+.pf-editor{padding:2px 2px 12px}
+.empty-state{text-align:center;padding:var(--sp-5) var(--sp-4)}
+.empty-state .es-ic{width:56px;height:56px;margin:0 auto 10px;border-radius:50%;background:var(--royal-soft);color:var(--royal);display:flex;align-items:center;justify-content:center}
+.empty-state .es-ic .ic{width:28px;height:28px}
+.empty-state p{color:var(--muted);margin:0 0 14px;font-size:13.5px}
+/* Skeleton loading (initial app load while state syncs): shimmer cards in
+   the shape of the real content, replacing the old blank «جارٍ التحميل». */
+.skel{border-radius:var(--radius);background:#e6edfa;animation:skelPulse 1.15s ease-in-out infinite}
+@keyframes skelPulse{0%,100%{background:#e6edfa}50%{background:#f4f7fe}}
+.skel-hero{height:120px;margin-bottom:var(--sp-4)}
+.skel-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:var(--sp-4)}
+.skel-tile{height:96px}
+.skel-card{height:150px;margin-bottom:var(--sp-4)}
