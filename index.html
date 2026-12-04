@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BARQ – برق | نقل الركاب والأمانات بين المحافظات</title>
+<meta name="description" content="برق — منصة أردنية لتنظيم نقل الركاب والأمانات بين المفرق وعمّان والزرقاء وإربد والرمثا وجرش وعجلون">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta name="theme-color" content="#0a1f44">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="logo"><span class="bolt">⚡</span> BARQ <span style="color:var(--cyan)">برق</span>
+    <small>نقل الركاب والأمانات بين المحافظات — الأردن</small></div>
+  <div class="spacer"></div>
+  <div id="hdr-user"></div>
+</header>
+<main id="app"><p style="text-align:center;padding:40px">جارٍ التحميل…</p></main>
+<footer>BARQ – برق © 2026 — نسخة MVP v1 تجريبية. البيانات الأولية تجريبية وموسومة. الدفع عبر CliQ تحويل يدوي إلى الاسم المستعار الخاص ببرق وتؤكده الإدارة بعد الاستلام — لا يوجد تكامل CliQ تلقائي (API). الخرائط الحية والإشعارات تحتاج مزودي خدمة (انظر README).</footer>
+<script src="js/pricing.js"></script>
+<script src="js/dispatch.js"></script>
+<script src="js/analytics.js"></script>
+<script src="js/seed.js"></script>
+<script src="js/app.js"></script>
+<script>if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }</script>
+</body>
+</html>
