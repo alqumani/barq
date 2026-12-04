@@ -6,7 +6,7 @@
   const LS = 'barq_state_v1', SES = 'barq_session_v1';
   let state, session = JSON.parse(localStorage.getItem(SES) || 'null');
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
-             bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null };
+             bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null, rejectParcelId:null };
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
@@ -45,6 +45,16 @@
     // Migration: per-trip parcel acceptance (spec round 2026-12-04) — trips published
     // before the per-trip checkbox existed default to accepting parcels (display + storage)
     (state.trips||[]).forEach(t=>{ if (t.acceptsParcels===undefined) t.acceptsParcels = true; });
+    // Migration: driver parcel limits + uploaded images (final spec batch 2026-12-04) —
+    // defaults keep existing drivers unlimited (largest size, no weight cap, no photo)
+    state.users.forEach(u=>{ if (!u.driver) return;
+      if (u.driver.maxParcelSize===undefined) u.driver.maxParcelSize='large';
+      if (u.driver.maxParcelWeightKg===undefined) u.driver.maxParcelWeightKg=null;
+      if (u.driver.photo===undefined) u.driver.photo='';
+      if (u.driver.docs && u.driver.docs.images===undefined) u.driver.docs.images={ license:'', vehicleLicense:'', insurance:'' };
+    });
+    // Migration: parcel category + uploaded photo — older parcels default to a general parcel, no photo
+    (state.parcels||[]).forEach(p=>{ if(!p.category) p.category='طرد عام'; if(p.photo===undefined) p.photo=''; });
   }
   /* ----- Payment model (owner correction, 2026-12-04) -----
      Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
@@ -173,8 +183,91 @@
   function notify(userId, text){ if (!userId) return; if (!Array.isArray(state.notifications)) state.notifications = [];
     state.notifications.unshift({ id:uid('notification'), userId, text, at:nowISO(), read:false }); }
   function unreadNotifs(u){ return u ? (state.notifications||[]).filter(n=>n.userId===u.id && !n.read).length : 0; }
-  function statusAr(s){ return ({pending_dispatch:'بانتظار التوزيع',pending_quote:'بانتظار تسعيرة تقديرية',assigned:'بانتظار قبول السائق',accepted:'مقبول',completed:'مكتمل',cancelled:'ملغي',no_driver:'لا سائق متاح',open:'مفتوحة',full:'ممتلئة',done:'منتهية',pending:'قيد الانتظار',picked_up:'تم الاستلام',in_transit:'قيد النقل',delivered:'تم التسليم',active:'فعّال',expired:'منتهٍ'}[s]||s); }
+  function statusAr(s){ return ({pending_dispatch:'بانتظار التوزيع',pending_quote:'بانتظار تسعيرة تقديرية',assigned:'بانتظار قبول السائق',accepted:'مقبول',completed:'مكتمل',cancelled:'ملغي',no_driver:'لا سائق متاح',open:'مفتوحة',full:'ممتلئة',done:'منتهية',pending:'قيد الانتظار',picked_up:'تم الاستلام',in_transit:'قيد النقل',delivered:'تم التسليم',active:'فعّال',expired:'منتهٍ',rejected_suspicious:'مرفوضة — أمانة مشبوهة'}[s]||s); }
   const QUOTE_MSG = 'هذه المنطقة أبعد من 30 كم — التسعيرة تقديرية، ستتواصل معك الإدارة بسعر معتمد قبل التأكيد';
+  /* ---------- Final spec batch (owner «section 6» details + advance booking, 2026-12-04) ---------- */
+  const PARCEL_CATEGORIES = ['وثائق','طرد عام','إلكترونيات','مواد غذائية','أخرى'];
+  const PARCEL_SIZE_AR = { small:'صغير', medium:'متوسط', large:'كبير' };
+  const PARCEL_SIZE_ORDER = ['small','medium','large'];
+  const PROHIBITED_ITEMS = ['أسلحة وذخائر','مواد مخدرة','مواد قابلة للاشتعال أو متفجرة','مواد كيميائية خطرة','أموال ومجوهرات ثمينة','كائنات حية'];
+  function parcelSizeRank(s){ const i = PARCEL_SIZE_ORDER.indexOf(s); return i<0 ? 0 : i; }
+  /* Does this parcel exceed the driver's self-set parcel limits (max size / max weight)?
+     Defaults (see migration): largest size + no weight cap — unlimited drivers unaffected. */
+  function parcelExceedsDriverLimits(p, drv){
+    if (!p || !drv) return false;
+    if (drv.maxParcelSize && parcelSizeRank(p.size) > parcelSizeRank(drv.maxParcelSize)) return true;
+    if (drv.maxParcelWeightKg && Number(p.weightKg||0) > Number(drv.maxParcelWeightKg)) return true;
+    return false;
+  }
+  function parcelThumb(p){ return p && p.photo ? `<img src="${p.photo}" alt="صورة" style="max-width:72px;max-height:72px;border-radius:8px;vertical-align:middle">` : (p && p.photoName ? '📷 '+esc(p.photoName) : ''); }
+  /* Image uploads (parcel photo + driver personal photo / document scans): the browser
+     path reads the file, downscales it on a canvas to max ~800px JPEG and hands the data
+     URL to the store* functions below. Those store* functions are the testable storage
+     path: they validate an image data URL of a sane size, then store it. */
+  const MAX_IMAGE_DATA_LEN = 2000000; // ~1.5MB of base64 — keeps the synced state blob sane
+  function validImageData(v){ return typeof v==='string' && v.startsWith('data:image/') && v.length<=MAX_IMAGE_DATA_LEN; }
+  let pendingUploads = {}; // driver-application uploads, consumed by applyDriver
+  function storeParcelPhoto(url, name){
+    if (!validImageData(url)) return false;
+    const v = parcelFormValues(); v.photoData = url; v.photoName = name || 'صورة الأمانة'; return true;
+  }
+  function storeDriverDoc(kind, url){
+    if (!['photo','license','vehicleLicense','insurance'].includes(kind)) return false;
+    if (!validImageData(url)) return false;
+    pendingUploads[kind] = url; return true;
+  }
+  function readImageFile(file, cb){
+    if (!file) return;
+    if (!/^image\//.test(file.type||'')){ alert('اختر ملف صورة فقط (jpg/png…)'); return; }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const fallback = () => cb(String(reader.result||''), file.name||'');
+      try {
+        const img = new Image();
+        img.onload = () => { try {
+          const max = 800, scale = Math.min(1, max/Math.max(img.width||max, img.height||max));
+          const cv = document.createElement('canvas');
+          cv.width = Math.max(1, Math.round((img.width||max)*scale)); cv.height = Math.max(1, Math.round((img.height||max)*scale));
+          cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+          cb(cv.toDataURL('image/jpeg', 0.82), file.name||'');
+        } catch(e){ fallback(); } };
+        img.onerror = fallback;
+        img.src = String(reader.result||'');
+      } catch(e){ fallback(); }
+    };
+    reader.readAsDataURL(file);
+  }
+  /* Emergency SOS buttons (final spec batch): shown on ACTIVE (accepted/assigned)
+     bookings to BOTH sides — a tel:911 link plus the in-app urgent alert button
+     (A.sos, inline two-step confirm via ui.armed). */
+  function sosBtns(b){
+    if (!b || !['assigned','accepted'].includes(b.status)) return '';
+    return `<a class="btn-sm btn-bad" style="text-decoration:none" href="tel:911">📞 911</a> <button class="btn-sm btn-bad" onclick="A.sos('${b.id}')">${ui.armed['sos:'+b.id]?'متأكد؟ إرسال بلاغ الطوارئ الآن':'🚨 طوارئ'}</button>`;
+  }
+  /* Share trip (final spec batch): a WhatsApp share link with the trip details text.
+     This shares the trip DETAILS — live GPS location sharing stays an external
+     integration and is not faked here. */
+  function shareTripHtml(b){
+    if (!b || !b.driverId || !['assigned','accepted','completed'].includes(b.status)) return '';
+    const drv = driverOf(b); if (!drv) return '';
+    const dv = drv.driver||{};
+    const text = `رحلتي مع برق ⚡\nالمسار: ${centerName(b.fromId)} ← ${centerName(b.toId)}\nالموعد: ${String(b.datetime).replace('T',' ')}\nالسائق: ${drv.name}${dv.vehicle?`\nالسيارة: ${dv.vehicle.make} — لوحة ${dv.vehicle.plate}`:''}\nعدد المقاعد: ${b.seats}`;
+    return `<a class="btn-sm btn-cyan" style="text-decoration:none" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent(text)}">📤 مشاركة الرحلة</a>`;
+  }
+  /* One incoming-request row for the driver console — shared by the «فورية / قريبة»
+     list and the «📅 طلبات الحجز المسبق القادمة» section (Part 1). Phone visibility
+     is UNCHANGED from the original owner requirement: the customer's number with
+     call/WhatsApp actions is shown to drivers, and contact buttons appear for the
+     driver's own accepted bookings. */
+  function driverIncomingRow(b, u){
+    return `<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}${b.immediate?'<br><span class="badge warn">⚡ طلب فوري (الآن)</span>':''}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok">⭐ الأفضل تطابقاً لك</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
+    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ<br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
+    <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<button class="btn-sm btn-ok" onclick="A.driverAccept('${b.id}')">قبول</button><button class="btn-sm btn-bad" onclick="A.driverReject('${b.id}')">رفض (يبقى متاحاً للآخرين)</button>`:''}
+    ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${b.driverId===u.id?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
+    ${b.status==='accepted'&&b.paymentMethod==='cliq'?(b.paymentStatus==='confirmed'?'<span class="badge ok">CliQ: أكدتَ الاستلام ✔</span>':`<button class="btn-sm btn-ok" onclick="A.confirmDriverCliq('${b.id}')">تأكيد استلام CliQ من الراكب</button>`):''}
+    ${sosBtns(b)}</td></tr>`;
+  }
   function tierLabel(t){ return ({base:'أساسي (حتى 7 كم — +0)',sub:'فرعي (حتى 15 كم — +1)',outer:'خارجي (حتى 30 كم — +2)',custom:'تقديري (أكثر من 30 كم — عرض سعر من الإدارة)'}[t]||'—'); }
   function zoneTier(z){ if(!z) return null; const c=P.zoneCharge(z, state.settings); return c.source==='distance' ? c.tier : (z.type==='subzone'?'sub':z.type==='outside'?'outer':'base'); }
   function subDaysLeft(sub){ if(!sub) return null; return Math.ceil((new Date(sub.end)-new Date())/86400000); }
@@ -247,15 +340,17 @@
   }
   function defaultParcelForm(){
     return { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), deliveryZoneId:baseZoneIdOf('amman'),
-             size:'small', weightKg:2, description:'', photoName:'', recipientName:'', recipientPhone:'' };
+             size:'small', weightKg:2, description:'', category:'طرد عام', photoName:'', photoData:'', ack:false,
+             recipientName:'', recipientPhone:'' };
   }
   function parcelFormValues(){ if(!ui.parcelForm) ui.parcelForm=defaultParcelForm(); return ui.parcelForm; }
   function captureParcelForm(){
     const cur = parcelFormValues();
     const map = { 'pc-from':'fromId', 'pc-to':'toId', 'pc-pzone':'pickupZoneId', 'pc-dzone':'deliveryZoneId',
-                  'pc-size':'size', 'pc-weight':'weightKg', 'pc-desc':'description', 'pc-photo':'photoName',
+                  'pc-size':'size', 'pc-weight':'weightKg', 'pc-desc':'description', 'pc-category':'category',
                   'pc-rname':'recipientName', 'pc-rphone':'recipientPhone' };
     Object.keys(map).forEach(id=>{ const el=document.getElementById(id); if(el) cur[map[id]]=el.value; });
+    const ack = document.getElementById('pc-ack'); if (ack) cur.ack = !!ack.checked; // prohibited-items acknowledgment survives re-renders too
     return cur;
   }
   /* After a center changes, its zone list must be re-filtered to that center; a zone
@@ -467,6 +562,11 @@
         vehicle:{ make:f.make.value.trim(), plate:f.plate.value.trim(), year:parseInt(f.year.value,10)||2020, capacity:Math.min(4, parseInt(f.capacity.value,10)||4) },
         docs:{ idNumber:f.idNumber.value.trim(), licenseNo:f.licenseNo.value.trim(), licenseExpiry:f.licenseExpiry.value, vehicleLicenseExpiry:f.vehicleLicenseExpiry.value },
         subscription:null };
+      // Uploaded images (final spec batch): personal photo + document scans, attached
+      // beforehand via A.attachDriverDoc / the form's file inputs (pendingUploads).
+      if (pendingUploads.photo) u.driver.photo = pendingUploads.photo;
+      u.driver.docs.images = { license: pendingUploads.license||'', vehicleLicense: pendingUploads.vehicleLicense||'', insurance: pendingUploads.insurance||'' };
+      pendingUploads = {};
       audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
     },
     publishTrip(ev){ ev.preventDefault(); const f=ev.target, u=me();
@@ -551,16 +651,24 @@
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create parcels
       const v = P.validateParcelDescription(f.description.value);
       if (!v.ok){ alert('⛔ تم رفض الطلب: الوصف يحتوي على مواد محظورة ('+v.matched.join('، ')+'). يمنع نقل المواد المحظورة أو غير المسموح بها.'); return; }
+      // Prohibited-items acknowledgment (final spec batch): the real form always renders
+      // the checkbox and submission is blocked while it is unticked. (Submissions built
+      // without the field — legacy stubs — skip this gate.)
+      if (f.ackProhibited && !f.ackProhibited.checked){ alert('⛔ يجب الإقرار بأن الأمانة لا تحتوي أي مواد ممنوعة قبل إرسال الطلب'); return; }
       if (f.fromId.value===f.toId.value){ alert('اختر وجهة مختلفة'); return; }
       // Final price ALWAYS computed here from the actual submitted values — preview is advisory only.
       const price = P.computeParcelPrice({ fromId:f.fromId.value, toId:f.toId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0, settings:state.settings });
       ui.parcelPrice=null;
       const code = String(Math.floor(1000+Math.random()*9000));
+      const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (attachParcelPhoto)
       state.parcels.unshift({ id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
         pickupZoneId:f.pickupZoneId.value, deliveryZoneId:f.deliveryZoneId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0,
-        description:f.description.value.trim(), photoName:(f.photoName.value||'').trim(), recipientName:f.recipientName.value.trim(),
+        description:f.description.value.trim(), category: f.category ? f.category.value : 'طرد عام',
+        photoName: pf.photoName || (f.photoName ? (f.photoName.value||'').trim() : ''), photo: pf.photoData || '',
+        recipientName:f.recipientName.value.trim(),
         recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
         price_snapshot:P.createPriceSnapshot(price) });
+      pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
       audit(u.name,'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
       alert('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)');
     },
@@ -599,7 +707,53 @@
     parcelClaim(id){ const p=state.parcels.find(x=>x.id===id); const u=me(); if(!p || !u.driver) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers claim nothing
       if (u.driver.acceptsParcels===false){ alert('لقد أوقفتَ استقبال الأمانات في إعدادات عملك — فعّل «أقبل نقل الأمانات» أولاً لتولّي مهام الأمانات'); return; } // parcel opt-in enforced at claim time too
+      if (parcelExceedsDriverLimits(p, u.driver)){ alert('هذه الأمانة تتجاوز حدود الحجم/الوزن التي حددتها في «إعدادات عملي» — عدّل حدودك أو اترك المهمة لسائق آخر'); return; } // driver parcel limits enforced at claim time too
       p.driverId=u.id; notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); },
+    /* Image upload attach points (final spec batch) — the testable storage path:
+       the file inputs feed readImageFile (canvas downscale to ~800px JPEG) and call
+       these with the resulting data URL; anything that is not an image data URL of a
+       sane size is rejected and nothing is stored. */
+    attachParcelPhoto(url, name){ if (!storeParcelPhoto(url, name)){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); return false; } return true; },
+    parcelPhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
+      readImageFile(file, (url, name) => { if (storeParcelPhoto(url, name)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
+    clearParcelPhoto(){ const v = parcelFormValues(); v.photoData=''; v.photoName=''; render(); },
+    attachDriverDoc(kind, url){ if (!storeDriverDoc(kind, url)){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); return false; } return true; },
+    driverDocInput(kind, ev){ const file = ev.target && ev.target.files && ev.target.files[0];
+      readImageFile(file, (url) => { if (storeDriverDoc(kind, url)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
+    /* Suspicious-parcel rejection (final spec batch): the assigned driver (before
+       pickup) or an admin flags the parcel «رفض — أمانة مشبوهة» with a MANDATORY
+       reason. INLINE two-step (native prompt() never appears live): rejectParcel
+       opens the reason input on the row; confirmRejectParcel reads and applies it.
+       The sender is notified in-app with the reason; the action is audit-logged. */
+    rejectParcel(id){ ui.rejectParcelId=id; render(); },
+    cancelRejectParcel(){ ui.rejectParcelId=null; render(); },
+    confirmRejectParcel(id){ const p=state.parcels.find(x=>x.id===id); const u=me(); if(!p||!u) return;
+      const isAdmin = u.role==='admin' || u.role==='staff';
+      if (!isAdmin && !(p.driverId===u.id && p.status==='pending')) return; // driver: only his own parcel, only before pickup
+      if (['delivered','rejected_suspicious'].includes(p.status)) return;
+      const input=document.getElementById('pr-'+id);
+      const reason=(input?String(input.value):'').trim();
+      if (!reason){ alert('اكتب سبب الرفض أولاً — السبب إلزامي ويصل إلى المُرسل'); return; }
+      ui.rejectParcelId=null;
+      p.status='rejected_suspicious'; p.rejectReason=reason; p.rejectedBy=u.name; p.rejectedAt=nowISO();
+      notify(p.senderId, `⛔ رُفضت أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) باعتبارها أمانة مشبوهة — السبب: ${reason} — إن كان هناك خطأ تواصل مع الدعم`);
+      audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); save(); render(); },
+    /* Emergency SOS (final spec batch): on an ACTIVE (accepted/assigned) booking,
+       passenger and driver both see «🚨 طوارئ» + a tel:911 link (sosBtns). INLINE
+       two-step confirm (ui.armed, same pattern as deletes): the second click files
+       an URGENT complaint entry, notifies every admin/staff user in-app and
+       audit-logs it. */
+    sos(id){ const u=me(); const b=state.bookings.find(x=>x.id===id); if(!u||!b) return;
+      if (b.passengerId!==u.id && b.driverId!==u.id) return;
+      if (!['assigned','accepted'].includes(b.status)) return;
+      const key='sos:'+id;
+      if (!ui.armed[key]){ ui.armed[key]=true; render(); return; }
+      delete ui.armed[key];
+      const text=`🚨 بلاغ طوارئ من ${u.name} (${u.phone}) — حجز ${id}: ${centerName(b.fromId)} ← ${centerName(b.toId)} — الموعد ${String(b.datetime).replace('T',' ')} — السائق: ${b.driverId?userName(b.driverId):'غير مُسند بعد'}`;
+      state.complaints.unshift({ id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', urgent:true, bookingId:id, at:nowISO() });
+      state.users.filter(x=>x.role==='admin'||x.role==='staff').forEach(a=>notify(a.id, text));
+      audit(u.name, `🚨 إرسال بلاغ طوارئ عن حجز ${id} — أُشعرت الإدارة فوراً داخل التطبيق`);
+      save(); render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911'); },
     /* Driver self-service work areas (feature audit items 8+9+12): the driver edits
        his base center + the zones he serves (grouped by center in the form). These
        feed dispatchPool() directly (base center + zonesServed drive route/zone
@@ -611,7 +765,10 @@
       const zones = list.filter(b=>b && b.checked).map(b=>String(b.value));
       u.driver.baseCenterId = f.baseCenterId.value;
       u.driver.zonesServed = zones;
-      audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'}`);
+      // Parcel limits (final spec batch): read only when the fields are present in the submitted form
+      if (f.maxParcelSize) u.driver.maxParcelSize = f.maxParcelSize.value;
+      if (f.maxParcelWeight) { const w = parseFloat(f.maxParcelWeight.value); u.driver.maxParcelWeightKg = (isNaN(w) || w<=0) ? null : w; }
+      audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'} — حدود الأمانات: حتى حجم ${PARCEL_SIZE_AR[u.driver.maxParcelSize]||'كبير'}${u.driver.maxParcelWeightKg?(' ووزن '+u.driver.maxParcelWeightKg+'كغ'):''}`);
       save(); render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
     },
     /* Parcel opt-in toggle (item 12): when off, parcel tasks disappear from the
@@ -893,15 +1050,19 @@
   function myBookings(u){
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
     return `<div class="card"><h2>حجوزاتي</h2>${mine.length?`<table><tr><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>الاستلام</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
-    ${mine.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td>
+    ${mine.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`}</td><td>${b.seats}</td>
     <td>${pickupLabel(b)}</td>
-    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); const dv=drv.driver||{}; return esc(drv.name)+(dv.rating?` — ★ ${dv.rating}`:'')+(dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)}</span>`:'')+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span>${b.immediate?'<br><span class="badge warn">⚡ طلب فوري</span>':''}</td>
-    <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
+    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); const dv=drv.driver||{}; return esc(drv.name)+(dv.rating?` — ★ ${dv.rating}`:'')+(dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)}</span>`:'')+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span>${b.immediate?'<br><span class="badge warn">⚡ طلب فوري</span>':'<br><span class="badge">📅 حجز مسبق</span>'}</td>
+    <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
   }
 
   function parcelsView(u){
     const mine = state.parcels.filter(p=>p.senderId===u.id);
-    const tasks = u.driver && u.driver.verification==='approved' && u.driver.acceptsParcels!==false ? state.parcels.filter(p=>p.status!=='delivered') : [];
+    /* Driver parcel tasks: delivered/rejected parcels are out; unclaimed tasks that
+       exceed THIS driver's size/weight limits are filtered out (his own claimed
+       tasks always stay visible so he can finish them). */
+    const tasks = u.driver && u.driver.verification==='approved' && u.driver.acceptsParcels!==false
+      ? state.parcels.filter(p=>!['delivered','rejected_suspicious'].includes(p.status) && (p.driverId===u.id || !parcelExceedsDriverLimits(p, u.driver))) : [];
     const v = parcelFormValues(); // preserved form state — survives preview re-renders
     return `<div class="card"><h2>إرسال أمانة / طرد</h2>
     <form onsubmit="A.submitParcel(event)"><div class="grid g2">
@@ -912,18 +1073,24 @@
     <div><label>الحجم</label><select name="size" id="pc-size" onchange="A.parcelFieldChange()"><option value="small" ${v.size==='small'?'selected':''}>صغير (×1)</option><option value="medium" ${v.size==='medium'?'selected':''}>متوسط (×1.5)</option><option value="large" ${v.size==='large'?'selected':''}>كبير (×2.25)</option></select></div>
     <div><label>الوزن التقريبي (كغ)</label><input name="weightKg" id="pc-weight" type="number" step="0.5" min="0" value="${esc(v.weightKg)}" onchange="A.parcelFieldChange()"></div>
     <div><label>وصف المحتويات (تُرفض المواد المحظورة تلقائياً)</label><input name="description" id="pc-desc" required value="${esc(v.description||'')}" onchange="A.parcelFieldChange()" placeholder="مثال: ملابس وكتب"></div>
-    <div><label>صورة الطرد (اسم ملف — الرفع السحابي يحتاج مزود تخزين)</label><input name="photoName" id="pc-photo" value="${esc(v.photoName||'')}" onchange="A.parcelFieldChange()" placeholder="parcel.jpg"></div>
+    <div><label>نوع الأمانة</label><select name="category" id="pc-category" onchange="A.parcelFieldChange()">${PARCEL_CATEGORIES.map(c=>`<option value="${c}" ${v.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
+    <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" onclick="A.clearParcelPhoto()">إزالة الصورة</button>`:''}</div>
     <div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
     <div><label>هاتف المستلم</label><input name="recipientPhone" id="pc-rphone" required value="${esc(v.recipientPhone||'')}" onchange="A.parcelFieldChange()"></div></div>
+    <p class="muted">المرسل: ${esc(u.name)} — ${esc(u.phone)} (بيانات حسابك — تظهر للسائق الذي يتولّى أمانتك)</p>
+    <div class="notice warn">🚫 <b>مواد ممنوعة من النقل:</b> ${PROHIBITED_ITEMS.join('، ')}. أي أمانة مشبوهة تُرفض من السائق أو الإدارة مع بيان السبب للمرسل.</div>
+    <p><label><input type="checkbox" name="ackProhibited" id="pc-ack" style="width:auto" ${v.ack?'checked':''} onchange="A.parcelFieldChange()"> أقرّ أن الأمانة لا تحتوي أي مواد ممنوعة *</label></p>
     <p class="row"><button type="button" class="btn-ghost" onclick="A.previewParcel()">💰 معاينة السعر</button><button class="btn-accent">تأكيد طلب الأمانة</button></p></form>
     <div id="pc-pricebox">${priceBox(ui.parcelPrice)}</div></div>
     <div class="card"><h2>أماناتي</h2>${mine.length?`<table><tr><th>المسار</th><th>المستلم</th><th>الحجم/الوزن</th><th>السعر</th><th>الحالة</th><th>إثبات</th></tr>
-    ${mine.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td><td>${p.size} / ${p.weightKg}كغ</td><td>${p.price_snapshot.total} د.أ</td>
-    <td><span class="badge ${p.status==='delivered'?'ok':'warn'}">${statusAr(p.status)}</span></td>
+    ${mine.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td><td>${PARCEL_SIZE_AR[p.size]||p.size} / ${p.weightKg}كغ<br><span class="muted">${esc(p.category||'طرد عام')}</span>${p.photo?'<br>'+parcelThumb(p):''}</td><td>${p.price_snapshot.total} د.أ</td>
+    <td><span class="badge ${p.status==='delivered'?'ok':p.status==='rejected_suspicious'?'bad':'warn'}">${statusAr(p.status)}</span>${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')}</span>`:''}</td>
     <td class="muted">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'}<br>تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'}<br>الرمز: ${esc(p.proofCode||'')}</td></tr>`).join('')}</table>`:'<p class="muted">لا أمانات بعد</p>'}</div>
     ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
-    ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}</td><td>${statusAr(p.status)}</td><td>
+    ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}</td><td>
     ${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">تولّي المهمة</button>`:''}
+    ${p.status==='pending'&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
+    <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}
     ${p.status==='pending'&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
     <button class="btn-sm btn-cyan" onclick="A.parcelProof('${p.id}','pickup')">تأكيد الاستلام</button></span>
     <div id="ppe-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
@@ -946,7 +1113,11 @@
       <div><label>المركبة (النوع والموديل)</label><input name="make" required placeholder="هيونداي إلنترا"></div>
       <div><label>رقم اللوحة</label><input name="plate" required></div>
       <div><label>سنة الصنع</label><input name="year" type="number" value="2019"></div>
-      <div><label>سعة المركبة (الحد الأعلى 4)</label><input name="capacity" type="number" min="1" max="4" value="4"></div></div>
+      <div><label>سعة المركبة (الحد الأعلى 4)</label><input name="capacity" type="number" min="1" max="4" value="4"></div>
+      <div><label>صورة شخصية</label><input type="file" accept="image/*" onchange="A.driverDocInput('photo',event)">${pendingUploads.photo?'<br>'+parcelThumb({photo:pendingUploads.photo}):''}</div>
+      <div><label>صورة رخصة القيادة</label><input type="file" accept="image/*" onchange="A.driverDocInput('license',event)">${pendingUploads.license?'<br>'+parcelThumb({photo:pendingUploads.license}):''}</div>
+      <div><label>صورة رخصة المركبة</label><input type="file" accept="image/*" onchange="A.driverDocInput('vehicleLicense',event)">${pendingUploads.vehicleLicense?'<br>'+parcelThumb({photo:pendingUploads.vehicleLicense}):''}</div>
+      <div><label>صورة التأمين</label><input type="file" accept="image/*" onchange="A.driverDocInput('insurance',event)">${pendingUploads.insurance?'<br>'+parcelThumb({photo:pendingUploads.insurance}):''}</div></div>
       <p><button class="btn-accent">إرسال الطلب للاعتماد</button></p></form></div>`;
     }
     if (u.driver.verification==='pending') return `<div class="card"><div class="notice warn">⏳ طلبك كسائق قيد التحقق من الإدارة. لن تستقبل حجوزات قبل الاعتماد.</div></div>`;
@@ -958,6 +1129,13 @@
     const incoming = state.bookings.filter(b=>
       (b.driverId===u.id && ['assigned','accepted'].includes(b.status)) || driverSeesRequest(u, b)
     ).sort((a,b)=> ((b.dispatchHintDriverId===u.id)-(a.dispatchHintDriverId===u.id)) || String(a.datetime).localeCompare(String(b.datetime)));
+    /* Advance bookings (Part 1): future SCHEDULED open requests are split into their
+       own section, sorted by time ascending, so the driver can plan his day and
+       accept ahead; immediate + near + my accepted requests stay in the main list.
+       Acceptance mechanics are identical for both lists. */
+    const advanceOf = b => b.status==='pending_dispatch' && !b.immediate && String(b.datetime) > nowISO();
+    const incomingNear = incoming.filter(b=>!advanceOf(b));
+    const incomingAdvance = incoming.filter(advanceOf).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
     const myTrips = state.trips.filter(t=>t.driverId===u.id);
     const myComm = driverCommissionsTotal(u.id);
     return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
@@ -967,7 +1145,7 @@
     <div class="kpi"><b>${d.accepting?'🟢 يستقبل':'🔴 متوقف'}</b><span>قبول الطلبات <button class="btn-sm btn-ghost" onclick="A.toggleAccepting()">تبديل</button></span></div></div>
     ${days!==null && days<=5?`<div class="notice warn">⚠️ اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" onclick="A.renewSub()">تجديد (10 د.أ نقداً)</button></div>`:''}
     ${!subActive(d.subscription)?`<div class="notice err">⛔ الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" onclick="A.renewSub()">تفعيل/تجديد الاشتراك</button></div>`:''}
-    <p class="muted">المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سعة ${d.vehicle.capacity} | المركز: ${centerName(d.baseCenterId)}</p></div>
+    <p class="muted">${d.photo?parcelThumb({photo:d.photo})+' ':''}المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سعة ${d.vehicle.capacity} | المركز: ${centerName(d.baseCenterId)}</p></div>
     <div class="card"><h2>📲 CliQ الخاص بي</h2>
     <form onsubmit="A.saveDriverCliq(event)"><label>اسم CliQ المستعار الخاص بك — يظهر لركّابك بعد قبول طلبهم ليحوّلوا لك الأجرة مباشرة (المنصة لا تستلم أجرتك)</label>
     <div class="row"><input name="driverCliq" value="${esc(d.driverCliqAlias||'')}" placeholder="مثال: DRIVER1"><button class="btn-sm btn">حفظ اسم CliQ</button></div></form>
@@ -978,6 +1156,10 @@
     <select name="baseCenterId">${centerOptions(d.baseCenterId)}</select>
     <label>المناطق التي تخدمها (تُستخدم في توزيع الطلبات عليك — طابِق منطقة الاستلام يرفع أولويتك)</label>
     ${state.centers.filter(c=>c.active).map(c=>`<div><b>${esc(c.name)}</b><br>${state.zones.filter(z=>z.active&&z.centerId===c.id).map(z=>`<label style="display:inline-block;margin:2px 8px"><input type="checkbox" name="waZone" value="${z.id}" style="width:auto" ${(d.zonesServed||[]).includes(z.id)?'checked':''}> ${esc(z.name)}</label>`).join('')||'<span class="muted">لا مناطق</span>'}</div>`).join('')}
+    <label>أكبر حجم أمانة تقبله (المهام الأكبر من حدّك لا تظهر لك ولا يمكنك تولّيها)</label>
+    <select name="maxParcelSize">${PARCEL_SIZE_ORDER.map(s=>`<option value="${s}" ${(d.maxParcelSize||'large')===s?'selected':''}>${PARCEL_SIZE_AR[s]}</option>`).join('')}</select>
+    <label>أكبر وزن أمانة تقبله (كغ) — فارغ = بلا حدّ وزن</label>
+    <input name="maxParcelWeight" type="number" step="0.5" min="0" value="${d.maxParcelWeightKg||''}" placeholder="مثال: 10">
     <p><button class="btn-sm btn">حفظ مناطق عملي</button></p></form>
     <p class="row">نقل الأمانات: <span class="badge ${d.acceptsParcels!==false?'ok':'bad'}">${d.acceptsParcels!==false?'أقبل نقل الأمانات ✔':'لا أقبل الأمانات'}</span>
     <button class="btn-sm btn-ghost" onclick="A.toggleParcels()">${d.acceptsParcels!==false?'إيقاف استقبال الأمانات':'تفعيل استقبال الأمانات'}</button>
@@ -991,13 +1173,12 @@
     <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${driverDuesOwed(u.id)}" value="${driverDuesOwed(u.id).toFixed(2)}" style="width:130px" ${driverDuesOwed(u.id)<=0?'disabled':''}><button class="btn-accent" onclick="A.declareDuesPaid()" ${driverDuesOwed(u.id)<=0?'disabled':''}>أعلن أني حوّلت</button></div>
     ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
     <div class="card"><h2>طلبات واردة (توزيع مفتوح — أول سائق يقبل يفوز بالطلب)</h2>
-    ${incoming.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>السعر</th><th>إجراء</th></tr>
-    ${incoming.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}${b.immediate?'<br><span class="badge warn">⚡ طلب فوري (الآن)</span>':''}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok">⭐ الأفضل تطابقاً لك</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
-    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ<br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
-    <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<button class="btn-sm btn-ok" onclick="A.driverAccept('${b.id}')">قبول</button><button class="btn-sm btn-bad" onclick="A.driverReject('${b.id}')">رفض (يبقى متاحاً للآخرين)</button>`:''}
-    ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
-    ${b.driverId===u.id?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
-    ${b.status==='accepted'&&b.paymentMethod==='cliq'?(b.paymentStatus==='confirmed'?'<span class="badge ok">CliQ: أكدتَ الاستلام ✔</span>':`<button class="btn-sm btn-ok" onclick="A.confirmDriverCliq('${b.id}')">تأكيد استلام CliQ من الراكب</button>`):''}</td></tr>`).join('')}</table>`:'<p class="muted">لا طلبات واردة حالياً</p>'}</div>
+    ${incomingNear.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>السعر</th><th>إجراء</th></tr>
+    ${incomingNear.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا طلبات فورية أو قريبة حالياً</p>'}</div>
+    ${incomingAdvance.length?`<div class="card"><h2>📅 طلبات الحجز المسبق القادمة</h2>
+    <p class="muted">حجوزات مجدولة لمواعيد قادمة (مرتبة حسب الموعد) — خطط يومك واقبل من الآن ما يناسبك؛ القبول يثبّت الحجز لك فوراً كأي طلب آخر.</p>
+    <table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>السعر</th><th>إجراء</th></tr>
+    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}
     <div class="card"><h2>نشر رحلة جديدة</h2><form onsubmit="A.publishTrip(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId">${centerOptions(d.baseCenterId)}</select></div>
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
@@ -1059,7 +1240,7 @@
     return `<div class="card"><h2>إدارة السائقين والمركبات والوثائق</h2><table><tr><th>السائق</th><th>المركبة</th><th>الوثائق</th><th>المركز</th><th>الحالة</th><th>إجراء</th></tr>
     ${pend.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.phone)} — ${esc(x.email)}</span><br><span class="muted">CliQ السائق الخاص: ${esc(x.driver.driverCliqAlias||'— لم يدخله بعد')}</span></td>
     <td>${esc(x.driver.vehicle.make)} — ${esc(x.driver.vehicle.plate)} (${x.driver.vehicle.year}) — سعة ${x.driver.vehicle.capacity}</td>
-    <td class="muted">وطني: ${esc(x.driver.docs.idNumber)}<br>رخصة: ${esc(x.driver.docs.licenseNo)} تنتهي ${esc(x.driver.docs.licenseExpiry)}<br>ترخيص مركبة حتى ${esc(x.driver.docs.vehicleLicenseExpiry)}</td>
+    <td class="muted">وطني: ${esc(x.driver.docs.idNumber)}<br>رخصة: ${esc(x.driver.docs.licenseNo)} تنتهي ${esc(x.driver.docs.licenseExpiry)}<br>ترخيص مركبة حتى ${esc(x.driver.docs.vehicleLicenseExpiry)}${x.driver.photo?`<br>صورة شخصية: ${parcelThumb({photo:x.driver.photo})}`:''}${x.driver.docs.images&&x.driver.docs.images.license?`<br>رخصة القيادة: ${parcelThumb({photo:x.driver.docs.images.license})}`:''}${x.driver.docs.images&&x.driver.docs.images.vehicleLicense?`<br>رخصة المركبة: ${parcelThumb({photo:x.driver.docs.images.vehicleLicense})}`:''}${x.driver.docs.images&&x.driver.docs.images.insurance?`<br>التأمين: ${parcelThumb({photo:x.driver.docs.images.insurance})}`:''}</td>
     <td>${centerName(x.driver.baseCenterId)}</td><td><span class="badge ${x.driver.verification==='approved'?'ok':x.driver.verification==='rejected'?'bad':'warn'}">${x.driver.verification}</span></td>
     <td class="row">${x.driver.verification!=='approved'?`<button class="btn-sm btn-ok" onclick="A.approveDriver('${x.id}',true)">اعتماد (+ شهر مؤسس مجاني)</button>`:''}
     ${x.driver.verification!=='rejected'?`<button class="btn-sm btn-bad" onclick="A.approveDriver('${x.id}',false)">رفض</button>`:''}</td></tr>`).join('')}</table></div>`;
@@ -1086,10 +1267,11 @@
   function adminBookings(){ return `<div class="card"><h2>إدارة الحجوزات</h2>${bookingRows(state.bookings)}</div>`; }
   function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><table><tr><th>رقم</th><th>السائق</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>
     ${state.trips.map(t=>`<tr><td>${t.id}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(userName(t.driverId))}</td><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${statusAr(t.status)}</td></tr>`).join('')}</table></div>`; }
-  function adminParcels(){ return `<div class="card"><h2>إدارة الأمانات</h2><table><tr><th>رقم</th><th>المرسل ← المستلم</th><th>المسار</th><th>الوصف</th><th>السعر</th><th>الحالة</th><th>إثباتات</th></tr>
+  function adminParcels(){ return `<div class="card"><h2>إدارة الأمانات</h2><table><tr><th>رقم</th><th>المرسل ← المستلم</th><th>المسار</th><th>الوصف</th><th>السعر</th><th>الحالة</th><th>إثباتات</th><th>إجراء</th></tr>
     ${state.parcels.map(p=>`<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
-    <td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${p.size} — ${p.weightKg}كغ ${p.photoName?'— 📷 '+esc(p.photoName):''}</span></td>
-    <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td></tr>`).join('')}</table></div>`; }
+    <td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted">📷 '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
+    <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td>
+    <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div>`; }
   function adminGeo(u){
     const canEdit = !!u && u.role==='admin';
     const ec = ui.editCenter ? state.centers.find(c=>c.id===ui.editCenter) : null;
@@ -1200,8 +1382,9 @@
     ${head}${d2p.map(p=>payRow(p,true)).join('')}</table></div>`;
   }
   function adminComplaints(){
-    return `<div class="card"><h2>الشكاوى والدعم</h2>${state.complaints.length?`<table><tr><th>المستخدم</th><th>النص</th><th>الحالة</th><th></th></tr>
-    ${state.complaints.map(c=>`<tr><td>${esc(c.userName)}<br><span class="muted">${esc(c.at)}</span></td><td>${esc(c.text)}</td>
+    const list=[...state.complaints].sort((a,b)=>((b.urgent?1:0)-(a.urgent?1:0))); // SOS alerts first — they are time-critical
+    return `<div class="card"><h2>الشكاوى والدعم — تنبيهات الطوارئ أولاً</h2>${list.length?`<table><tr><th>المستخدم</th><th>النص</th><th>الحالة</th><th></th></tr>
+    ${list.map(c=>`<tr><td>${c.urgent?'<span class="badge bad">🚨 بلاغ طوارئ عاجل</span><br>':''}${esc(c.userName)}<br><span class="muted">${esc(c.at)}</span></td><td>${esc(c.text)}</td>
     <td><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'مفتوحة'}</span></td>
     <td>${c.status!=='resolved'?`<button class="btn-sm btn-ok" onclick="A.resolveComplaint('${c.id}')">حلّ الشكوى</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا شكاوى</p>'}</div>`;
   }
