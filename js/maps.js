@@ -82,16 +82,38 @@
     return { map, markers };
   }
 
+  /* SERVICE ACCESS RULE (§26, verified live 2026-12-04): Distance Matrix and
+     Geocoding are called ONLY through the JS API library services below
+     (google.maps.DistanceMatrixService / google.maps.Geocoder) — NEVER via
+     the HTTP JSON endpoints (maps.googleapis.com/maps/api/distancematrix/json
+     or /geocode/json). The owner's key is referrer-restricted by design, and
+     Google rejects referrer-restricted keys on those endpoints with
+     REQUEST_DENIED ("API keys with referer restrictions cannot be used with
+     this API" — reproduced directly). Do not "simplify" these calls to
+     fetch(): that silently breaks distance + geocoding (both resolve null
+     and pricing falls back to the stored/admin distances). */
+
+  /* STATUS RECORDING (§27): every call to the two helpers below records the
+     status Google returned on BARQ_MAPS.lastDistanceStatus /
+     BARQ_MAPS.lastGeocodeStatus ('OK', 'REQUEST_DENIED', 'ZERO_RESULTS', …;
+     'UNAVAILABLE' when the JS service object is missing, 'ERROR' when the
+     call itself threw). The helpers still resolve null on any failure and
+     never throw — the recording exists so the app can SHOW the passenger why
+     the map measurement failed instead of silently falling back (and so a
+     Google-side denial, e.g. billing verification not completed, is
+     diagnosable from the live page). */
+
   /* Reverse geocoding: coordinates -> a human address string, or null. Silent on failure. */
   function reverseGeocode(lat, lng) {
-    const g = gmaps(); if (!g || !g.Geocoder) return Promise.resolve(null);
+    const g = gmaps(); if (!g || !g.Geocoder) { api.lastGeocodeStatus = 'UNAVAILABLE'; return Promise.resolve(null); }
     return new Promise(resolve => {
       try {
         new g.Geocoder().geocode({ location: { lat: Number(lat), lng: Number(lng) } }, (results, status) => {
+          api.lastGeocodeStatus = status || 'UNKNOWN';
           if (status === 'OK' && results && results[0] && results[0].formatted_address) resolve(results[0].formatted_address);
           else resolve(null);
         });
-      } catch (e) { resolve(null); }
+      } catch (e) { api.lastGeocodeStatus = 'ERROR'; resolve(null); }
     });
   }
 
@@ -99,7 +121,7 @@
      Distance Matrix API (driving). Resolves null on any failure — callers fall
      back to the zone's stored distance_km. */
   function distanceKm(from, to) {
-    const g = gmaps(); if (!g || !g.DistanceMatrixService || !from || !to) return Promise.resolve(null);
+    const g = gmaps(); if (!g || !g.DistanceMatrixService || !from || !to) { api.lastDistanceStatus = 'UNAVAILABLE'; return Promise.resolve(null); }
     return new Promise(resolve => {
       try {
         new g.DistanceMatrixService().getDistanceMatrix({
@@ -108,13 +130,17 @@
           travelMode: (g.TravelMode && g.TravelMode.DRIVING) || 'DRIVING'
         }, (res, status) => {
           try {
+            api.lastDistanceStatus = status || 'UNKNOWN';
             const el = res && res.rows && res.rows[0] && res.rows[0].elements && res.rows[0].elements[0];
+            // Service said OK but the ELEMENT failed (e.g. ZERO_RESULTS):
+            // the element status is the actionable one — record it instead.
+            if (status === 'OK' && el && el.status && el.status !== 'OK') api.lastDistanceStatus = el.status;
             if (status === 'OK' && el && el.status === 'OK' && el.distance && typeof el.distance.value === 'number')
               resolve(Math.round(el.distance.value / 100) / 10);
             else resolve(null);
           } catch (e) { resolve(null); }
         });
-      } catch (e) { resolve(null); }
+      } catch (e) { api.lastDistanceStatus = 'ERROR'; resolve(null); }
     });
   }
 
@@ -134,7 +160,10 @@
     return function stop() { try { navigator.geolocation.clearWatch(id); } catch (e) {} };
   }
 
-  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, reverseGeocode, distanceKm, watchLocation };
+  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, reverseGeocode, distanceKm, watchLocation,
+    /* §27: last statuses returned by the Google services (null = no call yet).
+       Read by js/app.js to surface a failed map measurement to the passenger. */
+    lastDistanceStatus: null, lastGeocodeStatus: null };
   root.BARQ_MAPS = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : this);
