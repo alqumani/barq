@@ -27,6 +27,15 @@
       if (p.status==='pending_cliq_confirmation'){ p.status = p.direction==='driver_to_platform' ? 'pending_admin_confirmation' : 'pending_driver_confirmation'; } });
     (state.bookings||[]).forEach(b=>{ if (b.paymentStatus==='pending_cliq_confirmation') b.paymentStatus='pending_driver_confirmation'; });
     state.users.forEach(u=>{ if (u.driver && u.driver.driverCliqAlias===undefined) u.driver.driverCliqAlias=''; });
+    // Migration: account status (violations/suspension, feature audit 2026-12-04) — everyone active unless admin suspended them
+    state.users.forEach(u=>{ if (!u.status) u.status='active'; });
+    // Migration: driver rating bookkeeping (running average + count) and the parcel opt-in flag.
+    // ratingCount seeds at 1 when a (demo) rating already exists so the stored average is
+    // treated as one rating's worth and real passenger ratings keep averaging from there.
+    state.users.forEach(u=>{ if (!u.driver) return;
+      if (u.driver.ratingCount===undefined) u.driver.ratingCount = u.driver.rating ? 1 : 0;
+      if (u.driver.acceptsParcels===undefined) u.driver.acceptsParcels = true; // existing drivers keep receiving parcels by default
+    });
     // Migration: every parcel needs a proofCode for the inline proof flow (older/demo parcels may lack one)
     (state.parcels||[]).forEach(p=>{ if(!p.proofCode) p.proofCode=String(Math.floor(1000+Math.random()*9000)); });
   }
@@ -56,6 +65,15 @@
   function telLink(phone){ return 'tel:+'+waNumber(phone); }
   function contactBtns(phone, waText){
     return `<a class="btn-sm btn-ghost" style="text-decoration:none" href="${telLink(phone)}">📞 اتصال</a> <a class="btn-sm btn-cyan" style="text-decoration:none" target="_blank" rel="noopener" href="${waLink(phone, waText)}">💬 واتساب</a>`;
+  }
+  const SUSP_MSG = '⛔ حسابك موقوف من الإدارة — لا يمكنك تنفيذ هذا الإجراء حالياً. تواصل مع الدعم لمراجعة حالة حسابك.';
+  function iAmSuspended(){ const u=me(); return !!u && u.status==='suspended'; }
+  /* Driver's collected fares (his earnings): completed bookings + delivered parcels,
+     paid to him directly by passengers/senders — shown on his earnings/dues card. */
+  function driverEarningsTotal(driverId){
+    const b = state.bookings.filter(x=>x.driverId===driverId && x.status==='completed').reduce((a,x)=>a+((x.price_snapshot&&x.price_snapshot.total)||0),0);
+    const p = state.parcels.filter(x=>x.driverId===driverId && x.status==='delivered').reduce((a,x)=>a+((x.price_snapshot&&x.price_snapshot.total)||0),0);
+    return P.round2(b+p);
   }
   function driverCommissionsTotal(driverId){ return state.commissions.filter(c=>c.driverId===driverId).reduce((a,c)=>a+c.amount,0); }
   function driverDuesDeclared(driverId){ return state.payments.filter(p=>p.kind==='dues' && p.refId===driverId && p.direction==='driver_to_platform' && ['pending_admin_confirmation','confirmed'].includes(p.status)).reduce((a,p)=>a+p.amount,0); }
@@ -151,7 +169,7 @@
   function dispatchPool() {
     return state.users.filter(u=>u.driver).map(u=>{
       const myTrips = state.trips.filter(t=>t.driverId===u.id && t.status==='open');
-      return { id:u.id, name:u.name, verification:u.driver.verification, subscriptionActive:subActive(u.driver.subscription),
+      return { id:u.id, name:u.name, suspended:u.status==='suspended', verification:u.driver.verification, subscriptionActive:subActive(u.driver.subscription),
         accepting:u.driver.accepting, baseCenterId:u.driver.baseCenterId, zonesServed:u.driver.zonesServed||[],
         routes: myTrips.map(t=>({fromId:t.fromId,toId:t.toId})),
         availableSeats: myTrips.length ? Math.max(...myTrips.map(t=>t.availableSeats)) : 4,
@@ -176,7 +194,8 @@
   }
   /* Can this driver currently see (and act on) this booking as an open request? */
   function driverSeesRequest(u, booking) {
-    if (!u || !u.driver || u.driver.verification!=='approved') return false;
+    if (!u || u.status==='suspended') return false; // suspended drivers receive NO new requests
+    if (!u.driver || u.driver.verification!=='approved') return false;
     if (!booking || booking.status!=='pending_dispatch' || booking.driverId) return false;
     if ((booking.triedDriverIds||[]).includes(u.id)) return false;
     const entry = dispatchPool().find(p=>p.id===u.id);
@@ -267,7 +286,7 @@
     },
     register(ev){ ev.preventDefault(); const f=ev.target;
       if (state.users.some(x=>x.email===f.email.value.trim())) { alert('هذا البريد مسجل مسبقاً'); return; }
-      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', driver:null };
+      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null };
       state.users.push(u); audit(u.name,'تسجيل حساب جديد'); save();
       session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); render();
     },
@@ -294,6 +313,7 @@
       render();
     },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create bookings
       const from=f.fromId.value, to=f.toId.value;
       if (from===to){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
       const pz=zoneById(f.pickupZoneId.value), dz=zoneById(f.dropoffZoneId.value);
@@ -348,6 +368,22 @@
       runDispatch(b);
       audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${b.status}`); save(); render();
     },
+    /* Post-trip driver rating (feature audit item 6): the passenger rates a COMPLETED
+       booking 1–5 stars, inline on the booking card. ONE rating per booking (b.rating
+       is set once and the stars are replaced by the given rating). The driver's stored
+       rating is a running average over ratingCount ratings; audit-logged. */
+    rateBooking(id, stars){ const u=me(); const b=state.bookings.find(x=>x.id===id); stars=parseInt(stars,10);
+      if (!b || b.passengerId!==u.id || b.status!=='completed' || !b.driverId) return;
+      if (b.rating){ alert('سبق أن قيّمت هذه الرحلة — التقييم مرة واحدة لكل حجز'); return; }
+      if (!(stars>=1 && stars<=5)) return;
+      const drv = state.users.find(x=>x.id===b.driverId); if (!drv || !drv.driver) return;
+      b.rating = stars;
+      const d = drv.driver, count = d.ratingCount||0, newCount = count+1;
+      d.rating = Math.round((((d.rating||0)*count + stars)/newCount)*10)/10;
+      d.ratingCount = newCount;
+      audit(u.name, `تقييم السائق ${drv.name} بـ ${stars}/5 عن حجز ${id} — متوسط تقييمه الآن ${d.rating} (من ${newCount} تقييم)`);
+      save(); render();
+    },
     cancelBooking(id){ const b=state.bookings.find(x=>x.id===id); if(!b) return;
       if (b.tripId){ const t=state.trips.find(x=>x.id===b.tripId); if(t && b.status!=='cancelled'){ t.bookedSeats=Math.max(0,t.bookedSeats-b.seats); t.availableSeats=Math.min(t.vehicleCapacity,t.availableSeats+b.seats); if(t.status==='full') t.status='open'; } }
       b.status='cancelled'; audit(me().name, `إلغاء حجز ${id}`); save(); render();
@@ -360,6 +396,7 @@
        inline confirmation on the row. Step 2 (confirmTripBooking): re-validate
        against the trip's CURRENT seats, then create the booking. */
     bookTrip(tripId){ const t=state.trips.find(x=>x.id===tripId); if(!t) return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot book seats either
       const input=document.getElementById('ts-'+tripId);
       const seats=parseInt(input?input.value:'1',10);
       const check=P.canBookSeats(t, seats);
@@ -370,6 +407,7 @@
     },
     confirmTripBooking(tripId){ const t=state.trips.find(x=>x.id===tripId); const u=me(); const conf=ui.tripConfirm[tripId];
       if (!t || !conf) return;
+      if (iAmSuspended()){ delete ui.tripConfirm[tripId]; alert(SUSP_MSG); render(); return; }
       const check=P.canBookSeats(t, conf.seats); // re-validate: seats may have been taken since step 1
       if (!check.ok){ delete ui.tripConfirm[tripId]; alert('لا يمكن إتمام الحجز: '+check.reason); render(); return; }
       const seats=conf.seats;
@@ -385,13 +423,14 @@
 
     /* ---------- Driver ---------- */
     applyDriver(ev){ ev.preventDefault(); const f=ev.target, u=me();
-      u.driver = { verification:'pending', baseCenterId:f.baseCenterId.value, zonesServed:[], accepting:false, rating:null,
+      u.driver = { verification:'pending', baseCenterId:f.baseCenterId.value, zonesServed:[], accepting:false, rating:null, ratingCount:0, acceptsParcels:true,
         vehicle:{ make:f.make.value.trim(), plate:f.plate.value.trim(), year:parseInt(f.year.value,10)||2020, capacity:Math.min(4, parseInt(f.capacity.value,10)||4) },
         docs:{ idNumber:f.idNumber.value.trim(), licenseNo:f.licenseNo.value.trim(), licenseExpiry:f.licenseExpiry.value, vehicleLicenseExpiry:f.vehicleLicenseExpiry.value },
         subscription:null };
       audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
     },
     publishTrip(ev){ ev.preventDefault(); const f=ev.target, u=me();
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers cannot publish trips
       const cap = Math.min(4, u.driver.vehicle.capacity);
       const seats = parseInt(f.seats.value,10);
       if (seats>cap){ alert(`لا يمكن تجاوز سعة المركبة (${cap}) والحد الأعلى 4`); return; }
@@ -402,6 +441,7 @@
     },
     /* OPEN dispatch: the first eligible driver to accept wins the request. */
     driverAccept(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b) return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers receive/accept NO new requests
       if (b.status==='accepted' && b.driverId===u.id) return; // already mine
       if (b.status==='assigned' && b.driverId===u.id){ b.status='accepted'; audit(u.name,`قبول حجز ${id}`); save(); render(); return; } // legacy pre-assigned booking
       if (b.status!=='pending_dispatch' || b.driverId){ alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'); render(); return; }
@@ -463,6 +503,7 @@
       render();
     },
     submitParcel(ev){ ev.preventDefault(); const f=ev.target, u=me();
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create parcels
       const v = P.validateParcelDescription(f.description.value);
       if (!v.ok){ alert('⛔ تم رفض الطلب: الوصف يحتوي على مواد محظورة ('+v.matched.join('، ')+'). يمنع نقل المواد المحظورة أو غير المسموح بها.'); return; }
       if (f.fromId.value===f.toId.value){ alert('اختر وجهة مختلفة'); return; }
@@ -508,7 +549,30 @@
       else return; // pickup/deliver go through parcelProof (inline code entry)
       audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render();
     },
-    parcelClaim(id){ const p=state.parcels.find(x=>x.id===id); p.driverId=me().id; audit(me().name,`استلام مهمة أمانة ${id}`); save(); render(); },
+    parcelClaim(id){ const p=state.parcels.find(x=>x.id===id); const u=me(); if(!p || !u.driver) return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers claim nothing
+      if (u.driver.acceptsParcels===false){ alert('لقد أوقفتَ استقبال الأمانات في إعدادات عملك — فعّل «أقبل نقل الأمانات» أولاً لتولّي مهام الأمانات'); return; } // parcel opt-in enforced at claim time too
+      p.driverId=u.id; audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); },
+    /* Driver self-service work areas (feature audit items 8+9+12): the driver edits
+       his base center + the zones he serves (grouped by center in the form). These
+       feed dispatchPool() directly (base center + zonesServed drive route/zone
+       scoring and eligibility), so the choices take effect on the very next request.
+       Destinations themselves are chosen per published trip (نشر رحلة: من/إلى). */
+    saveWorkAreas(ev){ ev.preventDefault(); const u=me(); if(!u.driver) return; const f=ev.target;
+      const boxes = f.waZone; let list = [];
+      if (boxes){ list = (boxes.length!==undefined && boxes.tagName!=='INPUT') ? Array.from(boxes) : [boxes]; }
+      const zones = list.filter(b=>b && b.checked).map(b=>String(b.value));
+      u.driver.baseCenterId = f.baseCenterId.value;
+      u.driver.zonesServed = zones;
+      audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'}`);
+      save(); render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
+    },
+    /* Parcel opt-in toggle (item 12): when off, parcel tasks disappear from the
+       driver's lists and parcelClaim refuses — bookings are unaffected. */
+    toggleParcels(){ const u=me(); if(!u.driver) return;
+      u.driver.acceptsParcels = u.driver.acceptsParcels===false ? true : false;
+      audit(u.name, `السائق ${u.name} ${u.driver.acceptsParcels?'فعّل':'أوقف'} استقبال الأمانات`);
+      save(); render(); },
 
     /* ---------- Complaints ---------- */
     submitComplaint(ev){ ev.preventDefault(); const u=me();
@@ -603,6 +667,17 @@
       p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name;
       audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); save(); render(); },
     resolveComplaint(id){ const c=state.complaints.find(x=>x.id===id); c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); },
+    /* Violations handling (feature audit item 19): admin suspends / reactivates any
+       non-admin account. A suspended driver receives NO new requests (dispatch pool
+       marks him ineligible + driverSeesRequest hides everything) and cannot accept,
+       claim or publish; a suspended passenger cannot create bookings or parcels
+       (submitBook/submitParcel/bookTrip guards) — each blocked action shows SUSP_MSG.
+       Admin accounts and the admin's own account are protected from suspension. */
+    setUserStatus(id, suspend){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إدارة حالة الحسابات (إيقاف/تفعيل) للمدير فقط'); return; }
+      const x=state.users.find(u=>u.id===id); if(!x || x.id===me().id || x.role==='admin') return;
+      x.status = suspend ? 'suspended' : 'active';
+      audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
+      save(); render(); },
     adminCancelBooking(id){ const b=state.bookings.find(x=>x.id===id); b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); save(); render(); },
     /* INLINE two-step confirm (native confirm() never appears live): first click
        turns the header button into «متأكد؟ تأكيد إعادة التعيين», second click resets. */
@@ -671,7 +746,7 @@
     else if (ui.tab==='parcels') body=parcelsView(u);
     else if (ui.tab==='driver') body=driverView(u);
     else if (ui.tab==='support') body=supportView(u);
-    return `<div class="row" style="justify-content:space-between"><div class="switch">
+    return `${u.status==='suspended'?`<div class="notice err">⛔ حسابك موقوف من الإدارة (مخالفة) — لا يمكنك إنشاء حجوزات أو أمانات أو استقبال طلبات جديدة حتى إعادة التفعيل. تواصل مع الدعم لمراجعة حالة حسابك.</div>`:''}<div class="row" style="justify-content:space-between"><div class="switch">
       <button class="${ui.mode!=='driver'?'active':''}" onclick="A.setMode('passenger');A.setTab('home')">راكب</button>
       <button class="${ui.mode==='driver'?'active':''}" onclick="A.setMode('driver');A.setTab('driver')">سائق</button></div>
       ${u.driver?`<span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span>`:''}</div>
@@ -710,9 +785,9 @@
     const open = state.trips.filter(t=>t.status!=='done');
     return `<div class="card"><h2>الرحلات المنشورة من السائقين</h2>
     ${open.length? `<table><tr><th>المسار</th><th>الموعد</th><th>السائق</th><th>مقاعد متاحة</th><th></th></tr>
-    ${open.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${esc(userName(t.driverId))}</td>
+    ${open.map(t=>{ const drv=state.users.find(x=>x.id===t.driverId); const dv=(drv&&drv.driver)||{}; return `<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${esc(userName(t.driverId))}${dv.rating?` — ★ ${dv.rating}`:''}${dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)} (${esc(dv.vehicle.year)})</span>`:''}</td>
     <td>${Math.max(0,t.availableSeats)} / ${t.vehicleCapacity} ${t.demo?'<span class="badge demo">تجريبية</span>':''}</td>
-    <td>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</td></tr>`).join('')}</table>`:'<p class="muted">لا توجد رحلات منشورة حالياً</p>'}</div>`;
+    <td>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</td></tr>`; }).join('')}</table>`:'<p class="muted">لا توجد رحلات منشورة حالياً</p>'}</div>`;
   }
 
   function myBookings(u){
@@ -720,13 +795,13 @@
     return `<div class="card"><h2>حجوزاتي</h2>${mine.length?`<table><tr><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>الاستلام</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
     ${mine.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td>
     <td>${pickupLabel(b)}</td>
-    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); return esc(drv.name)+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></td>
-    <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
+    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); const dv=drv.driver||{}; return esc(drv.name)+(dv.rating?` — ★ ${dv.rating}`:'')+(dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)}</span>`:'')+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></td>
+    <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
   }
 
   function parcelsView(u){
     const mine = state.parcels.filter(p=>p.senderId===u.id);
-    const tasks = u.driver && u.driver.verification==='approved' ? state.parcels.filter(p=>p.status!=='delivered') : [];
+    const tasks = u.driver && u.driver.verification==='approved' && u.driver.acceptsParcels!==false ? state.parcels.filter(p=>p.status!=='delivered') : [];
     const v = parcelFormValues(); // preserved form state — survives preview re-renders
     return `<div class="card"><h2>إرسال أمانة / طرد</h2>
     <form onsubmit="A.submitParcel(event)"><div class="grid g2">
@@ -797,7 +872,19 @@
     <form onsubmit="A.saveDriverCliq(event)"><label>اسم CliQ المستعار الخاص بك — يظهر لركّابك بعد قبول طلبهم ليحوّلوا لك الأجرة مباشرة (المنصة لا تستلم أجرتك)</label>
     <div class="row"><input name="driverCliq" value="${esc(d.driverCliqAlias||'')}" placeholder="مثال: DRIVER1"><button class="btn-sm btn">حفظ اسم CliQ</button></div></form>
     ${d.driverCliqAlias?`<p class="muted">المعروض حالياً لركّابك: <b>${esc(d.driverCliqAlias)}</b></p>`:`<div class="notice warn">لم تدخل اسم CliQ بعد — الركاب الذين يختارون CliQ سيرون «الدفع نقداً» حتى تدخله.</div>`}</div>
+    <div class="card"><h2>⚙️ إعدادات عملي — مناطق التغطية والأمانات</h2>
+    <p class="muted">تقييمك الحالي: ${d.rating?`★ ${d.rating} (من ${d.ratingCount||0} تقييم)`:'لا تقييمات بعد'} — يحدّثه الركاب بعد إكمال رحلاتهم.</p>
+    <form onsubmit="A.saveWorkAreas(event)"><label>المركز الأساسي الذي تعمل منه</label>
+    <select name="baseCenterId">${centerOptions(d.baseCenterId)}</select>
+    <label>المناطق التي تخدمها (تُستخدم في توزيع الطلبات عليك — طابِق منطقة الاستلام يرفع أولويتك)</label>
+    ${state.centers.filter(c=>c.active).map(c=>`<div><b>${esc(c.name)}</b><br>${state.zones.filter(z=>z.active&&z.centerId===c.id).map(z=>`<label style="display:inline-block;margin:2px 8px"><input type="checkbox" name="waZone" value="${z.id}" style="width:auto" ${(d.zonesServed||[]).includes(z.id)?'checked':''}> ${esc(z.name)}</label>`).join('')||'<span class="muted">لا مناطق</span>'}</div>`).join('')}
+    <p><button class="btn-sm btn">حفظ مناطق عملي</button></p></form>
+    <p class="row">نقل الأمانات: <span class="badge ${d.acceptsParcels!==false?'ok':'bad'}">${d.acceptsParcels!==false?'أقبل نقل الأمانات ✔':'لا أقبل الأمانات'}</span>
+    <button class="btn-sm btn-ghost" onclick="A.toggleParcels()">${d.acceptsParcels!==false?'إيقاف استقبال الأمانات':'تفعيل استقبال الأمانات'}</button>
+    <span class="muted">عند الإيقاف تختفي مهام الأمانات من قوائمك ولا يمكنك تولّي مهام جديدة (الحجوزات لا تتأثر).</span></p>
+    <p class="muted">وجهاتك المتاحة: تختارها لكل رحلة تنشرها بنفسك من نموذج «نشر رحلة جديدة» بالأسفل (من ← إلى)، وتظهر للركاب في «الرحلات المنشورة».</p></div>
     <div class="card"><h2>🧾 مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)</h2>
+    <p>💰 إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
     <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — أعلنتَ تحويل: ${driverDuesDeclared(u.id).toFixed(2)} د.أ — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
     <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'} (الاشتراك ${state.settings.subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
     <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
@@ -877,11 +964,16 @@
     ${x.driver.verification!=='rejected'?`<button class="btn-sm btn-bad" onclick="A.approveDriver('${x.id}',false)">رفض</button>`:''}</td></tr>`).join('')}</table></div>`;
   }
   function adminUsers(){
-    return `<div class="card"><h2>المستخدمون والركاب والصلاحيات</h2><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th></tr>
+    const viewer = me();
+    return `<div class="card"><h2>المستخدمون والركاب والصلاحيات — وإدارة المخالفات (إيقاف/تفعيل)</h2><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراء مخالفات</th></tr>
     ${state.users.map(x=>`<tr><td>${esc(x.name)}</td><td>${esc(x.email)}<br><span class="muted">${esc(x.phone)}</span></td>
     <td><span class="badge">${x.role==='admin'?'مدير كامل':x.role==='staff'?'موظف محدود':'مستخدم'}</span></td>
-    <td>${x.driver?x.driver.verification:'—'}</td></tr>`).join('')}</table>
-    <div class="notice info">نموذج الصلاحيات: المدير = كل شيء بما فيه الأسعار؛ الموظف = تشغيل ودعم فقط (يُمنع من تعديل الأسعار — جرّب من حساب staff@barq.jo)؛ المستخدم = راكب/سائق حسب الاعتماد.</div></div>`;
+    <td>${x.driver?x.driver.verification:'—'}</td>
+    <td><span class="badge ${x.status==='suspended'?'bad':'ok'}">${x.status==='suspended'?'⛔ موقوف':'فعّال'}</span></td>
+    <td>${viewer.role==='admin' && x.role!=='admin' && x.id!==viewer.id ? (x.status==='suspended'
+      ? `<button class="btn-sm btn-ok" onclick="A.setUserStatus('${x.id}',false)">إعادة تفعيل</button>`
+      : `<button class="btn-sm btn-bad" onclick="A.setUserStatus('${x.id}',true)">إيقاف الحساب</button>`) : '<span class="muted">—</span>'}</td></tr>`).join('')}</table>
+    <div class="notice info">نموذج الصلاحيات: المدير = كل شيء بما فيه الأسعار وإيقاف الحسابات؛ الموظف = تشغيل ودعم فقط (يُمنع من تعديل الأسعار — جرّب من حساب staff@barq.jo)؛ المستخدم = راكب/سائق حسب الاعتماد. الحساب الموقوف: لا يستقبل طلبات جديدة ولا يقبل/ينشر/يتولّى مهام (سائق)، ولا ينشئ حجوزات أو أمانات (راكب) — وتظهر له رسالة واضحة بحالة حسابه.</div></div>`;
   }
   function bookingRows(list){
     return `<table><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
