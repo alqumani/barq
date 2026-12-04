@@ -22,6 +22,7 @@
     let score = 0;
     // Hard eligibility
     if (!driver) return { eligible:false, score:-Infinity, reasons:['لا يوجد سائق'] };
+    if (driver.suspended) return { eligible:false, score:-Infinity, reasons:['حساب السائق موقوف من الإدارة'] };
     if (driver.verification !== 'approved') return { eligible:false, score:-Infinity, reasons:['سائق غير معتمد'] };
     if (!driver.subscriptionActive) return { eligible:false, score:-Infinity, reasons:['اشتراك غير فعّال'] };
     if (driver.accepting === false) return { eligible:false, score:-Infinity, reasons:['السائق لا يستقبل طلبات حالياً'] };
