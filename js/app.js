@@ -6,7 +6,7 @@
   const LS = 'barq_state_v1', SES = 'barq_session_v1';
   let state, session = JSON.parse(localStorage.getItem(SES) || 'null');
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
-             bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{} };
+             bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null };
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
@@ -207,7 +207,7 @@
   function captureBookForm(){
     const cur = bookFormValues();
     const map = { 'bk-from':'fromId', 'bk-to':'toId', 'bk-pzone':'pickupZoneId', 'bk-dzone':'dropoffZoneId',
-                  'bk-ptype':'pickupType', 'bk-addr':'pickupAddress', 'bk-dt':'datetime', 'bk-seats':'seats', 'bk-pay':'paymentMethod' };
+                  'bk-addr':'pickupAddress', 'bk-dt':'datetime', 'bk-seats':'seats', 'bk-pay':'paymentMethod' };
     Object.keys(map).forEach(id=>{ const el=document.getElementById(id); if(el) cur[map[id]]=el.value; });
     return cur;
   }
@@ -232,20 +232,44 @@
   }
 
   /* ---------- Auth ---------- */
+  const LOGIN_ERROR_MSG = 'بيانات الدخول غير صحيحة — تحقق من البريد الإلكتروني أو رقم الهاتف وكلمة المرور وحاول مجدداً';
+  /* Post-login landing: always the role's home/default tab — never whatever tab a
+     previous session (or an earlier login in this page) happened to leave open. */
+  function landOnDefaultTab(u){
+    ui.loginError = null;
+    if (u.role==='admin'||u.role==='staff'){ ui.mode='admin'; ui.adminTab='dashboard'; }
+    else if (u.driver && u.driver.verification==='approved'){ ui.mode='driver'; ui.tab='driver'; }
+    else { ui.mode='passenger'; ui.tab='home'; }
+  }
   window.A = {
     login(ev){ ev.preventDefault(); const f=ev.target;
       // Identifier may be the email OR the phone number (normalised via P.findUserByIdentifier).
       // One generic error for unknown identifier and wrong password alike — no account enumeration.
+      // The error is INLINE on the form (alert() does not surface in the PWA/webview):
+      // it is stored in ui.loginError, painted into #login-error without a re-render
+      // (so what the user typed survives), and cleared on edit or successful login.
       const u = P.findUserByIdentifier(state.users, f.identifier.value);
-      if(!u || u.password!==f.password.value){ alert('بيانات الدخول غير صحيحة — تحقق من البريد الإلكتروني أو رقم الهاتف وكلمة المرور وحاول مجدداً'); return; }
+      if(!u || u.password!==f.password.value){
+        ui.loginError = LOGIN_ERROR_MSG;
+        const e = document.getElementById('login-error');
+        if (e){ e.textContent = LOGIN_ERROR_MSG; e.style.display=''; } else render();
+        return;
+      }
       session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
-      ui.mode = (u.role==='admin'||u.role==='staff') ? 'admin' : 'passenger'; render();
+      landOnDefaultTab(u); render();
+    },
+    /* Typing in either login field dismisses the inline error. */
+    loginFieldEdit(){
+      if (!ui.loginError) return;
+      ui.loginError = null;
+      const e = document.getElementById('login-error');
+      if (e){ e.textContent=''; e.style.display='none'; }
     },
     register(ev){ ev.preventDefault(); const f=ev.target;
       if (state.users.some(x=>x.email===f.email.value.trim())) { alert('هذا البريد مسجل مسبقاً'); return; }
       const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', driver:null };
       state.users.push(u); audit(u.name,'تسجيل حساب جديد'); save();
-      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); ui.mode='passenger'; render();
+      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); render();
     },
     logout(){ session=null; localStorage.removeItem(SES); render(); },
     setMode(m){ ui.mode=m; render(); },
@@ -278,7 +302,7 @@
       const price = P.computeTripPrice({ fromId:from, toId:to, seats:parseInt(f.seats.value,10), pickupZone:pz, dropoffZone:dz, settings:state.settings });
       ui.bookPrice=null;
       const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
-        fromId:from, toId:to, pickupZoneId:pz.id, dropoffZoneId:dz.id, pickupType:f.pickupType.value,
+        fromId:from, toId:to, pickupZoneId:pz.id, dropoffZoneId:dz.id, pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
         pickupAddress:f.pickupAddress.value.trim(), datetime:f.datetime.value, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
@@ -591,7 +615,16 @@
   /* ================= RENDER ================= */
   function centerOptions(sel){ return state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}</option>`).join(''); }
   function centerOptionsAll(sel){ return state.centers.map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}${c.active?'':' (معطّل)'}</option>`).join(''); }
-  function zoneOptions(centerId, sel){ return state.zones.filter(z=>z.active && (!centerId || z.centerId===centerId)).map(z=>{ const sur=P.zoneSurcharge(z, state.settings); const surTxt = sur==null ? 'تسعيرة تقديرية (>30 كم)' : '+'+sur+' د.أ'; return `<option value="${z.id}" ${z.id===sel?'selected':''}>${esc(z.name)} (${centerName(z.centerId)} — ${tierLabel(zoneTier(z))} ${surTxt})</option>`; }).join(''); }
+  /* Passenger/driver-facing zone options show the PLAIN area name only (owner
+     request 2026-12-04): no center name, no type word, no distance, no surcharge
+     suffix. The surcharge still appears numerically in the price preview/breakdown.
+     Admin views do NOT use this helper — they render their own detailed labels. */
+  function zoneOptions(centerId, sel){ return state.zones.filter(z=>z.active && (!centerId || z.centerId===centerId)).map(z=>`<option value="${z.id}" ${z.id===sel?'selected':''}>${esc(z.name)}</option>`).join(''); }
+  /* Pickup label for passenger/driver booking cards: the plain pickup AREA name,
+     plus the exact address when the passenger typed one. No «من المركز» wording —
+     pickup is expressed by governorate/center + area + address only. Historical
+     bookings (incl. old pickupType 'door' ones) render fine through this. */
+  function pickupLabel(b){ return esc(zoneName(b.pickupZoneId)) + (b.pickupAddress ? `<br>📍 ${esc(b.pickupAddress)}` : ''); }
   function priceBox(price){ if(!price) return '';
     if (price.requiresQuote) return `<div class="price-box">${price.breakdown.map(l=>esc(l)).join('<br>')}<div class="notice warn">⚠️ ${QUOTE_MSG}</div></div>`;
     return `<div class="price-box">${price.breakdown.map(l=>esc(l)).join('<br>')}<div class="total">الإجمالي: ${price.total} د.أ</div><div class="muted">يُثبَّت هذا السعر عند التأكيد ولا يتغير لاحقاً (لقطة سعر).</div></div>`; }
@@ -611,8 +644,9 @@
       <p style="color:var(--muted);font-size:15px;margin:4px 0 0">من مكانك إلى وجهتك، بسرعة وسهولة.</p>
     </div>
     <h2>تسجيل الدخول</h2>
-    <form onsubmit="A.login(event)"><label>البريد الإلكتروني أو رقم الهاتف</label><input name="identifier" type="text" placeholder="البريد الإلكتروني أو رقم الهاتف" autocomplete="username" required>
-    <label>كلمة المرور</label><input name="password" type="password" required>
+    <form onsubmit="A.login(event)"><label>البريد الإلكتروني أو رقم الهاتف</label><input name="identifier" type="text" placeholder="البريد الإلكتروني أو رقم الهاتف" autocomplete="username" required oninput="A.loginFieldEdit()">
+    <label>كلمة المرور</label><input name="password" type="password" required oninput="A.loginFieldEdit()">
+    <div id="login-error" class="notice err" role="alert" style="${ui.loginError?'':'display:none'}">${ui.loginError?esc(ui.loginError):''}</div>
     <p><button class="btn" style="width:100%">دخول</button></p></form>
     <div class="demo-accts"><b>حسابات تجريبية (بيانات تجريبية):</b><br>
     مدير: admin@barq.jo / admin123 (أو بالهاتف 0790000000)<br>موظف محدود: staff@barq.jo / staff123<br>
@@ -652,17 +686,13 @@
     <div><label>مركز الوصول</label><select name="toId" id="bk-to" onchange="A.bookRouteChange('to')">${centerOptions(v.toId)}</select></div>
     <div><label>منطقة الاستلام</label><select name="pickupZoneId" id="bk-pzone" onchange="A.bookFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
     <div><label>منطقة التسليم</label><select name="dropoffZoneId" id="bk-dzone" onchange="A.bookFieldChange()">${zoneOptions(v.toId, v.dropoffZoneId)}</select></div>
-    <div><label>طريقة الاستلام</label><select name="pickupType" id="bk-ptype" onchange="A.bookFieldChange()"><option value="center" ${v.pickupType==='center'?'selected':''}>من المركز</option><option value="door" ${v.pickupType==='door'?'selected':''}>من المنزل / موقعي (Door-to-Door)</option></select></div>
     <div><label>عنوان الاستلام الدقيق (يظهر للسائق قبل القبول)</label><input name="pickupAddress" id="bk-addr" onchange="A.bookFieldChange()" value="${esc(v.pickupAddress||'')}" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div>
     <div><label>التاريخ والوقت</label><input name="datetime" id="bk-dt" type="datetime-local" required value="${esc(v.datetime||'')}" onchange="A.bookFieldChange()"></div>
     <div><label>عدد المقاعد</label><input name="seats" id="bk-seats" type="number" min="1" max="4" value="${esc(v.seats||1)}" onchange="A.bookFieldChange()"></div>
     <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod==='cash'?'selected':''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod==='cliq'?'selected':''}>CliQ — تحويل لسائقك</option></select></div>
     </div><p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
     <button class="btn-accent">تأكيد الحجز وإرساله للتوزيع الذكي</button></p></form>
-    <div id="bk-pricebox">${priceBox(ui.bookPrice)}</div>
-    <div class="notice info"><b>تسعيرة المسافات (من مركز المدينة):</b> المركز الأساسي حتى 7 كم ضمن الأجرة الأساسية 5 د.أ (+0) — النطاق الفرعي حتى 15 كم +1 د.أ — أكثر من 15 ولغاية 30 كم +2 د.أ — أكثر من 30 كم: تسعيرة تقديرية تُعتمد من الإدارة قبل التأكيد (لا سعر تلقائي).</div>
-    <div class="notice info"><b>الدفع عبر CliQ:</b> الأجرة تُدفع <b>للسائق مباشرة</b> — نقداً، أو تحويل CliQ إلى اسم CliQ <b>الخاص بسائقك نفسه</b>. سيظهر لك اسم CliQ الخاص بسائقك بعد قبول الطلب، ويؤكد السائق الاستلام من شاشته. المنصة لا تستلم أجرة رحلتك منك أبداً — مستحقات برق (العمولات والاشتراكات) يحوّلها السائق للإدارة من شاشته هو.</div>
-    <div class="notice info">وضع احتساب رسوم المناطق الحالي: <b>${esc(state.settings.geoMode)}</b> — يضبطه المدير من لوحة التحكم.</div></div>`;
+    <div id="bk-pricebox">${priceBox(ui.bookPrice)}</div></div>`;
   }
 
   /* Inline seat booking for a published trip: seat-count input + book button,
@@ -689,7 +719,7 @@
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
     return `<div class="card"><h2>حجوزاتي</h2>${mine.length?`<table><tr><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>الاستلام</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
     ${mine.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td>
-    <td>${b.pickupType==='door'?'🏠 من المنزل: '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):'من المركز — '+esc(zoneName(b.pickupZoneId))}</td>
+    <td>${pickupLabel(b)}</td>
     <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); return esc(drv.name)+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></td>
     <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
   }
@@ -776,7 +806,7 @@
     <div class="card"><h2>طلبات واردة (توزيع مفتوح — أول سائق يقبل يفوز بالطلب)</h2>
     ${incoming.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>السعر</th><th>إجراء</th></tr>
     ${incoming.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok">⭐ الأفضل تطابقاً لك</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
-    <td>${b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId))}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ<br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
+    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ<br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
     <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<button class="btn-sm btn-ok" onclick="A.driverAccept('${b.id}')">قبول</button><button class="btn-sm btn-bad" onclick="A.driverReject('${b.id}')">رفض (يبقى متاحاً للآخرين)</button>`:''}
     ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
     ${b.driverId===u.id?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
@@ -787,8 +817,7 @@
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(4,d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(4,d.vehicle.capacity)}" value="4"></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
-    <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>
-    <div class="card"><h2>الدفع عبر CliQ — كيف يعمل في برق</h2><div class="notice info"><b>أجرتك تأتيك من الراكب مباشرة:</b> نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك الذي تدخله في بطاقة «CliQ الخاص بي» أعلاه (يظهر للراكب بعد قبولك طلبه، وأنت تؤكد استلامه من شاشتك). <b>مستحقات برق عليك أنت</b> (العمولات والاشتراك) تحوّلها من بطاقة «مستحقات برق» أعلاه إلى ${esc(platformCliqText())} وتؤكدها الإدارة. لا يوجد تكامل CliQ تلقائي في هذه النسخة، والمنصة لا تحتفظ بأموال العملاء ولا تدير محفظة.</div></div>`;
+    <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>`;
   }
 
   function supportView(u){
