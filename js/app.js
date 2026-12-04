@@ -1,4 +1,5 @@
-/* BARQ app — unified Passenger/Driver PWA + Admin. State: localStorage 'barq_state_v1' (Supabase-ready via backend/schema.sql) */
+/* BARQ app — unified Passenger/Driver PWA + Admin. State: localStorage 'barq_state_v1' (offline cache)
+   + live sync to Supabase via the app_state bridge (js/config.js + backend/INTEGRATION.md stage 1) */
 (function () {
   'use strict';
   const P = window.BARQ_PRICING, D = window.BARQ_DISPATCH, AI = window.BARQ_AI;
@@ -8,7 +9,10 @@
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
-    if (!state || state.v !== 1) { state = window.BARQ_seedState(); save(); }
+    if (!state || state.v !== 1) { state = window.BARQ_seedState(); persistLocal(); }
+    migrateState();
+  }
+  function migrateState() {
     // Migration: official BARQ CliQ aliases provided by owner 2026-12-04 — fill only when empty/missing (admin edits are preserved)
     if (!state.settings) state.settings = {};
     if (!state.settings.cliqAlias) state.settings.cliqAlias = 'ALQUMANI';
@@ -16,14 +20,114 @@
     if (state.settings.cliqAccountName == null) state.settings.cliqAccountName = '';
     // Migration: distance-based pricing tiers (owner policy 2026-12-04) — fill defaults when missing, keep admin edits
     state.settings.distanceTiers = Object.assign({}, P.DEFAULT_SETTINGS.distanceTiers, state.settings.distanceTiers||{});
+    // Migration: corrected payment model (owner, 2026-12-04) — payments carry a direction;
+    // passenger fares flow passenger_to_driver, platform dues flow driver_to_platform.
+    (state.payments||[]).forEach(p=>{ if(!p.direction) p.direction = (p.kind==='subscription'||p.kind==='dues') ? 'driver_to_platform' : 'passenger_to_driver';
+      if (p.status==='pending_cliq_confirmation'){ p.status = p.direction==='driver_to_platform' ? 'pending_admin_confirmation' : 'pending_driver_confirmation'; } });
+    (state.bookings||[]).forEach(b=>{ if (b.paymentStatus==='pending_cliq_confirmation') b.paymentStatus='pending_driver_confirmation'; });
+    state.users.forEach(u=>{ if (u.driver && u.driver.driverCliqAlias===undefined) u.driver.driverCliqAlias=''; });
   }
-  function cliqInstructions(amount){
+  /* ----- Payment model (owner correction, 2026-12-04) -----
+     Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
+             (driver.driverCliqAlias). The DRIVER confirms CliQ receipt on his own screen.
+     Flow B: the DRIVER settles platform dues (commissions + subscriptions) to the
+             PLATFORM CliQ (settings.cliqAlias / cliqAliasAlt) — shown ONLY to drivers/admin.
+     platformCliqText() must NEVER be rendered on a passenger-facing screen. */
+  function platformCliqText(){
     const alias = (state.settings.cliqAlias||'').trim(), alt = (state.settings.cliqAliasAlt||'').trim(), name = (state.settings.cliqAccountName||'').trim();
-    if (!alias && !alt) return 'اسم CliQ الخاص ببرق لم يُدخل بعد من الإدارة — ادفع نقداً أو تواصل مع الإدارة';
-    const targets = [alias ? `الاسم المستعار الخاص ببرق: ${alias}` : '', alt ? `أو البديل: ${alt}` : ''].filter(Boolean).join('، ');
-    return `حوّل المبلغ كاملاً (${amount} د.أ) عبر CliQ إلى ${targets}${name ? ' (اسم الحساب: '+name+')' : ''} — سيبقى الدفع «بانتظار تأكيد CliQ» حتى تؤكد الإدارة الاستلام يدوياً، ولن يُعتبر مدفوعاً تلقائياً.`;
+    if (!alias && !alt) return 'CliQ الإدارة / المنصة — لتحويل مستحقات السائقين: (لم يُدخل بعد — تواصل مع الإدارة)';
+    const targets = [alias, alt].filter(Boolean).join(' أو ');
+    return `CliQ الإدارة / المنصة — لتحويل مستحقات السائقين: ${targets}${name ? ' (اسم الحساب: '+name+')' : ''}`;
   }
-  function save(){ localStorage.setItem(LS, JSON.stringify(state)); }
+  function driverOf(b){ return b && b.driverId ? state.users.find(x=>x.id===b.driverId) : null; }
+  function driverCliqInstructions(b){
+    const drv = driverOf(b);
+    const amount = b && b.price_snapshot ? b.price_snapshot.total : '';
+    if (!drv) return 'سيظهر لك اسم CliQ الخاص بسائقك بعد قبول الطلب — عندها حوّل له الأجرة مباشرة.';
+    const alias = ((drv.driver && drv.driver.driverCliqAlias) || '').trim();
+    if (!alias) return `السائق ${drv.name} لم يدخل اسم CliQ — الدفع نقداً له مباشرة.`;
+    return `حوّل الأجرة (${amount} د.أ) عبر CliQ مباشرة إلى سائقك ${drv.name} — اسم CliQ الخاص به: ${alias}. يؤكد السائق الاستلام من شاشته؛ الأجرة لا تصل إلى المنصة.`;
+  }
+  const waNumber = P.waNumber;
+  function waLink(phone, text){ return 'https://wa.me/'+waNumber(phone)+(text ? ('?text='+encodeURIComponent(text)) : ''); }
+  function telLink(phone){ return 'tel:+'+waNumber(phone); }
+  function contactBtns(phone, waText){
+    return `<a class="btn-sm btn-ghost" style="text-decoration:none" href="${telLink(phone)}">📞 اتصال</a> <a class="btn-sm btn-cyan" style="text-decoration:none" target="_blank" rel="noopener" href="${waLink(phone, waText)}">💬 واتساب</a>`;
+  }
+  function driverCommissionsTotal(driverId){ return state.commissions.filter(c=>c.driverId===driverId).reduce((a,c)=>a+c.amount,0); }
+  function driverDuesDeclared(driverId){ return state.payments.filter(p=>p.kind==='dues' && p.refId===driverId && p.direction==='driver_to_platform' && ['pending_admin_confirmation','confirmed'].includes(p.status)).reduce((a,p)=>a+p.amount,0); }
+  function driverDuesOwed(driverId){ return Math.max(0, P.round2(driverCommissionsTotal(driverId) - driverDuesDeclared(driverId))); }
+  function persistLocal(){ try { localStorage.setItem(LS, JSON.stringify(state)); } catch(e){} }
+  function save(){ persistLocal(); scheduleSyncPush(); }
+
+  /* ----- Supabase live sync (stage 1: app_state bridge — backend/INTEGRATION.md) -----
+     localStorage remains the offline cache; the same state blob also syncs to the
+     app_state row (js/config.js) so all devices share one world. Plain fetch only
+     (no supabase-js). Sync failures are silent by design: the app keeps working
+     locally and the next save() retries the push. */
+  const CFG = window.BARQ_CONFIG || null;
+  let syncReady = false;          // true once the initial remote-load decision is made
+  let applyingRemote = false;     // echo guard while applying a remote state
+  let lastRemoteUpdatedAt = null; // updated_at of the newest remote row we wrote/loaded
+  let syncTimer = null, syncInFlight = false, syncDirty = false;
+  function sbHeaders(extra){ return Object.assign({ apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + CFG.supabaseAnonKey, 'Content-Type': 'application/json' }, extra || {}); }
+  function sbStateUrl(){ return CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1) + '&select=state,updated_at'; }
+  function sbGetState(){
+    return fetch(sbStateUrl(), { headers: sbHeaders() })
+      .then(r => { if (!r.ok) throw new Error('GET app_state ' + r.status); return r.json(); })
+      .then(rows => (rows && rows[0]) ? rows[0] : null);
+  }
+  function sbPushState(){
+    if (!CFG || applyingRemote) return Promise.resolve();
+    syncInFlight = true;
+    const body = JSON.stringify({ state: state, updated_at: new Date().toISOString() });
+    return fetch(CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1),
+      { method: 'PATCH', headers: sbHeaders({ Prefer: 'return=representation' }), body })
+      .then(r => { if (!r.ok) throw new Error('PATCH app_state ' + r.status); return r.json(); })
+      .then(rows => { if (rows && rows[0] && rows[0].updated_at) lastRemoteUpdatedAt = rows[0].updated_at; })
+      .catch(() => { /* offline / transient — stay local; retried on the next save */ })
+      .then(() => { syncInFlight = false; if (syncDirty) { syncDirty = false; scheduleSyncPush(); } });
+  }
+  function scheduleSyncPush(){
+    if (!CFG || !syncReady || applyingRemote) return;
+    if (syncInFlight) { syncDirty = true; return; }
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(() => { syncTimer = null; sbPushState(); }, 800);
+  }
+  function userIsTyping(){
+    const ae = document.activeElement;
+    return !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable));
+  }
+  function applyRemoteState(remoteState, updatedAt){
+    applyingRemote = true;
+    state = remoteState;
+    migrateState();
+    persistLocal();
+    lastRemoteUpdatedAt = updatedAt || lastRemoteUpdatedAt;
+    applyingRemote = false;
+    render();
+  }
+  function pollRemote(){
+    if (!CFG || !syncReady || syncInFlight || syncTimer) return; // local edits pending — never clobber them
+    sbGetState().then(row => {
+      if (!row || !row.state || !row.updated_at) return;
+      if (lastRemoteUpdatedAt && row.updated_at <= lastRemoteUpdatedAt) return; // nothing newer
+      if (userIsTyping()) return; // retry next cycle — never yank a form from under the user
+      applyRemoteState(row.state, row.updated_at);
+    }).catch(() => {});
+  }
+  function initSync(){
+    if (!CFG) { syncReady = true; return; }
+    sbGetState().then(row => {
+      syncReady = true;
+      if (row && row.state) { applyRemoteState(row.state, row.updated_at); }
+      else { lastRemoteUpdatedAt = row ? row.updated_at : null; sbPushState(); } // fresh DB: seed the row from this device
+    }).catch(() => { syncReady = true; /* offline at boot — local state rules; pushes retry on save */ });
+    const pollMs = Math.max(5, (CFG.pollSeconds || 25)) * 1000;
+    setInterval(() => { if (document.visibilityState === 'visible') pollRemote(); }, pollMs);
+    window.addEventListener('focus', pollRemote);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollRemote(); });
+  }
   function uid(p){ state.seq[p]=(state.seq[p]||100)+1; return p[0]+state.seq[p]; }
   function nowISO(){ return new Date().toISOString().slice(0,16); }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
@@ -63,8 +167,9 @@
     state.commissions.unshift({ id:uid('commission'), kind, refId, driverId, amount, collection:state.settings.commissionCollection, at:nowISO() });
     return amount;
   }
-  function addPayment(kind, refId, amount, method, status) {
-    state.payments.unshift({ id:uid('payment'), kind, refId, amount, method, status, at:nowISO() });
+  function addPayment(kind, refId, amount, method, status, direction) {
+    state.payments.unshift({ id:uid('payment'), kind, refId, amount, method, status,
+      direction: direction || ((kind==='subscription'||kind==='dues') ? 'driver_to_platform' : 'passenger_to_driver'), at:nowISO() });
   }
 
   /* ---------- Auth ---------- */
@@ -113,12 +218,12 @@
         alert(QUOTE_MSG);
         return;
       }
-      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_cliq_confirmation'; }
+      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; }
       runDispatch(b); state.bookings.unshift(b);
-      if (b.paymentMethod==='cliq'){ addPayment('booking', b.id, price.total, 'cliq', 'pending_cliq_confirmation'); }
-      audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — ${price.total} د.أ — الحالة ${b.status}${b.paymentMethod==='cliq'?' — دفع CliQ: pending_cliq_confirmation (بانتظار تأكيد الإدارة)':''}`);
+      if (b.paymentMethod==='cliq'){ addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
+      audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — ${price.total} د.أ — الحالة ${b.status}${b.paymentMethod==='cliq'?' — دفع CliQ إلى السائق مباشرة: pending_driver_confirmation (بانتظار تأكيد السائق)':''}`);
       save(); ui.tab='mybookings'; render();
-      if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — حالته: بانتظار تأكيد CliQ (لم يُسجَّل كمدفوع).\n'+cliqInstructions(price.total));
+      if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
       if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
     },
     /* Admin: approve a manual estimate quote for a pending_quote (>30 km) booking.
@@ -132,7 +237,7 @@
       b.price_snapshot=P.createPriceSnapshot({ kind:'trip', total:P.round2(amount), currency:'JOD', quotedByAdmin:true,
         breakdown:[`تسعيرة تقديرية معتمدة من الإدارة (منطقة أبعد من 30 كم): ${P.round2(amount)} د.أ`] });
       b.requiresQuote=false; b.status='pending_dispatch';
-      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_cliq_confirmation'; addPayment('booking', b.id, P.round2(amount), 'cliq', 'pending_cliq_confirmation'); }
+      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; addPayment('booking', b.id, P.round2(amount), 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
       runDispatch(b);
       audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${b.status}`); save(); render();
     },
@@ -177,11 +282,30 @@
       runDispatch(b); audit(me().name,`رفض حجز ${id} — أعيد توزيعه: ${b.status}`); save(); render(); },
     completeBooking(id){ const b=state.bookings.find(x=>x.id===id); b.status='completed';
       addCommission('passenger', id, b.driverId);
-      if (b.paymentMethod==='cliq'){ // CliQ is never auto-marked paid: keep/create the pending record for admin confirmation
-        if (!state.payments.some(p=>p.refId===id && p.method==='cliq')) addPayment('booking', id, b.price_snapshot.total, 'cliq', 'pending_cliq_confirmation');
-        b.paymentStatus='pending_cliq_confirmation';
+      if (b.paymentMethod==='cliq'){ // Fare flows passenger -> driver directly: stays pending until the DRIVER confirms receipt on his screen
+        if (!state.payments.some(p=>p.refId===id && p.method==='cliq')) addPayment('booking', id, b.price_snapshot.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
+        b.paymentStatus='pending_driver_confirmation';
       } else addPayment('booking', id, b.price_snapshot.total, b.paymentMethod, 'paid_to_driver');
       audit(me().name,`إكمال حجز ${id} وتسجيل عمولة 0.50 د.أ`); save(); render(); },
+    /* Driver confirms HE received the passenger's CliQ fare transfer (passenger -> driver flow) */
+    confirmDriverCliq(id){ const b=state.bookings.find(x=>x.id===id); if(!b || b.driverId!==me().id || b.paymentMethod!=='cliq') return;
+      const p=state.payments.find(x=>x.refId===id && x.method==='cliq' && x.direction==='passenger_to_driver');
+      if (p && p.status==='pending_driver_confirmation'){ p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name; }
+      b.paymentStatus='confirmed';
+      audit(me().name, `تأكيد استلام أجرة CliQ من الراكب لحجز ${id} (${b.price_snapshot.total} د.أ) — دفع راكب ← سائق إلى اسم CliQ الخاص بالسائق`); save(); render(); },
+    /* Driver enters/edits HIS OWN CliQ alias — this is what his passengers see after assignment */
+    saveDriverCliq(ev){ ev.preventDefault(); const u=me(); const v=ev.target.driverCliq.value.trim();
+      u.driver.driverCliqAlias=v; audit(u.name, `تحديث اسم CliQ الخاص بالسائق ${u.name}: ${v||'(حُذف)'}`); save(); render();
+      alert('تم حفظ اسم CliQ الخاص بك — سيظهر لركّابك بعد قبول طلباتهم ليحوّلوا لك الأجرة مباشرة.'); },
+    /* Driver declares he transferred his platform dues (commissions) to the platform CliQ */
+    declareDuesPaid(){ const u=me(); const owed=driverDuesOwed(u.id);
+      if (owed<=0){ alert('لا توجد مستحقات برق عليك حالياً 🎉'); return; }
+      const raw=prompt(`مستحقات برق عليك: ${owed.toFixed(2)} د.أ (عمولات 0.50 عن كل راكب مكتمل / أمانة مسلّمة).\nحوّلها عبر CliQ إلى ${platformCliqText()}\nأدخل المبلغ الذي حوّلته فعلاً:`, owed.toFixed(2));
+      if (raw==null) return; const amount=parseFloat(raw);
+      if (isNaN(amount)||amount<=0||amount>owed){ alert('أدخل مبلغاً صحيحاً لا يتجاوز المبلغ المستحق'); return; }
+      addPayment('dues', u.id, P.round2(amount), 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
+      audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); save(); render();
+      alert('تم تسجيل إعلان التحويل — سيظهر «مؤكداً» بعد أن تؤكد الإدارة استلامه.'); },
     toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; save(); render(); },
     renewSub(){ const u=me(); const s=state.settings; const start=new Date(); const end=new Date(); end.setMonth(end.getMonth()+1);
       u.driver.subscription={ start:start.toISOString().slice(0,10), end:end.toISOString().slice(0,10), price:s.subscriptionPrice, founding:false, status:'active' };
@@ -233,7 +357,7 @@
         u.driver.subscription={ start:s.toISOString().slice(0,10), end:e.toISOString().slice(0,10), price:0, founding:true, status:'active' }; u.driver.accepting=true; }
       audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}`); save(); render();
     },
-    geoSave(ev, kind){ ev.preventDefault(); const f=ev.target;
+    geoSave(ev, kind){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; } const f=ev.target;
       if (kind==='center'){ const id=f.cid.value||('c'+Date.now());
         if (f.cid.value){ const c=state.centers.find(x=>x.id===id); c.name=f.cname.value; c.active=f.cactive.checked; }
         else state.centers.push({ id, name:f.cname.value, active:true });
@@ -246,13 +370,35 @@
       }
       save(); render();
     },
-    geoDelete(kind, id){ if(!confirm('حذف نهائي؟')) return;
+    geoDelete(kind, id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; } if(!confirm('حذف نهائي؟')) return;
       if (kind==='center'){ state.centers=state.centers.filter(c=>c.id!==id); state.zones=state.zones.filter(z=>z.centerId!==id); }
       else state.zones=state.zones.filter(z=>z.id!==id);
       audit(me().name,`حذف ${kind} ${id}`); save(); render();
     },
-    geoEditZone(id){ ui.editZone=id; render(); },
-    geoEditCenter(id){ ui.editCenter=id; render(); },
+    geoEditZone(id){ if (me().role!=='admin') return; ui.editZone=id; render(); },
+    geoEditCenter(id){ if (me().role!=='admin') return; ui.editCenter=id; render(); },
+    /* One-click activate/deactivate for centers and zones (admin only, audit-logged, synced) */
+    geoToggleActive(kind, id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; }
+      if (kind==='center'){ const c=state.centers.find(x=>x.id===id); if(!c) return; c.active=!c.active; audit(me().name, `${c.active?'تفعيل':'تعطيل'} مركز: ${c.name}`); }
+      else { const z=state.zones.find(x=>x.id===id); if(!z) return; z.active=!z.active; audit(me().name, `${z.active?'تفعيل':'تعطيل'} منطقة: ${z.name}`); }
+      save(); render();
+    },
+    /* Route pricing editor: per-pair base-fare override, stored in settings.routeOverrides
+       (the map js/pricing.js getRouteFare consults BEFORE the default base fare; direction-insensitive) */
+    routeOverrideSave(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
+      const f=ev.target, from=f.rFrom.value, to=f.rTo.value, fare=parseFloat(f.rFare.value);
+      if (from===to){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
+      if (isNaN(fare) || fare<0){ alert('أدخل أجرة صحيحة'); return; }
+      if (!state.settings.routeOverrides) state.settings.routeOverrides={};
+      state.settings.routeOverrides[from+'|'+to]=P.round2(fare);
+      audit(me().name, `حفظ تجاوز أجرة مسار: ${centerName(from)} ← ${centerName(to)} = ${P.round2(fare)} د.أ`);
+      save(); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.');
+    },
+    routeOverrideDelete(key){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
+      if(!confirm('حذف تجاوز هذا المسار؟ سيعود إلى الأجرة الأساسية العامة.')) return;
+      if (state.settings.routeOverrides) delete state.settings.routeOverrides[key];
+      audit(me().name, 'حذف تجاوز أجرة مسار: '+key); save(); render();
+    },
     savePricing(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
       const f=ev.target, s=state.settings;
       s.baseFare=parseFloat(f.baseFare.value); s.subzoneSurcharge=parseFloat(f.subzoneSurcharge.value); s.outsideSurcharge=parseFloat(f.outsideSurcharge.value);
@@ -274,10 +420,11 @@
       addPayment('subscription', userId, state.settings.subscriptionPrice, 'cash', 'received');
       audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
     },
-    confirmCliqPayment(paymentId){ const p=state.payments.find(x=>x.id===paymentId); if(!p || p.status!=='pending_cliq_confirmation') return;
+    /* Admin confirms a DRIVER's dues CliQ transfer to the platform (driver -> platform flow only).
+       Passenger->driver CliQ fares are confirmed by the driver himself, never here. */
+    confirmCliqPayment(paymentId){ const p=state.payments.find(x=>x.id===paymentId); if(!p || p.status!=='pending_admin_confirmation' || p.direction!=='driver_to_platform') return;
       p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name;
-      const b=state.bookings.find(x=>x.id===p.refId); if (b && b.paymentMethod==='cliq') b.paymentStatus='confirmed';
-      audit(me().name, `تأكيد استلام دفع CliQ ${p.id} (${p.kind} ${p.refId} — ${p.amount} د.أ) بعد التحقق من التحويل`); save(); render(); },
+      audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); save(); render(); },
     resolveComplaint(id){ const c=state.complaints.find(x=>x.id===id); c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); },
     adminCancelBooking(id){ const b=state.bookings.find(x=>x.id===id); b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); save(); render(); },
     resetDemo(){ if(!confirm('إعادة تعيين كل البيانات التجريبية؟')) return; localStorage.removeItem(LS); load(); audit(me().name,'إعادة تعيين البيانات التجريبية'); save(); render(); }
@@ -286,6 +433,7 @@
 
   /* ================= RENDER ================= */
   function centerOptions(sel){ return state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}</option>`).join(''); }
+  function centerOptionsAll(sel){ return state.centers.map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}${c.active?'':' (معطّل)'}</option>`).join(''); }
   function zoneOptions(centerId, sel){ return state.zones.filter(z=>z.active && (!centerId || z.centerId===centerId)).map(z=>{ const sur=P.zoneSurcharge(z, state.settings); const surTxt = sur==null ? 'تسعيرة تقديرية (>30 كم)' : '+'+sur+' د.أ'; return `<option value="${z.id}" ${z.id===sel?'selected':''}>${esc(z.name)} (${centerName(z.centerId)} — ${tierLabel(zoneTier(z))} ${surTxt})</option>`; }).join(''); }
   function priceBox(price){ if(!price) return '';
     if (price.requiresQuote) return `<div class="price-box">${price.breakdown.map(l=>esc(l)).join('<br>')}<div class="notice warn">⚠️ ${QUOTE_MSG}</div></div>`;
@@ -300,6 +448,7 @@
   }
 
   function loginView(){ return `<div class="login-wrap"><div class="card">
+    <div style="text-align:center;margin-bottom:6px"><img src="logo-original.png" alt="BARQ برق" style="width:84px;height:84px;border-radius:20px"></div>
     <h2>تسجيل الدخول — BARQ برق ⚡</h2>
     <form onsubmit="A.login(event)"><label>البريد الإلكتروني</label><input name="email" type="email" required>
     <label>كلمة المرور</label><input name="password" type="password" required>
@@ -345,12 +494,12 @@
     <div><label>عنوان الاستلام الدقيق (يظهر للسائق قبل القبول)</label><input name="pickupAddress" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div>
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required value="2026-12-05T08:00"></div>
     <div><label>عدد المقاعد</label><input name="seats" id="bk-seats" type="number" min="1" max="4" value="1"></div>
-    <div><label>الدفع</label><select name="paymentMethod"><option value="cash">نقداً للسائق</option><option value="cliq">CliQ</option></select></div>
+    <div><label>الدفع</label><select name="paymentMethod"><option value="cash">نقداً للسائق</option><option value="cliq">CliQ — تحويل لسائقك</option></select></div>
     </div><p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
     <button class="btn-accent">تأكيد الحجز وإرساله للتوزيع الذكي</button></p></form>
     ${priceBox(ui.bookPrice)}
     <div class="notice info"><b>تسعيرة المسافات (من مركز المدينة):</b> المركز الأساسي حتى 7 كم ضمن الأجرة الأساسية 5 د.أ (+0) — النطاق الفرعي حتى 15 كم +1 د.أ — أكثر من 15 ولغاية 30 كم +2 د.أ — أكثر من 30 كم: تسعيرة تقديرية تُعتمد من الإدارة قبل التأكيد (لا سعر تلقائي).</div>
-    <div class="notice info"><b>الدفع عبر CliQ:</b> ${esc(cliqInstructions(ui.bookPrice && ui.bookPrice.total!=null ? ui.bookPrice.total : 'المبلغ الإجمالي الظاهر أعلاه'))}<br>تحويل CliQ يدوي إلى اسم المنصة المستعار وتؤكده الإدارة بعد الاستلام — لا يوجد تكامل CliQ تلقائي ولا تعتبر المنصة الدفع ناجحاً من تلقاء نفسها.</div>
+    <div class="notice info"><b>الدفع عبر CliQ:</b> الأجرة تُدفع <b>للسائق مباشرة</b> — نقداً، أو تحويل CliQ إلى اسم CliQ <b>الخاص بسائقك نفسه</b>. سيظهر لك اسم CliQ الخاص بسائقك بعد قبول الطلب، ويؤكد السائق الاستلام من شاشته. المنصة لا تستلم أجرة رحلتك منك أبداً — مستحقات برق (العمولات والاشتراكات) يحوّلها السائق للإدارة من شاشته هو.</div>
     <div class="notice info">وضع احتساب رسوم المناطق الحالي: <b>${esc(state.settings.geoMode)}</b> — يضبطه المدير من لوحة التحكم.</div></div>`;
   }
 
@@ -368,7 +517,7 @@
     return `<div class="card"><h2>حجوزاتي</h2>${mine.length?`<table><tr><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>الاستلام</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
     ${mine.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td>
     <td>${b.pickupType==='door'?'🏠 من المنزل: '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):'من المركز — '+esc(zoneName(b.pickupZoneId))}</td>
-    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد CliQ'}</span><br><span class="muted">${esc(cliqInstructions(b.price_snapshot.total))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?esc(userName(b.driverId)):'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></td>
+    <td>${b.price_snapshot?`<b>${b.price_snapshot.total} د.أ</b>${b.paymentMethod==='cliq'?`<br><span class="badge ${b.paymentStatus==='confirmed'?'ok':'warn'}">CliQ: ${b.paymentStatus==='confirmed'?'أكد السائق الاستلام ✔':'بانتظار تأكيد السائق'}</span><br><span class="muted">${esc(driverCliqInstructions(b))}</span>`:''}`:`<span class="badge warn">تسعيرة تقديرية</span><br><span class="muted">${QUOTE_MSG}</span>`}</td><td>${b.driverId?(()=>{ const drv=driverOf(b); return esc(drv.name)+(['assigned','accepted'].includes(b.status)?`<br>${contactBtns(drv.phone, `مرحباً ${drv.name}، أنا ${b.passengerName} — راكبك في برق لرحلة ${centerName(b.fromId)} ← ${centerName(b.toId)}.`)}`:''); })():'—'}</td><td><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></td>
     <td>${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا حجوزات بعد</p>'}</div>`;
   }
 
@@ -422,7 +571,7 @@
     const d=u.driver, days=subDaysLeft(d.subscription);
     const incoming = state.bookings.filter(b=>b.driverId===u.id && ['assigned','accepted'].includes(b.status));
     const myTrips = state.trips.filter(t=>t.driverId===u.id);
-    const myComm = state.commissions.filter(c=>c.driverId===u.id).reduce((a,c)=>a+c.amount,0);
+    const myComm = driverCommissionsTotal(u.id);
     return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
     <div class="grid g3">
     <div class="kpi"><b>${d.subscription?days+' يوم':'—'}</b><span>متبقٍ على الاشتراك ${d.subscription?('('+d.subscription.start+' ← '+d.subscription.end+')'+(d.subscription.founding?' — شهر مؤسس مجاني 🎉':'')):''}</span></div>
@@ -431,12 +580,24 @@
     ${days!==null && days<=5?`<div class="notice warn">⚠️ اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" onclick="A.renewSub()">تجديد (10 د.أ نقداً)</button></div>`:''}
     ${!subActive(d.subscription)?`<div class="notice err">⛔ الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" onclick="A.renewSub()">تفعيل/تجديد الاشتراك</button></div>`:''}
     <p class="muted">المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سعة ${d.vehicle.capacity} | المركز: ${centerName(d.baseCenterId)}</p></div>
+    <div class="card"><h2>📲 CliQ الخاص بي</h2>
+    <form onsubmit="A.saveDriverCliq(event)"><label>اسم CliQ المستعار الخاص بك — يظهر لركّابك بعد قبول طلبهم ليحوّلوا لك الأجرة مباشرة (المنصة لا تستلم أجرتك)</label>
+    <div class="row"><input name="driverCliq" value="${esc(d.driverCliqAlias||'')}" placeholder="مثال: DRIVER1"><button class="btn-sm btn">حفظ اسم CliQ</button></div></form>
+    ${d.driverCliqAlias?`<p class="muted">المعروض حالياً لركّابك: <b>${esc(d.driverCliqAlias)}</b></p>`:`<div class="notice warn">لم تدخل اسم CliQ بعد — الركاب الذين يختارون CliQ سيرون «الدفع نقداً» حتى تدخله.</div>`}</div>
+    <div class="card"><h2>🧾 مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)</h2>
+    <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — أعلنتَ تحويل: ${driverDuesDeclared(u.id).toFixed(2)} د.أ — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
+    <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'} (الاشتراك ${state.settings.subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
+    <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
+    <p><button class="btn-accent" onclick="A.declareDuesPaid()" ${driverDuesOwed(u.id)<=0?'disabled':''}>أعلن أني حوّلت</button></p>
+    ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
     <div class="card"><h2>طلبات واردة (من التوزيع الذكي)</h2>
     ${incoming.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>السعر</th><th>إجراء</th></tr>
     ${incoming.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
-    <td>${b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId))}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ</td>
+    <td>${b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId))}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot.total} د.أ<br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
     <td class="row">${b.status==='assigned'?`<button class="btn-sm btn-ok" onclick="A.driverAccept('${b.id}')">قبول</button><button class="btn-sm btn-bad" onclick="A.driverReject('${b.id}')">رفض (يُعاد التوزيع)</button>`:''}
-    ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا طلبات واردة حالياً</p>'}</div>
+    ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`)}
+    ${b.status==='accepted'&&b.paymentMethod==='cliq'?(b.paymentStatus==='confirmed'?'<span class="badge ok">CliQ: أكدتَ الاستلام ✔</span>':`<button class="btn-sm btn-ok" onclick="A.confirmDriverCliq('${b.id}')">تأكيد استلام CliQ من الراكب</button>`):''}</td></tr>`).join('')}</table>`:'<p class="muted">لا طلبات واردة حالياً</p>'}</div>
     <div class="card"><h2>نشر رحلة جديدة</h2><form onsubmit="A.publishTrip(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId">${centerOptions(d.baseCenterId)}</select></div>
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
@@ -444,7 +605,7 @@
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(4,d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(4,d.vehicle.capacity)}" value="4"></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
     <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>
-    <div class="card"><h2>الدفع عبر CliQ</h2><div class="notice warn">CliQ في برق تحويل يدوي إلى الاسم المستعار الخاص بالمنصة وتؤكده الإدارة بعد الاستلام — لا يوجد تكامل CliQ تلقائي (لا واجهة دفع CliQ عامة مربوطة في هذه النسخة)، والمنصة لا تحتفظ بأموال العملاء ولا تدير محفظة. دفع اشتراك السائق في هذه النسخة نقدي كما هو في زر التجديد أعلاه.</div></div>`;
+    <div class="card"><h2>الدفع عبر CliQ — كيف يعمل في برق</h2><div class="notice info"><b>أجرتك تأتيك من الراكب مباشرة:</b> نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك الذي تدخله في بطاقة «CliQ الخاص بي» أعلاه (يظهر للراكب بعد قبولك طلبه، وأنت تؤكد استلامه من شاشتك). <b>مستحقات برق عليك أنت</b> (العمولات والاشتراك) تحوّلها من بطاقة «مستحقات برق» أعلاه إلى ${esc(platformCliqText())} وتؤكدها الإدارة. لا يوجد تكامل CliQ تلقائي في هذه النسخة، والمنصة لا تحتفظ بأموال العملاء ولا تدير محفظة.</div></div>`;
   }
 
   function supportView(u){
@@ -465,7 +626,7 @@
     else if (t==='bookings') body=adminBookings();
     else if (t==='trips') body=adminTrips();
     else if (t==='parcels') body=adminParcels();
-    else if (t==='geo') body=adminGeo();
+    else if (t==='geo') body=adminGeo(u);
     else if (t==='pricing') body=adminPricing(u);
     else if (t==='commissions') body=adminCommissions();
     else if (t==='subscriptions') body=adminSubs();
@@ -496,7 +657,7 @@
   function adminApprovals(){
     const pend = state.users.filter(x=>x.driver);
     return `<div class="card"><h2>إدارة السائقين والمركبات والوثائق</h2><table><tr><th>السائق</th><th>المركبة</th><th>الوثائق</th><th>المركز</th><th>الحالة</th><th>إجراء</th></tr>
-    ${pend.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.phone)} — ${esc(x.email)}</span></td>
+    ${pend.map(x=>`<tr><td>${esc(x.name)}<br><span class="muted">${esc(x.phone)} — ${esc(x.email)}</span><br><span class="muted">CliQ السائق الخاص: ${esc(x.driver.driverCliqAlias||'— لم يدخله بعد')}</span></td>
     <td>${esc(x.driver.vehicle.make)} — ${esc(x.driver.vehicle.plate)} (${x.driver.vehicle.year}) — سعة ${x.driver.vehicle.capacity}</td>
     <td class="muted">وطني: ${esc(x.driver.docs.idNumber)}<br>رخصة: ${esc(x.driver.docs.licenseNo)} تنتهي ${esc(x.driver.docs.licenseExpiry)}<br>ترخيص مركبة حتى ${esc(x.driver.docs.vehicleLicenseExpiry)}</td>
     <td>${centerName(x.driver.baseCenterId)}</td><td><span class="badge ${x.driver.verification==='approved'?'ok':x.driver.verification==='rejected'?'bad':'warn'}">${x.driver.verification}</span></td>
@@ -524,30 +685,31 @@
     ${state.parcels.map(p=>`<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
     <td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${p.size} — ${p.weightKg}كغ ${p.photoName?'— 📷 '+esc(p.photoName):''}</span></td>
     <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td></tr>`).join('')}</table></div>`; }
-  function adminGeo(){
+  function adminGeo(u){
+    const canEdit = !!u && u.role==='admin';
     const ec = ui.editCenter ? state.centers.find(c=>c.id===ui.editCenter) : null;
     const ez = ui.editZone ? state.zones.find(z=>z.id===ui.editZone) : null;
-    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها.</div><div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
+    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها.</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
     <table><tr><th>الاسم</th><th>فعّال</th><th></th></tr>${state.centers.map(c=>`<tr><td>${esc(c.name)}</td><td>${c.active?'✔':'✖'}</td>
-    <td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditCenter('${c.id}')">تعديل</button><button class="btn-sm btn-bad" onclick="A.geoDelete('center','${c.id}')">حذف</button></td></tr>`).join('')}</table>
-    <h3>${ec?'تعديل مركز':'إضافة مركز'}</h3><form onsubmit="A.geoSave(event,'center')"><input type="hidden" name="cid" value="${ec?ec.id:''}">
+    ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditCenter('${c.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('center','${c.id}')">${c.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('center','${c.id}')">حذف</button></td>`:'<td></td>'}</tr>`).join('')}</table>
+    ${canEdit?`<h3>${ec?'تعديل مركز':'إضافة مركز'}</h3><form onsubmit="A.geoSave(event,'center')"><input type="hidden" name="cid" value="${ec?ec.id:''}">
     <label>الاسم</label><input name="cname" required value="${ec?esc(ec.name):''}"><label><input type="checkbox" name="cactive" style="width:auto" ${!ec||ec.active?'checked':''}> فعّال</label>
-    <p><button class="btn-sm btn">حفظ المركز</button></p></form></div>
+    <p><button class="btn-sm btn">حفظ المركز</button></p></form>`:''}</div>
     <div class="card"><h2>المناطق (فرعية / خارجية) وربطها بالمراكز</h2>
     <div class="notice info">تسعيرة المسافات المعتمدة (قرار المالك 2026-12-04): حتى 7 كم من مركز المدينة = أساسي +0 — حتى 15 كم = فرعي +1 — حتى 30 كم = خارجي +2 — أكثر من 30 كم = تسعيرة تقديرية بعرض سعر معتمد من الإدارة (لا سعر تلقائي). عند إدخال «المسافة» للمنطقة تُشتق فئتها وإضافتها منها تلقائياً، ما لم توجد «أجرة إضافة خاصة» فهي التي تسود.</div>
     <table><tr><th>المنطقة</th><th>المركز</th><th>النوع</th><th>المسافة عن المركز</th><th>الفئة المشتقة</th><th>الإضافة</th><th>فعّالة</th><th></th></tr>
     ${state.zones.map(z=>{ const sur=P.zoneSurcharge(z, state.settings); return `<tr><td>${esc(z.name)}${z.type!=='base'?' <span class="badge demo">تجريبي/مؤقت</span>':''}</td><td>${centerName(z.centerId)}</td><td>${z.type==='base'?'أساسية':z.type==='subzone'?'فرعية':'خارج الفرعية'}</td>
     <td>${z.distanceKm!=null?z.distanceKm+' كم':'—'}</td><td>${tierLabel(zoneTier(z))}</td>
     <td>${sur==null?'تقديرية':'+'+sur+' د.أ'}${z.surcharge!=null?' (خاصة)':''}</td><td>${z.active?'✔':'✖'}</td>
-    <td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditZone('${z.id}')">تعديل</button><button class="btn-sm btn-bad" onclick="A.geoDelete('zone','${z.id}')">حذف</button></td></tr>`; }).join('')}</table>
-    <h3>${ez?'تعديل منطقة':'إضافة منطقة'}</h3><form onsubmit="A.geoSave(event,'zone')"><input type="hidden" name="zid" value="${ez?ez.id:''}">
+    ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditZone('${z.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('zone','${z.id}')">${z.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('zone','${z.id}')">حذف</button></td>`:'<td></td>'}</tr>`; }).join('')}</table>
+    ${canEdit?`<h3>${ez?'تعديل منطقة':'إضافة منطقة'}</h3><form onsubmit="A.geoSave(event,'zone')"><input type="hidden" name="zid" value="${ez?ez.id:''}">
     <label>الاسم</label><input name="zname" required value="${ez?esc(ez.name):''}">
     <label>المركز الأساسي التابع</label><select name="zcenter">${state.centers.map(c=>`<option value="${c.id}" ${ez&&ez.centerId===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select>
     <label>النوع</label><select name="ztype"><option value="base" ${ez&&ez.type==='base'?'selected':''}>أساسية (0)</option><option value="subzone" ${ez&&ez.type==='subzone'?'selected':''}>فرعية معتمدة (+1 افتراضي)</option><option value="outside" ${ez&&ez.type==='outside'?'selected':''}>خارج الفرعية (+2 افتراضي)</option></select>
     <label>المسافة عن مركز المدينة (كم) — تُشتق منها الفئة والإضافة: حتى 7 أساسي، حتى 15 فرعي +1، حتى 30 خارجي +2، أكثر من 30 تقديري</label><input name="zdistance" type="number" step="0.5" min="0" value="${ez&&ez.distanceKm!=null?ez.distanceKm:''}" placeholder="مثال: 13">
     <label>أجرة إضافة خاصة (اتركها فارغة للافتراضي حسب النوع)</label><input name="zsurcharge" type="number" step="0.25" value="${ez&&ez.surcharge!=null?ez.surcharge:''}">
     <label><input type="checkbox" name="zactive" style="width:auto" ${!ez||ez.active?'checked':''}> فعّالة</label>
-    <p><button class="btn-sm btn">حفظ المنطقة</button></p></form></div></div>`;
+    <p><button class="btn-sm btn">حفظ المنطقة</button></p></form>`:''}</div></div>`;
   }
   function adminPricing(u){
     if (u.role!=='admin') return `<div class="card"><div class="notice err">⛔ صلاحيات محدودة: تعديل الأسعار والعمولات متاح لمدير النظام فقط. يمكنك الاطلاع على بقية الأقسام التشغيلية.</div>
@@ -555,6 +717,7 @@
     فئات المسافة: حتى ${state.settings.distanceTiers.baseMaxKm} كم +${state.settings.distanceTiers.baseSurcharge} — حتى ${state.settings.distanceTiers.subMaxKm} كم +${state.settings.distanceTiers.subSurcharge} — حتى ${state.settings.distanceTiers.outerMaxKm} كم +${state.settings.distanceTiers.outerSurcharge} — أكثر من ذلك: تسعيرة تقديرية معتمدة من الإدارة.</p></div>`;
     const s=state.settings;
     const ov=Object.entries(s.routeOverrides||{}).map(([k,v])=>`${k} = ${v}`).join('\n');
+    const ovRows=Object.entries(s.routeOverrides||{}).map(([k,v])=>{ const ab=k.split('|'); return `<tr><td>${esc(centerName(ab[0]))} ← ${esc(centerName(ab[1]))}<br><span class="muted">${esc(k)}</span></td><td><b>${v} د.أ</b></td><td><button class="btn-sm btn-bad" onclick="A.routeOverrideDelete('${k}')">حذف</button></td></tr>`; }).join('');
     return `<div class="card"><h2>محرك التسعير BARQ Pricing Engine — الإعدادات</h2>
     <form onsubmit="A.savePricing(event)"><div class="grid g2">
     <div><label>الأجرة الأساسية للمسار (د.أ)</label><input name="baseFare" type="number" step="0.25" value="${s.baseFare}"></div>
@@ -577,16 +740,24 @@
       <option value="cash_settlement" ${s.commissionCollection==='cash_settlement'?'selected':''}>تسوية نقدية</option>
       <option value="per_trip" ${s.commissionCollection==='per_trip'?'selected':''}>لكل رحلة فوراً</option></select></div>
     <div><label>اشتراك السائق الشهري (د.أ)</label><input name="subPrice" type="number" step="0.5" value="${s.subscriptionPrice}"></div>
-    <div><label>اسم CliQ المستعار الأساسي الخاص ببرق (CliQ Alias)</label><input name="cliqAlias" value="${esc(s.cliqAlias||'')}" placeholder="ALQUMANI"></div>
-    <div><label>اسم CliQ المستعار البديل الخاص ببرق (CliQ Alias بديل)</label><input name="cliqAliasAlt" value="${esc(s.cliqAliasAlt||'')}" placeholder="ALQUMANI1"></div>
-    <div><label>اسم حساب CliQ (كما يظهر للمحوّل)</label><input name="cliqAccountName" value="${esc(s.cliqAccountName||'')}" placeholder="اسم صاحب/حساب المنصة"></div>
+    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(s.cliqAlias||'')}" placeholder="ALQUMANI"></div>
+    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(s.cliqAliasAlt||'')}" placeholder="ALQUMANI1"></div>
+    <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(s.cliqAccountName||'')}" placeholder="اسم صاحب/حساب المنصة"></div>
     <div><label>معامل حجم الأمانة — صغير</label><input name="fSmall" type="number" step="0.05" value="${s.parcelSizeFactors.small}"></div>
     <div><label>معامل حجم الأمانة — متوسط</label><input name="fMedium" type="number" step="0.05" value="${s.parcelSizeFactors.medium}"></div>
     <div><label>معامل حجم الأمانة — كبير</label><input name="fLarge" type="number" step="0.05" value="${s.parcelSizeFactors.large}"></div>
     <div><label>تجاوزات أجرة مسارات محددة — سطر لكل مسار: fromId|toId = fare (معرّفات المراكز: mafraq, amman, zarqa, irbid, ramtha, jerash, ajloun)</label>
     <textarea name="routeOverrides" rows="3">${esc(ov)}</textarea></div></div>
     <p><button class="btn-accent">حفظ إعدادات التسعير</button></p></form>
-    <div class="notice info">الحجوزات المؤكدة سابقاً تحتفظ بلقطة سعرها (price_snapshot) ولا تتأثر بأي تعديل هنا.</div></div>`;
+    <div class="notice info">الحجوزات المؤكدة سابقاً تحتفظ بلقطة سعرها (price_snapshot) ولا تتأثر بأي تعديل هنا.</div></div>
+    <div class="card"><h2>تجاوزات أجرة مسارات محددة — Route Pricing</h2>
+    <p class="muted">أجرة أساسية خاصة لمسار بعينه: تسود على الأجرة الأساسية العامة وتعمل بالاتجاهين (من ← إلى و إلى ← من). تُحفظ في <b>settings.routeOverrides</b> ويقرأها محرك التسعير قبل الأجرة الافتراضية مباشرة — لا حاجة لأي تعديل برمجي.</p>
+    <form onsubmit="A.routeOverrideSave(event)"><div class="grid g3">
+    <div><label>من مركز</label><select name="rFrom">${centerOptionsAll('mafraq')}</select></div>
+    <div><label>إلى مركز</label><select name="rTo">${centerOptionsAll('amman')}</select></div>
+    <div><label>الأجرة الأساسية لهذا المسار (د.أ)</label><input name="rFare" type="number" step="0.25" min="0" required placeholder="مثال: 7"></div></div>
+    <p><button class="btn-sm btn">حفظ تجاوز المسار</button></p></form>
+    ${ovRows?`<table><tr><th>المسار</th><th>الأجرة المتجاوزة</th><th></th></tr>${ovRows}</table>`:'<p class="muted">لا توجد تجاوزات مسارات حالياً — كل المسارات على الأجرة الأساسية العامة.</p>'}</div>`;
   }
   function adminCommissions(){
     const tot=state.commissions.reduce((a,c)=>a+c.amount,0);
@@ -604,10 +775,24 @@
       <td><button class="btn-sm btn" onclick="A.extendSub('${x.id}')">تمديد شهر</button></td></tr>`;}).join('')}</table></div>`;
   }
   function adminPayments(){
-    return `<div class="card"><h2>المدفوعات</h2><div class="notice warn">الدفع عبر CliQ في برق هو <b>تحويل يدوي</b> من العميل إلى الاسم المستعار (CliQ Alias) الخاص بالمنصة${state.settings.cliqAlias?` — الأساسي: <b>${esc(state.settings.cliqAlias)}</b>${state.settings.cliqAliasAlt?`، أو البديل: <b>${esc(state.settings.cliqAliasAlt)}</b>`:''}${state.settings.cliqAccountName?' ('+esc(state.settings.cliqAccountName)+')':''}`:' — <b>لم يُدخل بعد من الإدارة</b> (من شاشة الأسعار والإعدادات)' }، وتؤكد الإدارة الاستلام من هنا بعد التحقق من وصول التحويل. لا يوجد تكامل CliQ تلقائي في هذه النسخة (لا واجهة دفع/Checkout API عامة لـ CliQ مربوطة)، والمنصة لا تحتفظ بأموال العملاء ولا تدير محفظة — أي دفعة CliQ تبقى «بانتظار تأكيد CliQ» ولا تُحتسب مؤكدة حتى تضغط «تأكيد استلام CliQ».</div>
-    <table><tr><th>رقم</th><th>النوع</th><th>المرجع</th><th>المبلغ</th><th>الطريقة</th><th>الحالة</th><th>التاريخ</th><th></th></tr>
-    ${state.payments.map(p=>`<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${p.kind}</td><td>${p.refId}</td><td>${p.amount} د.أ</td><td>${p.method==='cash'?'نقدي':p.method==='cliq'?'CliQ':p.method}</td><td>${p.status==='pending_cliq_confirmation'?'<span class="badge warn">بانتظار تأكيد CliQ</span>':p.status==='confirmed'?'<span class="badge ok">CliQ مؤكد</span>'+(p.confirmedAt?'<br><span class="muted">'+esc(p.confirmedAt)+' — '+esc(p.confirmedBy||'')+'</span>':''):p.status}</td><td>${esc(p.at)}</td>
-    <td>${p.status==='pending_cliq_confirmation'?`<button class="btn-sm btn-ok" onclick="A.confirmCliqPayment('${p.id}')">تأكيد استلام CliQ</button>`:''}</td></tr>`).join('')}</table></div>`;
+    const statusCell = p => {
+      if (p.status==='pending_driver_confirmation') return '<span class="badge warn">بانتظار تأكيد السائق</span>';
+      if (p.status==='pending_admin_confirmation') return '<span class="badge warn">بانتظار تأكيد الإدارة</span>';
+      if (p.status==='confirmed') return '<span class="badge ok">مؤكد</span>'+(p.confirmedAt?'<br><span class="muted">'+esc(p.confirmedAt)+' — أكده: '+esc(p.confirmedBy||'')+'</span>':'');
+      return esc(p.status);
+    };
+    const payRow = (p, withConfirm) => `<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${p.kind}</td><td>${p.refId}${p.kind==='dues'?'<br><span class="muted">'+esc(userName(p.refId))+'</span>':''}</td><td>${p.amount} د.أ</td><td>${p.method==='cash'?'نقدي':p.method==='cliq'?'CliQ':p.method}</td><td>${statusCell(p)}</td><td>${esc(p.at)}</td><td>${withConfirm && p.status==='pending_admin_confirmation'?`<button class="btn-sm btn-ok" onclick="A.confirmCliqPayment('${p.id}')">تأكيد استلام مستحقات CliQ</button>`:''}</td></tr>`;
+    const head = '<table><tr><th>رقم</th><th>النوع</th><th>المرجع</th><th>المبلغ</th><th>الطريقة</th><th>الحالة</th><th>التاريخ</th><th></th></tr>';
+    const p2d = state.payments.filter(p=>p.direction!=='driver_to_platform');
+    const d2p = state.payments.filter(p=>p.direction==='driver_to_platform');
+    return `<div class="card"><h2>المدفوعات — نموذج برق المالي (قرار المالك 2026-12-04)</h2>
+    <div class="notice info"><b>اتجاهان منفصلان تماماً:</b><br>
+    ١) <b>الراكب ← السائق:</b> أجرة الرحلة/الأمانة يدفعها الراكب <b>للسائق مباشرة</b> — نقداً، أو CliQ إلى اسم CliQ <b>الخاص بالسائق نفسه</b> (يدخله السائق في ملفه ويظهر للراكب بعد قبول الطلب). تأكيد استلام CliQ هنا يتم من <b>السائق</b> على شاشته — الإدارة لا تؤكد أجور الركاب.<br>
+    ٢) <b>السائق ← المنصة:</b> مستحقات برق على السائق (عمولات 0.50 د.أ + اشتراكات) يحوّلها السائق عبر CliQ إلى <b>${esc(platformCliqText())}</b>، ويعلن التحويل من شاشته، وتؤكد <b>الإدارة</b> الاستلام من هذا القسم بعد التحقق. المنصة لا تستلم أجور الرحلات من الركاب، ولا يوجد تكامل CliQ تلقائي، ولا محفظة تحتفظ بأموال العملاء.</div>
+    <h3>١) مدفوعات الركاب ← السائقين (أجور رحلات وأمانات)</h3>
+    ${head}${p2d.map(p=>payRow(p,false)).join('')}</table>
+    <h3>٢) مستحقات السائقين ← المنصة (عمولات واشتراكات)</h3>
+    ${head}${d2p.map(p=>payRow(p,true)).join('')}</table></div>`;
   }
   function adminComplaints(){
     return `<div class="card"><h2>الشكاوى والدعم</h2>${state.complaints.length?`<table><tr><th>المستخدم</th><th>النص</th><th>الحالة</th><th></th></tr>
@@ -652,6 +837,6 @@
     ${state.audit.map(a=>`<tr><td>${esc(a.at)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`).join('')}</table></div>`;
   }
 
-  load(); render();
+  load(); render(); initSync();
   window.BARQ_render = render;
 })();
