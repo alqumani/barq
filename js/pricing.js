@@ -15,6 +15,12 @@
     commissionPerParcel: 0.5,    // JOD per completed parcel
     commissionCollection: 'subscription_deduction', // 'subscription_deduction'|'cash_settlement'|'per_trip'
     subscriptionPrice: 10,       // JOD / month
+    // Loyalty points (owner v23 package, 2026-12-05): awarded to PASSENGERS only —
+    // welcomePoints once at registration, pointsPerTrip once per completed passenger
+    // booking. Admin-editable in «إعدادات التسعير والنقاط». NO redemption yet —
+    // points are earn-and-display only (the owner's free-trip idea is future work).
+    welcomePoints: 10,           // points granted once on new account registration
+    pointsPerTrip: 1,            // points granted per completed passenger booking
     // PLATFORM DUES CliQ (owner model, corrected 2026-12-04): these are the ADMIN/PLATFORM aliases.
     // Drivers transfer their DUES (commissions + subscriptions) TO the platform here.
     // They appear ONLY on the driver's dues screen and in admin — NEVER on any passenger screen.
