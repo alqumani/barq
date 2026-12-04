@@ -8,7 +8,7 @@
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
              bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null, rejectParcelId:null,
              revDriver:'', revPeriod:'all', // revenue report filters (v23)
-             board:null, chat:null, profileEdit:null }; // v25: departure-board filters, chat-booking session, profile inline editor
+             sheet:null, chat:null, profileEdit:null }; // v26: location-sheet draft (session-only); v25: chat-booking session, profile inline editor
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
@@ -210,8 +210,6 @@
     else if (p.status!==target && !(p.status==='paid_to_driver' && target==='confirmed')) p.status = target;
     if (p && target==='confirmed' && !p.confirmedAt){ p.confirmedAt = b.paymentDriverConfirmedAt || nowISO(); p.confirmedBy = b.driverId ? userName(b.driverId) : ''; }
   }
-  /* The passenger's most recent COMPLETED booking (state.bookings is newest-first). */
-  function lastCompletedTrip(u){ return u ? (state.bookings||[]).find(b=>b.passengerId===u.id && b.status==='completed' && b.price_snapshot) || null : null; }
   function persistLocal(){ try { localStorage.setItem(LS, JSON.stringify(state)); } catch(e){} }
   function save(){ persistLocal(); scheduleSyncPush(); }
 
@@ -618,8 +616,7 @@
              // v17 cascade state (محافظة/لواء/منطقة/حي لكل طرف) + resolved path keys
              pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
              deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
-             pickupPathKey:null, deliveryPathKey:null,
-             pickupLat:null, pickupLng:null, pickupMapKm:null }; // map pin + its measured road distance (maps integration) — null = no pin
+             pickupPathKey:null, deliveryPathKey:null }; // v26: no map pin in booking — pricing is the pickup locality's division distance
     if (geoOn()){ cascadePreselect(v, 'pickup', v.fromId); cascadePreselect(v, 'delivery', v.toId); }
     return v;
   }
@@ -639,7 +636,7 @@
              recipientName:'', recipientPhone:'',
              pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
              deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
-             pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null }; // map pins (maps integration) — null = no pin
+             pickupPathKey:null, deliveryPathKey:null }; // v26: no map pins in the parcel form either — cascade + address text only
     if (geoOn()){ cascadePreselect(v, 'pickup', v.fromId); cascadePreselect(v, 'delivery', v.toId); }
     return v;
   }
@@ -662,75 +659,40 @@
     if (!z || z.centerId!==centerId) cur[zoneKey]=baseZoneIdOf(centerId);
   }
 
-  /* ---------- Google Maps pricing bridge (integration, 2026-12-04) ----------
-     When a pickup PIN exists, the road distance from the pickup CENTER to the
-     pin is measured with the Distance Matrix API and cached on the form state
-     (pickupMapKm). refreshMapDistance is the single fetch point — it runs when
-     a pin is set and when the origin center changes. Any failure (no key, API
-     down) leaves pickupMapKm null and pricing falls back to the zone's stored
-     distanceKm — the admin data stays the authority whenever there is no pin.
-     v19: the cached measurement is keyed to WHAT it measured (origin center +
-     pin coords — store._mapKmKey). A cached value whose key no longer matches
-     (pin moved, center changed) is NOT a measurement of the current pin and
-     must never price a booking; mapKmReady() is the only readiness test the
-     pricing entry points (previewBook / submitBook) trust. */
-  function mapKmKey(store){ return store.fromId + '@' + Number(store.pickupLat).toFixed(5) + ',' + Number(store.pickupLng).toFixed(5); }
-  function mapKmReady(store){
-    return !!(store && store.pickupLat!=null && store.pickupLng!=null &&
-      store.pickupMapKm!=null && isFinite(Number(store.pickupMapKm)) && store._mapKmKey===mapKmKey(store));
-  }
-  function refreshMapDistance(store){
-    if (!store) return Promise.resolve(null);
-    if (store.pickupLat==null || store.pickupLng==null || !mapsOn() || !window.BARQ_MAPS){ store.pickupMapKm = null; store._mapKmKey = null; return Promise.resolve(null); }
-    if (mapKmReady(store)) return Promise.resolve(store.pickupMapKm); // memo hit — this exact pin+center was already measured
-    const c = centerById(store.fromId);
-    if (!c || c.lat==null || c.lng==null){ store.pickupMapKm = null; store._mapKmKey = null; return Promise.resolve(null); }
-    const key = mapKmKey(store);
-    return window.BARQ_MAPS.load()
-      .then(ok => ok ? window.BARQ_MAPS.distanceKm({ lat:c.lat, lng:c.lng }, { lat:store.pickupLat, lng:store.pickupLng }) : null)
-      .then(km => { const valid = km!=null && isFinite(Number(km));
-        store.pickupMapKm = valid ? Number(km) : null;
-        store._mapKmKey = valid ? key : null;
-        return store.pickupMapKm; })
-      .catch(() => { store.pickupMapKm = null; store._mapKmKey = null; return null; });
-  }
-  /* Booking price with the optional map-distance override: the pickup zone is
-     priced from a copy carrying the measured road distance, so the geo tier
-     follows the map when a pin + measurement exist. An explicit per-zone
-     surcharge override still wins inside zoneCharge (admin authority), and
-     with no pin the zone object is used untouched — identical to before.
-     The summary gains ONE detail line naming the distance source (map vs the
-     zone's stored data) — only in maps mode, so no-key output is unchanged. */
+  /* ---------- Booking pricing (v26: division distance is THE method) ----------
+     The map is for trip TRACKING only (owner's v26 order): booking pricing
+     never measures anything. A complete cascade path prices from the pickup
+     LOCALITY's distance (admin override in state.geoDistances, else the
+     seeded تقديرية estimate) through the same tier engine; the legacy zone
+     objects are the fallback for path-less submissions. The summary gains
+     ONE detail line naming the distance source. */
   function priceForBooking(values, route, pz, dz){
-    let zone = pz, dzone = dz, usedMapKm = null, usedPathKm = null;
+    let zone = pz, dzone = dz, usedPathKm = null;
     // v17: a complete cascade path prices from the LOCALITY's distance (admin
     // override in state.geoDistances, else the seeded تقديرية estimate) through
     // the same tier engine — the legacy zone objects are only the fallback.
     if (values && values.pickupPathKey){ zone = localityZone(values.pickupPathKey); usedPathKm = zone ? zone.distanceKm : null; }
     if (values && values.deliveryPathKey){ dzone = localityZone(values.deliveryPathKey); }
-    if (values && mapKmReady(values)){
-      // A map pin + Distance Matrix measurement still wins over BOTH the stored
-      // zone distance and the locality estimate (maps integration contract).
-      // v19: only a READY measurement counts (keyed to this pin + origin
-      // center) — a stale value from a moved pin / previous center is ignored,
-      // and previewBook/submitBook await refreshMapDistance before calling
-      // this whenever a pin exists without a ready measurement, so the map
-      // distance is never lost to the measurement's network latency either.
-      usedMapKm = Number(values.pickupMapKm);
-      zone = Object.assign({}, zone || {}, { distanceKm: usedMapKm });
-    }
     const price = P.computeTripPrice({ fromId:route.fromId, toId:route.toId, seats:route.seats,
       pickupZone:zone, dropoffZone:dzone, settings:state.settings });
     if (Array.isArray(price.breakdown)){
-      if (usedMapKm!=null){
-        if (mapsOn() && P.zoneCharge(zone, state.settings).source==='distance') price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedMapKm} كم — عبر الخريطة`]);
-      } else if (usedPathKm!=null){
+      if (usedPathKm!=null){
         price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedPathKm} كم — حسب التقسيم الإداري`]);
       } else if (mapsOn() && pz && pz.distanceKm!=null){
         price.breakdown = price.breakdown.concat([`المسافة من المركز: ${pz.distanceKm} كم — حسب بيانات المنطقة`]);
       }
     }
     return price;
+  }
+  /* Inverse of govNameForCenter for the v26 location sheet: the BARQ centre a
+     chosen cascade node belongs to. لواء الرمثا (inside محافظة إربد) maps to
+     the Ramtha centre; every other node maps by its governorate. */
+  function centerIdForPath(d){
+    if (!d) return null;
+    if (d.liwa==='لواء الرمثا') return 'ramtha';
+    const byGov = (window.BARQ_GEO && window.BARQ_GEO.centreByGov) || {};
+    const c = d.gov ? byGov[d.gov] : null;
+    return c ? c.id : null;
   }
 
   /* ---------- Auth ---------- */
@@ -872,7 +834,6 @@
         cur.pickupPathKey=null; cur.deliveryPathKey=null;
       }
       ui.bookPrice=null;
-      if (which==='from' && cur.pickupLat!=null) refreshMapDistance(cur); // pin stays — re-measure from the NEW origin center
       render(); },
     /* v17 cascade: choosing a level captures the form, clears the deeper
        levels of that endpoint (they belong to the old parent), invalidates the
@@ -903,38 +864,116 @@
       ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el=document.getElementById('bk-from'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView();
     },
-    /* Hero search pill «إلى أين؟» (v23 home redesign): lands on the home tab's
-       booking form and focuses the DESTINATION (route «إلى») select, so the
-       passenger starts by picking where he is going. */
-    goDestination(){ ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
-      const el=document.getElementById('bk-to'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView();
+    /* ---------- v26: booking card + location sheet + ranked results ----------
+       The card's من/إلى rows open the location sheet; the sheet walks the
+       OFFICIAL cascade (محافظة ← لواء ← منطقة ← حي/تجمع سكني, js/geo-data.js)
+       and writes into the SAME ui.bookForm state the legacy cascade selects
+       fed, so pricing/matching/submit reuse is unchanged. */
+    /* Seats stepper on the booking card (1–4, the per-car cap). The value
+       also syncs into the legacy bk-seats field when one exists, so
+       captureBookForm can never clobber a stepped value with a stale field. */
+    bookSeatsStep(delta){ const v = bookFormValues();
+      const cur = parseInt(v.seats, 10) || 1;
+      v.seats = Math.min(4, Math.max(1, cur + (parseInt(delta, 10) || 0)));
+      const el = document.getElementById('bk-seats'); if (el) el.value = String(v.seats);
+      ui.bookPrice = null; render(); },
+    /* Later-mode quick date chips (اليوم / غداً / بعد غد): set the DATE part of
+       the booking datetime, keeping the chosen time part. */
+    bookDateChip(days){ const v = bookFormValues();
+      const d = new Date(); d.setDate(d.getDate() + (parseInt(days, 10) || 0));
+      const time = String(v.datetime || '').includes('T') ? String(v.datetime).split('T')[1] : '08:00';
+      v.datetime = chatDateStr(d) + 'T' + (time || '08:00');
+      const el = document.getElementById('bk-dt'); if (el) el.value = v.datetime;
+      ui.bookPrice = null; render(); },
+    /* «ابحث عن رحلات»: capture the card state and open the ranked results. */
+    bookSearch(){ captureBookForm();
+      const v = bookFormValues();
+      const pp = statePath(v, 'pickup'), dp = statePath(v, 'delivery');
+      v.pickupPathKey = pp ? pp.key : null; v.deliveryPathKey = dp ? dp.key : null;
+      ui.bookPrice = null; ui.tab = 'results'; render(); },
+    /* Payment chips on the results request card (كاش default). */
+    resultPay(method){ const v = bookFormValues(); v.paymentMethod = method === 'cliq' ? 'cliq' : 'cash'; render(); },
+    /* «تأكيد الطلب» on the results request card: builds a synthetic submit
+       event from the preserved form state (cascade fields included, so
+       formPath stays authoritative) and runs the EXISTING submitBook
+       contract — same states incl. pending_quote, points, notifications,
+       dispatch. */
+    confirmRequest(){ const u = me(); if (!u) return;
+      captureBookForm(); // picks up the request card's bk-addr text
+      const v = bookFormValues();
+      const F = x => ({ value: x == null ? '' : String(x) });
+      A.submitBook({ preventDefault(){}, target: {
+        fromId: F(v.fromId), toId: F(v.toId),
+        pickupZoneId: F(v.pickupZoneId), dropoffZoneId: F(v.dropoffZoneId),
+        pickupAddress: F(v.pickupAddress || ''), datetime: F(v.datetime || ''),
+        seats: F(parseInt(v.seats, 10) || 1), paymentMethod: F(v.paymentMethod || 'cash'),
+        pickupGov: F(v.pickupGov || ''), pickupLiwa: F(v.pickupLiwa || ''), pickupArea: F(v.pickupArea || ''), pickupLocality: F(v.pickupLocality || ''),
+        deliveryGov: F(v.deliveryGov || ''), deliveryLiwa: F(v.deliveryLiwa || ''), deliveryArea: F(v.deliveryArea || ''), deliveryLocality: F(v.deliveryLocality || '') } });
     },
-    /* «📅 لاحقاً» chip INSIDE the «إلى أين؟» pill (v25, the owner's crop):
-       opens the booking form with the الآن/لاحقاً toggle preset to «لاحقاً»
-       (advance mode) and focuses the datetime field. The pill body keeps its
-       goDestination behaviour — the chip is a sibling target, not nested. */
-    goLater(){ const v = bookFormValues(); v.when = 'later'; ui.bookPrice = null;
-      ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
-      const el = document.getElementById('bk-dt'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
-    /* ---------- Departure board filters (v25) ----------
-       Client-side over the SAME published-trips data the trips tab lists;
-       the filter state lives in ui.board (never synced). Part chips toggle
-       (صباحاً/مساءً), the seats chip toggles, route chips toggle the pair. */
-    boardFilter(kind, value){ const f = boardFilters();
-      if (kind==='from') f.fromId = value || '';
-      else if (kind==='to') f.toId = value || '';
-      else if (kind==='day') f.day = ['today','tomorrow'].includes(value) ? value : 'all';
-      else if (kind==='part') f.part = (f.part===value) ? 'all' : (['morning','evening'].includes(value) ? value : 'all');
-      else if (kind==='seatsOnly') f.seatsOnly = !f.seatsOnly;
+    /* ---------- Location sheet actions (v26) ---------- */
+    openSheet(which){ const v = bookFormValues();
+      ui.sheet = { which: which === 'delivery' ? 'delivery' : 'pickup',
+        gov: v[which + 'Gov'] || '', liwa: v[which + 'Liwa'] || '', area: v[which + 'Area'] || '', locality: v[which + 'Locality'] || '',
+        level: 'Gov', search: '' };
+      const d = ui.sheet;
+      d.level = !d.gov ? 'Gov' : !d.liwa ? 'Liwa' : !d.area ? 'Area' : 'Locality';
       render(); },
-    boardRoute(fromId, toId){ const f = boardFilters();
-      if (f.fromId===fromId && f.toId===toId){ f.fromId=''; f.toId=''; } else { f.fromId=fromId; f.toId=toId; }
-      render(); },
-    boardReset(){ ui.board = null; render(); },
-    /* Board empty state / «لم تجد رحلتك؟» — route to the request form (the
-       standard booking form on this same home tab) and focus its first field. */
-    boardRequest(){ ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
-      const el = document.getElementById('bk-from'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
+    sheetClose(){ ui.sheet = null; render(); },
+    /* Pick one name at the current level: deeper levels clear (the cascade
+       rule) and the sheet advances to the next level. */
+    sheetPickName(name){ const d = ui.sheet; if (!d || !name) return;
+      const kids = sheetChildren(d, d.level);
+      if (!kids.includes(name)) return;
+      d[d.level.toLowerCase()] = name;
+      sheetResetBelow(d, d.level);
+      d.level = d.level === 'Gov' ? 'Liwa' : d.level === 'Liwa' ? 'Area' : 'Locality';
+      d.search = ''; render(); },
+    /* Breadcrumb chip: jump back to a level, clearing it and everything below. */
+    sheetCrumb(level){ const d = ui.sheet; if (!d) return;
+      d[level.toLowerCase()] = '';
+      sheetResetBelow(d, level);
+      d.level = level; d.search = ''; render(); },
+    /* Search filters the CURRENT level's list in place (no full re-render, so
+       the input keeps focus while typing). */
+    sheetSearch(val){ const d = ui.sheet; if (!d) return;
+      d.search = String(val || '');
+      const el = document.getElementById('sheet-list');
+      if (el) el.innerHTML = sheetListHtml(d); else render(); },
+    /* Favourite shortcut (pickup): completes the pickup in one tap with the
+       saved address TEXT — favourites carry no cascade path, so the pickup
+       stays at centre level and the address is what the driver sees. */
+    sheetFav(id){ const u = me(); if (!u) return;
+      const fav = (u.favorites || []).find(x => x.id === id); if (!fav) return;
+      const v = bookFormValues(); v.pickupAddress = fav.address;
+      ui.sheet = null; ui.bookPrice = null; render(); },
+    /* Recent-locality shortcut (pickup): one tap completes the FULL path. */
+    sheetRecent(key){ const d = ui.sheet; if (!d) return;
+      const item = geoOn() ? (window.BARQ_GEO.flat || []).find(x => x.key === key) : null;
+      if (!item) return;
+      d.gov = item.gov; d.liwa = item.liwa; d.area = item.area; d.locality = item.locality; d.level = 'Locality';
+      A.sheetConfirm(); },
+    /* Confirm writes the draft into the booking form state. Pickup REQUIRES
+       the full path down to the locality; the destination may stop at ANY
+       level — its centre resolves from the governorate (or لواء الرمثا) and
+       only a full path sets deliveryPathKey. */
+    sheetConfirm(){ const d = ui.sheet; if (!d) return;
+      const v = bookFormValues(), which = d.which;
+      const full = !!(d.gov && d.liwa && d.area && d.locality);
+      if (which === 'pickup' && !full) return; // pickup needs the locality
+      if (!d.gov) return;
+      v[which + 'Gov'] = d.gov || ''; v[which + 'Liwa'] = d.liwa || '';
+      v[which + 'Area'] = d.area || ''; v[which + 'Locality'] = d.locality || '';
+      const centerId = centerIdForPath(d);
+      if (which === 'pickup'){
+        v.fromId = centerId || v.fromId;
+        v.pickupPathKey = full ? geoPathKey(d.gov, d.liwa, d.area, d.locality) : null;
+        fixZoneForCenter(v, 'pickupZoneId', v.fromId);
+      } else {
+        v.toId = centerId || v.toId;
+        v.deliveryPathKey = full ? geoPathKey(d.gov, d.liwa, d.area, d.locality) : null;
+        fixZoneForCenter(v, 'dropoffZoneId', v.toId);
+      }
+      ui.sheet = null; ui.bookPrice = null; render(); },
     /* ---------- Chat-style booking actions (v25, option D) ----------
        Chip answers advance the ui.chat state machine; every answer is echoed
        into the transcript as the passenger's own message. NO free text is
@@ -1016,23 +1055,17 @@
         ? 'تم استلام طلبك ✔ لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في «حجوزاتي».'
         : 'تم تأكيد حجزك ✔ تجد تفاصيله في «حجوزاتي» — سنعلمك فور قبول سائق لطلبك.');
       save(); render(); },
+    /* v26: the price preview IS the search — it computes the request fare
+       (division distance, the only booking method now) and opens the ranked
+       results view, whose request card carries the price box. */
     previewBook(){
       const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
       const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
       cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
-      const show = () => {
-        ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
-          pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
-        render();
-      };
-      // v19: with a pin placed but its road-distance measurement still in
-      // flight (real Distance Matrix latency), WAIT for it before pricing —
-      // otherwise the preview silently falls back to the zone/locality
-      // distance and the pin override never fires (the live v18 finding).
-      // No pin / maps off / measurement already cached -> synchronous, as before.
-      if (cur.pickupLat!=null && cur.pickupLng!=null && mapsOn() && !mapKmReady(cur))
-        refreshMapDistance(cur).then(show, show);
-      else show();
+      ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
+        pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
+      ui.tab = 'results';
+      render();
     },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create bookings
@@ -1047,18 +1080,13 @@
       const dz = delPath ? null : zoneById(f.dropoffZoneId ? f.dropoffZoneId.value : bv0.dropoffZoneId);
       // The FINAL price is ALWAYS computed here, from the actual submitted form values —
       // the preview (ui.bookPrice) is advisory only and is never used for a booking.
-      // Form state contributes the optional map pin + its measured road distance.
+      // Form state contributes the resolved cascade path keys.
       const bv = bookFormValues();
       bv.pickupPathKey = pickPath ? pickPath.key : null;
       bv.deliveryPathKey = delPath ? delPath.key : null;
-      // v19: the final price is computed inside finish() so that a pin whose
-      // Distance Matrix measurement is still in flight is AWAITED first (same
-      // gate as previewBook) — a booking must never be priced from the
-      // zone/locality fallback, or from a stale measurement of a moved pin,
-      // just because the passenger submitted quickly. No pin / maps off /
-      // measurement ready -> finish() runs synchronously, exactly as before.
-      const finish = () => {
-      bv._submitInFlight = false;
+      // v26: the price is computed synchronously from the submitted values —
+      // the pickup locality's division distance is the only input (no map
+      // measurement exists in the booking path any more).
       const price = priceForBooking(bv, { fromId:from, toId:to, seats:parseInt(f.seats.value,10) }, pz, dz);
       ui.bookPrice=null;
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
@@ -1068,10 +1096,9 @@
         fromId:from, toId:to, pickupZoneId:pz?pz.id:null, dropoffZoneId:dz?dz.id:null,
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
         pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
-        pickupAddress:f.pickupAddress.value.trim(), pickupLat:(bv.pickupLat!=null?bv.pickupLat:null), pickupLng:(bv.pickupLng!=null?bv.pickupLng:null), datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
+        pickupAddress:f.pickupAddress.value.trim(), pickupLat:null, pickupLng:null, datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
-      bv.pickupLat=null; bv.pickupLng=null; bv.pickupMapKm=null; bv._mapKmKey=null; // the pin belongs to THIS booking only — never leak into the next booking (or the next user)
       if (price.requiresQuote){
         // Custom tier (>30 km): NO automatic total and NO dispatch until admin approves a quote.
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
@@ -1088,13 +1115,6 @@
       save(); ui.tab='mybookings'; render();
       if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
       if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
-      };
-      if (bv.pickupLat!=null && bv.pickupLng!=null && mapsOn() && !mapKmReady(bv)){
-        if (bv._submitInFlight) return; // a deferred submit is already waiting on the measurement — ignore double taps
-        bv._submitInFlight = true;
-        refreshMapDistance(bv).then(finish, finish);
-      }
-      else finish();
     },
     /* Admin: approve a manual estimate quote for a pending_quote (>30 km) booking.
        Sets the frozen price_snapshot, then moves the booking to pending_dispatch (and runs dispatch). */
@@ -1368,14 +1388,12 @@
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
         size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0,
         description:f.description.value.trim(), category: f.category ? f.category.value : 'طرد عام',
-        pickupLat:(pf.pickupLat!=null?pf.pickupLat:null), pickupLng:(pf.pickupLng!=null?pf.pickupLng:null),
-        deliveryLat:(pf.deliveryLat!=null?pf.deliveryLat:null), deliveryLng:(pf.deliveryLng!=null?pf.deliveryLng:null),
+        pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null, // v26: no map pins — cascade path + address text are the location data
         photoName: pf.photoName || (f.photoName ? (f.photoName.value||'').trim() : ''), photo: pf.photoData || '',
         recipientName:f.recipientName.value.trim(),
         recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
         price_snapshot:P.createPriceSnapshot(price) });
       pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
-      pf.pickupLat=null; pf.pickupLng=null; pf.deliveryLat=null; pf.deliveryLng=null; // the pins belong to THIS parcel too
       audit(u.name,'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
       alert('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)');
     },
@@ -1424,51 +1442,9 @@
     parcelPhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url, name) => { if (storeParcelPhoto(url, name)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
     clearParcelPhoto(){ const v = parcelFormValues(); v.photoData=''; v.photoName=''; render(); },
-    /* ---------- Google Maps actions (integration, 2026-12-04) ----------
-       mapSetPin is the TESTABLE pin-storage path (same pattern as the image
-       uploads): the map's drag/click handler and the «موقعي الحالي» button both
-       end here. It stores the coords on the preserved form state; for bookings
-       it also refreshes the measured road distance (pricing) and reverse-
-       geocodes the address text into the form (silent when unavailable).
-       Resolves true once stored; invalid coordinates resolve false. */
-    mapSetPin(kind, which, lat, lng){
-      lat = Number(lat); lng = Number(lng);
-      if (!isFinite(lat) || !isFinite(lng)) return Promise.resolve(false);
-      const isParcel = kind==='parcel';
-      const store = isParcel ? parcelFormValues() : bookFormValues();
-      if (which==='delivery'){
-        if (!isParcel) return Promise.resolve(false);
-        store.deliveryLat = lat; store.deliveryLng = lng;
-        return Promise.resolve(true);
-      }
-      store.pickupLat = lat; store.pickupLng = lng;
-      if (isParcel) return Promise.resolve(true);
-      const hadPreview = ui.bookPrice != null;
-      ui.bookPrice = null; // the pin can change the geo tier — the old preview is stale
-      const jobs = [ refreshMapDistance(store) ];
-      if (mapsOn() && window.BARQ_MAPS){
-        jobs.push(window.BARQ_MAPS.load()
-          .then(ok => ok ? window.BARQ_MAPS.reverseGeocode(lat, lng) : null)
-          .then(addr => { if (addr){ store.pickupAddress = addr; const el = document.getElementById('bk-addr'); if (el) el.value = addr; } })
-          .catch(() => {}));
-      }
-      // v19: when the measurement lands, a preview that was on screen is
-      // RE-PRICED with the map distance (the memo is ready by then, so this is
-      // synchronous) — before v19 the stale zone/locality-priced box simply
-      // stayed visible and the pin looked ignored.
-      return Promise.all(jobs).then(() => {
-        if (hadPreview && document.getElementById('bk-pricebox')) A.previewBook();
-        return true;
-      }).catch(() => true);
-    },
-    /* «📍 موقعي الحالي»: browser geolocation -> the same pin-storage path. */
-    mapUseMyLocation(kind, which){
-      if (typeof navigator==='undefined' || !navigator.geolocation){ alert('تحديد الموقع غير متاح على هذا الجهاز/المتصفح'); return; }
-      navigator.geolocation.getCurrentPosition(
-        pos => { if (pos && pos.coords) A.mapSetPin(kind, which, pos.coords.latitude, pos.coords.longitude).then(() => render()); },
-        () => { alert('تعذّر الحصول على موقعك — فعّل إذن الموقع في المتصفح وحاول مجدداً'); },
-        { enableHighAccuracy:true, timeout:10000 });
-    },
+    /* v26: the pin-picker actions (mapSetPin / mapUseMyLocation) are GONE —
+       the map is tracking-only now; booking/parcel locations come from the
+       administrative cascade + address text. Live location sharing stays. */
     /* Live location sharing (driver, during an active trip): the toggle flips
        driver.sharingLocation and starts/stops the ~15s-throttled watch. */
     toggleLocationShare(){ const u=me(); if(!u || !u.driver) return;
@@ -1826,66 +1802,19 @@
       window.BARQ_MAPS.load().then(ok => { if (ok) slots.forEach(el => initOneMapSlot(el)); }).catch(() => {});
     } catch(e) { /* maps are an enhancement — never break the app over them */ }
   }
+  /* v26: the ONLY map slots left are TRACKING slots (data-kind="track") —
+     the pin-picker branch, mapPinBlock and the measurement-fallback note
+     were removed with the booking/parcel pin pickers (map = tracking only). */
   function initOneMapSlot(el){
     if (!el || el._barqInit) return;
     el._barqInit = true;
     const kind = el.getAttribute('data-kind');
-    if (kind==='pin'){
-      const formKind = el.getAttribute('data-form'), which = el.getAttribute('data-which');
-      const store = formKind==='parcel' ? parcelFormValues() : bookFormValues();
-      const center = centerById(which==='delivery' ? store.toId : store.fromId);
-      const pinLat = which==='delivery' ? store.deliveryLat : store.pickupLat;
-      const pinLng = which==='delivery' ? store.deliveryLng : store.pickupLng;
-      const start = (pinLat!=null && pinLng!=null) ? { lat:pinLat, lng:pinLng }
-        : (center && center.lat!=null && center.lng!=null) ? { lat:center.lat, lng:center.lng }
-        : { lat:31.9539, lng:35.9106 };
-      const picker = window.BARQ_MAPS.createPinPicker(el, { center:start, title: which==='delivery' ? 'نقطة التسليم' : 'نقطة الاستلام',
-        onChange: (lat, lng) => {
-          A.mapSetPin(formKind, which, lat, lng);
-          const cid = (formKind==='parcel' ? 'pc' : 'bk') + (which==='delivery' ? '-mapd-coords' : '-map-coords');
-          const s = document.getElementById(cid);
-          if (s) s.textContent = `الموقع المحدد: ${lat.toFixed(5)}، ${lng.toFixed(5)}`;
-        } });
-      if (!picker) el.style.display = 'none';
-    } else if (kind==='track'){
+    if (kind==='track'){
       const markers = [{ lat:parseFloat(el.getAttribute('data-driver-lat')), lng:parseFloat(el.getAttribute('data-driver-lng')), title:'السائق' }];
       const pLat = el.getAttribute('data-pickup-lat'), pLng = el.getAttribute('data-pickup-lng');
       if (pLat!==null && pLat!=='' && pLng!==null && pLng!=='') markers.push({ lat:parseFloat(pLat), lng:parseFloat(pLng), title:'نقطة الاستلام' });
       if (!window.BARQ_MAPS.createViewerMap(el, { markers })) el.style.display = 'none';
     }
-  }
-  /* v21 (§27): honest fallback note under the booking map. Shown ONLY when a
-     pin is placed, its road-distance measurement was attempted and FAILED
-     (BARQ_MAPS.lastDistanceStatus holds the non-OK status Google returned),
-     so pricing is silently using the division estimate — the passenger is
-     told, with the status, instead of the fallback passing unnoticed (the
-     live v19 finding: the denial was invisible). A successful measurement
-     shows no note (the price summary already names «عبر الخريطة»), and no
-     note appears before any measurement attempt (status still null).
-     Booking form only: parcel pins never call Distance Matrix or the
-     Geocoder (location data only, §23), so there is no measurement status
-     to surface in the parcel form. */
-  function mapMeasureNote(formKind, which, store){
-    if (formKind!=='book' || which!=='pickup' || !store) return '';
-    if (store.pickupLat==null || store.pickupLng==null) return ''; // no pin -> nothing measured, nothing to report
-    if (mapKmReady(store)) return ''; // measurement succeeded — no fallback in effect
-    const M = window.BARQ_MAPS;
-    const st = M && M.lastDistanceStatus;
-    if (!st || st==='OK') return ''; // no failed measurement on record
-    return `<p class="notice warn map-note">تعذّر قياس مسافة الطريق عبر الخريطة (الحالة: ${esc(st)}) — يُستخدم تقدير التقسيم الإداري مؤقتاً</p>`;
-  }
-  /* Optional pin-picker block for the booking/parcel forms (maps mode only —
-     returns '' with no key, so the forms are unchanged by default). */
-  function mapPinBlock(formKind, which){
-    if (!mapsOn()) return '';
-    const store = formKind==='parcel' ? parcelFormValues() : bookFormValues();
-    const lat = which==='delivery' ? store.deliveryLat : store.pickupLat;
-    const lng = which==='delivery' ? store.deliveryLng : store.pickupLng;
-    const cid = (formKind==='parcel' ? 'pc' : 'bk') + (which==='delivery' ? '-mapd-coords' : '-map-coords');
-    return `<div class="map-block"><label>${which==='delivery' ? '📍 حدّد موقع التسليم على الخريطة (اختياري)' : '📍 حدّد موقع الاستلام على الخريطة (اختياري)'}</label>
-    <div class="barq-map-slot barq-map" data-kind="pin" data-form="${formKind}" data-which="${which}"></div>
-    <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.mapUseMyLocation('${formKind}','${which}')">📍 موقعي الحالي</button>
-    <span class="muted" id="${cid}">${lat!=null && lng!=null ? `الموقع المحدد: ${Number(lat).toFixed(5)}، ${Number(lng).toFixed(5)}` : 'اسحب الدبوس أو انقر على الخريطة لتحديد الموقع بدقة — خطوة اختيارية ترفع دقة حساب المسافة والسعر'}</span></p>${mapMeasureNote(formKind, which, store)}</div>`;
   }
   /* Passenger-side live driver tracking (maps mode only): on an assigned/
      accepted booking, a small map with the driver's marker (+ the pickup pin
@@ -1962,9 +1891,9 @@
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
   const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support'];
-  const PASS_TABS = ['home','trips','mybookings','chat'].concat(PASS_MENU_TABS);
+  const PASS_TABS = ['home','trips','mybookings','chat','results'].concat(PASS_MENU_TABS);
   const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support'];
-  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings'].concat(DRV_MENU_TABS);
+  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results'].concat(DRV_MENU_TABS);
 
   function userShell(u){
     const shell = ui.mode==='driver' ? 'driver' : 'passenger';
@@ -1978,10 +1907,11 @@
       ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
       : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
-      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings'].includes(ui.tab) ? 'driver' : ui.tab))
-      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (ui.tab==='chat' ? 'home' : ui.tab));
+      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results'].includes(ui.tab) ? 'driver' : ui.tab))
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results'].includes(ui.tab) ? 'home' : ui.tab));
     let body='';
-    if (ui.tab==='home') body=homeCards(u)+bookingForm(u);
+    if (ui.tab==='home') body=homeView(u);
+    else if (ui.tab==='results') body=resultsView(u);
     else if (ui.tab==='chat') body=chatView(u);
     else if (ui.tab==='trips') body=tripsView(u);
     else if (ui.tab==='mybookings') body=myBookings(u);
@@ -1993,11 +1923,11 @@
     else if (ui.tab==='profile') body=profileView(u);
     else if (ui.tab==='points') body=pointsView(u);
     else if (ui.tab==='favorites') body=favoritesView(u);
-    else if (ui.tab==='book') body=bookingForm(u)+`<p class="row"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>`;
+    else if (ui.tab==='book') body=bookView(u);
     else if (ui.tab==='dues') body=driverDuesView(u);
     else if (ui.tab==='driverprofile') body=driverProfileView(u);
     else if (ui.tab==='mytrips') body=driverTripsView(u);
-    return `${u.status==='suspended'?`<div class="notice err">⛔ حسابك موقوف من الإدارة (مخالفة) — لا يمكنك إنشاء حجوزات أو أمانات أو استقبال طلبات جديدة حتى إعادة التفعيل. تواصل مع الدعم لمراجعة حالة حسابك.</div>`:''}${u.driver?`<div class="row" style="justify-content:flex-end"><span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span></div><p></p>`:''}<nav class="bottom-nav">${tabs.map(t=>`<button class="bnav-btn${activeTab===t[0]?' active':''}" onclick="A.setTab('${t[0]}')"><span class="bnav-ic">${t[1]}</span><span class="bnav-lb">${t[2]}</span></button>`).join('')}</nav>${body}`;
+    return `${u.status==='suspended'?`<div class="notice err">⛔ حسابك موقوف من الإدارة (مخالفة) — لا يمكنك إنشاء حجوزات أو أمانات أو استقبال طلبات جديدة حتى إعادة التفعيل. تواصل مع الدعم لمراجعة حالة حسابك.</div>`:''}${u.driver?`<div class="row" style="justify-content:flex-end"><span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span></div><p></p>`:''}<nav class="bottom-nav">${tabs.map(t=>`<button class="bnav-btn${activeTab===t[0]?' active':''}" onclick="A.setTab('${t[0]}')"><span class="bnav-ic">${t[1]}</span><span class="bnav-lb">${t[2]}</span></button>`).join('')}</nav>${body}${ui.sheet ? sheetViewHtml(u) : ''}`;
   }
 
   /* «القائمة» menu screen (v24): sectioned list in the style of the owner's
@@ -2097,44 +2027,19 @@
     </div>`;
   }
 
-  /* ---------- Departure board (v25, option E) ----------
-     Published UPCOMING trips (status 'open', today or later) as cards on the
-     passenger home, over the SAME state.trips data the trips tab lists. Each
-     card is honest about viability: booked seats vs the trip's capacity, and
-     the «✔ رحلة مؤكدة الانطلاق» badge only once booked seats reach the
-     admin's settings.viabilityMinSeats (default 2) — below it the card says
-     «بانتظار اكتمال الحجز» instead of pretending certainty. */
-  function boardFilters(){ if (!ui.board) ui.board = { fromId:'', toId:'', day:'all', part:'all', seatsOnly:false }; return ui.board; }
+  /* ---------- Published-trip card helpers (v25 board, kept in v26) ----------
+     Per-seat price + the viability rule: a published trip is honestly
+     «✔ رحلة مؤكدة الانطلاق» only once booked seats reach the admin's
+     settings.viabilityMinSeats (default 2) — below it the card says
+     «بانتظار اكتمال الحجز» instead of pretending certainty. Shared by the
+     chat's matching-trip offer and the v26 results view. */
   function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings }); }
   function tripViable(t){ const min = Math.max(1, parseInt(state.settings.viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
   function boardUpcomingTrips(){ const today = nowISO().slice(0,10); return state.trips.filter(t=>t.status==='open' && String(t.datetime).slice(0,10) >= today); }
-  function boardFilteredTrips(){
-    const f = boardFilters();
-    const now = new Date();
-    const dayStr = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
-    const today = dayStr(now), tomorrow = dayStr(new Date(now.getFullYear(), now.getMonth(), now.getDate()+1));
-    return boardUpcomingTrips().filter(t=>{
-      if (f.fromId && t.fromId!==f.fromId) return false;
-      if (f.toId && t.toId!==f.toId) return false;
-      const d = String(t.datetime).slice(0,10);
-      if (f.day==='today' && d!==today) return false;
-      if (f.day==='tomorrow' && d!==tomorrow) return false;
-      if (f.part!=='all'){ const h = parseInt(String(t.datetime).slice(11,13), 10);
-        if (isNaN(h)) return false;
-        if (f.part==='morning' && h>=12) return false;
-        if (f.part==='evening' && h<12) return false; }
-      if (f.seatsOnly && !(t.availableSeats>0)) return false;
-      return true;
-    }).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
-  }
-  /* The passenger's most-booked routes (from his own booking history,
-     newest first) — offered as one-tap route filter chips on the board. */
-  function frequentRoutes(u){
-    const seen = [], keys = new Set();
-    (state.bookings||[]).filter(b=>b.passengerId===u.id).forEach(b=>{ const k = b.fromId+'|'+b.toId;
-      if (!keys.has(k)){ keys.add(k); seen.push({ fromId:b.fromId, toId:b.toId }); } });
-    return seen.slice(0, 3);
-  }
+  /* Shared published-trip card (v25 board card): route, driver + rating,
+     vehicle + plate, price per seat, seats-left + booking progress, the
+     viability badge, and the existing inline seat-booking action. Used by
+     the chat's matching-trip offer and the v26 results view. */
   function boardCardHtml(u, t){
     const drv = state.users.find(x=>x.id===t.driverId); const dv = (drv&&drv.driver)||{};
     const price = tripPricePerSeat(t);
@@ -2146,91 +2051,215 @@
     <p style="margin:8px 0 0"><span class="badge ${left>0?'ok':'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span> ${tripViable(t)?'<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>':'<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
     <p class="row" style="margin-bottom:0">${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
   }
-  function boardHtml(u){
-    const f = boardFilters();
-    const all = boardUpcomingTrips();
-    const list = boardFilteredTrips();
-    const freq = frequentRoutes(u);
-    const chip = (label, active, onclick) => `<button type="button" class="fchip${active?' active':''}" onclick="${onclick}">${label}</button>`;
-    const centerOpts = sel => `<option value="">كل المراكز</option>` + state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
-    return `<div class="card board-card"><h2>🚌 رحلات منشورة قادمة</h2>
-    <div class="row board-filters">
-    <label>من <select onchange="A.boardFilter('from', this.value)">${centerOpts(f.fromId)}</select></label>
-    <label>إلى <select onchange="A.boardFilter('to', this.value)">${centerOpts(f.toId)}</select></label>
-    </div>
-    <div class="chiprow board-chips">
-    ${chip('الكل', f.day==='all', "A.boardFilter('day','all')")}
-    ${chip('اليوم', f.day==='today', "A.boardFilter('day','today')")}
-    ${chip('غداً', f.day==='tomorrow', "A.boardFilter('day','tomorrow')")}
-    ${chip('صباحاً', f.part==='morning', "A.boardFilter('part','morning')")}
-    ${chip('مساءً', f.part==='evening', "A.boardFilter('part','evening')")}
-    ${chip('مقاعد متاحة فقط', f.seatsOnly, "A.boardFilter('seatsOnly','')")}
-    ${freq.map(r=>chip(`${centerName(r.fromId)} ← ${centerName(r.toId)}`, f.fromId===r.fromId&&f.toId===r.toId, `A.boardRoute('${r.fromId}','${r.toId}')`)).join('')}
-    </div>
-    ${list.length ? list.map(t=>boardCardHtml(u, t)).join('') : (all.length
-      ? emptyStateHtml('bus', 'لا رحلات مطابقة للتصفية الحالية — وسّع المرشحات لترى كل الرحلات القادمة', 'عرض كل الرحلات', "A.boardReset()")
-      : emptyStateHtml('bus', 'لا رحلات منشورة قادمة حالياً — اطلب رحلتك وسيصل طلبك إلى السائقين', 'اطلب رحلة', "A.boardRequest()"))}
-    ${all.length && list.length ? `<p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.boardRequest()">لم تجد رحلتك؟ اطلب رحلة</button></p>` : ''}
-    </div>`;
-  }
-  /* Smart rebook (v25, option F): when the passenger has ≥2 COMPLETED
-     bookings on the SAME route, the last-trip card upgrades into «رحلتك
-     المعتادة» for that route — its button is the existing repeatBooking
-     (the booking form opens fully prefilled). No recurring auto-booking. */
-  function usualRouteOf(u){
-    if (!u) return null;
-    const mine = (state.bookings||[]).filter(b=>b.passengerId===u.id && b.status==='completed' && b.price_snapshot);
-    const counts = {};
-    mine.forEach(b=>{ const k = b.fromId+'|'+b.toId; counts[k] = (counts[k]||0)+1; });
-    let best = null, bestN = 0;
-    for (const k of Object.keys(counts)) if (counts[k]>bestN){ bestN = counts[k]; best = k; }
-    if (!best || bestN<2) return null;
-    const ab = best.split('|');
-    const booking = mine.find(b=>b.fromId===ab[0] && b.toId===ab[1]) || null;
-    return booking ? { fromId:ab[0], toId:ab[1], count:bestN, booking } : null;
-  }
+  /* ================= v26: booking card + location sheet + results =================
+     The owner's approved redesign: ONE booking card on the passenger home
+     (segmented الآن/لاحقاً, من/إلى rows opening the location sheet, seats
+     stepper, «ابحث عن رحلات»), a bottom-sheet location picker over the
+     OFFICIAL administrative cascade, and a results view ranking published
+     trips (exact → near-time → near-day) above a new-request card. The v25
+     home departure board and the last-trip/usual cards are gone from home;
+     published trips live on their own tab (unchanged) and in these results. */
 
-  /* Passenger home (v23 redesign — owner's Uber/Petra/Careem references):
-     a royal-blue HERO with the big pill destination search «إلى أين؟», two large
-     service TILES (the existing «احجز مقعداً» / «أرسل أمانة» entries, same
-     A.goHomeCard actions), an info-CHIPS row (loyalty balance + last trip),
-     and a LAST-TRIP card with «إعادة الطلب» (existing repeatBooking) +
-     «عكس المسار» (repeatBookingReverse). The booking form stays on the same
-     tab right below. (v24: the slim «أنا سائق» row was removed by the owner's
-     order — the path to driving is «القائمة» → «التقديم كسائق» now.)
-     v25: the pill gains the «📅 لاحقاً» chip (advance booking), a chat-booking
-     entry card, the E departure board under the tiles, and the last-trip card
-     upgrades to the F smart «رحلتك المعتادة» card on repeat routes. */
-  function homeCards(u){
-    const last = lastCompletedTrip(u);
-    const usual = usualRouteOf(u);
+  /* Path summary for a card row: «{centre} ← {locality}» for a full path,
+     the deepest chosen level's name for a partial destination, the saved
+     pickup address when a favourite was used, else the centre name. */
+  function pathSummary(v, which){
+    const centerId = which==='pickup' ? v.fromId : v.toId;
+    const loc = v[which+'Locality'], area = v[which+'Area'], liwa = v[which+'Liwa'], gov = v[which+'Gov'];
+    if (loc) return `${centerName(centerId)} ← ${loc}`;
+    const deep = area || liwa || gov;
+    if (deep) return deep;
+    if (which==='pickup' && v.pickupAddress) return `📍 ${v.pickupAddress}`;
+    return centerName(centerId);
+  }
+  function locRow(which, label, v){
+    return `<button type="button" class="loc-row" onclick="A.openSheet('${which}')"><span class="loc-lb">${label}</span><span class="loc-val">${esc(pathSummary(v, which))}</span><span class="menu-chv">‹</span></button>`;
+  }
+  /* The booking card's inner content (shared by the passenger home and the
+     driver shell's «احجز مقعداً» view — identical experience). With the geo
+     data present, من/إلى are sheet rows; without it (asset failed to load)
+     the card falls back to the legacy centre+zone selects inline, so the
+     booking flow never breaks. */
+  function bookingCardInner(u){
+    const v = bookFormValues();
+    const seats = Math.min(4, Math.max(1, parseInt(v.seats, 10) || 1));
+    const later = v.when !== 'now';
+    const dayChip = (days, label) => {
+      const d = new Date(); d.setDate(d.getDate() + days);
+      const active = later && String(v.datetime || '').slice(0, 10) === chatDateStr(d);
+      return `<button type="button" class="fchip${active ? ' active' : ''}" onclick="A.bookDateChip(${days})">${label}</button>`;
+    };
+    return `<div class="switch book-seg">
+    <button type="button" class="${!later ? 'active' : ''}" onclick="A.bookWhenSet('now')">⚡ الآن</button>
+    <button type="button" class="${later ? 'active' : ''}" onclick="A.bookWhenSet('later')">📅 لاحقاً</button></div>
+    ${later ? `<div class="chiprow date-chips">${dayChip(0, 'اليوم')}${dayChip(1, 'غداً')}${dayChip(2, 'بعد غد')}</div>
+    <div><label>التاريخ والوقت</label><input name="datetime" id="bk-dt" type="datetime-local" value="${esc(v.datetime || '')}" onchange="A.bookFieldChange()"></div>`
+    : `<div class="notice info">⚡ طلب فوري — سيُرسل للسائقين الآن ويُختم بوقت الانطلاق الحالي عند التأكيد</div>`}
+    ${geoOn() ? `${locRow('pickup', 'من', v)}${locRow('delivery', 'إلى', v)}`
+    : `<div class="grid g2">
+    <div><label>من</label><select name="fromId" id="bk-from" onchange="A.bookRouteChange('from')">${centerOptions(v.fromId)}</select></div>
+    <div><label>إلى</label><select name="toId" id="bk-to" onchange="A.bookRouteChange('to')">${centerOptions(v.toId)}</select></div>
+    <div><label>منطقة الاستلام</label><select name="pickupZoneId" id="bk-pzone" onchange="A.bookFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
+    <div><label>منطقة التسليم</label><select name="dropoffZoneId" id="bk-dzone" onchange="A.bookFieldChange()">${zoneOptions(v.toId, v.dropoffZoneId)}</select></div>
+    <div><label>عنوان الاستلام الدقيق (يظهر للسائق قبل القبول)</label><input name="pickupAddress" id="bk-addr" onchange="A.bookFieldChange()" value="${esc(v.pickupAddress || '')}" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div>
+    <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod === 'cash' ? 'selected' : ''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod === 'cliq' ? 'selected' : ''}>CliQ — تحويل لسائقك</option></select></div>
+    </div>`}
+    <div class="loc-row static"><span class="loc-lb">المقاعد</span><span class="stepper"><button type="button" class="step-btn" aria-label="إنقاص مقعد" onclick="A.bookSeatsStep(-1)" ${seats <= 1 ? 'disabled' : ''}>−</button><b class="step-val" id="bk-seats-val">${seats}</b><button type="button" class="step-btn" aria-label="زيادة مقعد" onclick="A.bookSeatsStep(1)" ${seats >= 4 ? 'disabled' : ''}>+</button></span></div>
+    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta book-search" onclick="A.bookSearch()">🔍 ابحث عن رحلات</button></p>`;
+  }
+  function bookingCardHtml(u){ return `<div class="card book-card">${bookingCardInner(u)}</div>`; }
+  /* Driver shell «احجز مقعداً» view: the SAME card under the «حجز رحلة»
+     heading, plus the existing link to his bookings. */
+  function bookView(u){
+    return `<div class="card book-card"><h2>حجز رحلة</h2>${bookingCardInner(u)}</div>
+    <p class="row"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>`;
+  }
+  /* Passenger home (v26): greeting hero + points chip, the ONE booking card,
+     then the parcel and chat tiles. Nothing else — no search pill, no board,
+     no last-trip card (repeat booking lives on the booking cards in
+     «حجوزاتي», unchanged). */
+  function homeView(u){
     return `<div class="hero">
     <div class="hero-greet">👋 مرحباً ${esc(u.name)}</div>
     <p class="hero-sub">شو حابب تعمل اليوم؟</p>
-    <div class="hero-search"><span class="hero-search-main" role="button" tabindex="0" onclick="A.goDestination()"><span class="hero-search-ic">${ic('search')}</span><span>إلى أين؟</span></span><button type="button" class="hero-later" onclick="A.goLater()">📅 لاحقاً</button></div>
+    <div class="chiprow" style="margin:0"><span class="info-chip">⭐ نقاطي: ${pointsOf(u)}</span></div>
     </div>
+    ${bookingCardHtml(u)}
     <div class="tiles">
-    <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('book')"><span class="tile-visual">🚗</span><b>🎫 احجز مقعداً</b><span>ابحث عن رحلة إلى وجهتك</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
+    <div class="tile" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="tile-visual">💬</span><b>💬 احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
+    </div>`;
+  }
+
+  /* ---------- Location sheet (v26) ----------
+     Bottom-sheet picker over the official cascade. Draft state in ui.sheet:
+     { which, gov, liwa, area, locality, level, search }. Levels are walked
+     one at a time (breadcrumb chips above, searchable list below); pickup
+     also offers one-tap shortcuts (favourites + recently used localities). */
+  const SHEET_LEVELS = [['Gov', 'المحافظة'], ['Liwa', 'اللواء'], ['Area', 'المنطقة'], ['Locality', 'الحي / التجمع السكني']];
+  function sheetResetBelow(d, level){
+    if (level === 'Gov'){ d.liwa = ''; d.area = ''; d.locality = ''; }
+    else if (level === 'Liwa'){ d.area = ''; d.locality = ''; }
+    else if (level === 'Area'){ d.locality = ''; }
+  }
+  function sheetChildren(d, level){
+    if (!geoOn()) return [];
+    if (level === 'Gov') return window.BARQ_GEO.governorates.map(g => g.name);
+    if (level === 'Liwa') return ((geoGov(d.gov) || {}).liwas || []).map(l => l.name);
+    if (level === 'Area') return ((geoLiwa(d.gov, d.liwa) || {}).areas || []).map(a => a.name);
+    return ((geoArea(d.gov, d.liwa, d.area) || {}).localities || []);
+  }
+  function sheetListHtml(d){
+    const q = String(d.search || '').trim();
+    const names = sheetChildren(d, d.level).filter(n => !q || n.includes(q));
+    if (!names.length) return `<p class="muted" style="padding:10px 4px">لا نتائج مطابقة لبحثك في هذا المستوى</p>`;
+    return names.map(n => `<button type="button" class="sheet-item" onclick="A.sheetPickName('${esc(n)}')"><span>${esc(n)}</span><span class="menu-chv">‹</span></button>`).join('');
+  }
+  function sheetViewHtml(u){
+    const d = ui.sheet; if (!d) return '';
+    const levelAr = (SHEET_LEVELS.find(x => x[0] === d.level) || [])[1] || '';
+    const crumbs = SHEET_LEVELS.map(([lv, ar]) => {
+      const val = d[lv.toLowerCase()];
+      return val
+        ? `<button type="button" class="fchip active" onclick="A.sheetCrumb('${lv}')">${esc(val)} ✓</button>`
+        : `<span class="fchip${lv === d.level ? ' sheet-next' : ''}">${ar}</span>`;
+    }).join('');
+    const full = !!(d.gov && d.liwa && d.area && d.locality);
+    const deepest = d.locality || d.area || d.liwa || d.gov;
+    const shortcuts = d.which === 'pickup' ? (() => {
+      const favs = (u.favorites || []).map(f => `<button type="button" class="fchip" onclick="A.sheetFav('${f.id}')">♥ ${esc(f.label)} — ${esc(f.address)}</button>`).join('');
+      const seen = new Set(), rec = [];
+      (state.bookings || []).filter(b => b.passengerId === u.id && b.pickupPath && b.pickupPath.key).forEach(b => {
+        if (!seen.has(b.pickupPath.key)){ seen.add(b.pickupPath.key); rec.push(b.pickupPath); } });
+      const recHtml = rec.slice(0, 3).map(p => `<button type="button" class="fchip" onclick="A.sheetRecent('${esc(p.key)}')">🕐 ${esc(p.locality)} — ${esc(p.area)}</button>`).join('');
+      return (favs || recHtml) ? `<div class="chiprow sheet-shortcuts">${favs}${recHtml}</div>` : '';
+    })() : '';
+    return `<div class="sheet-overlay" onclick="if(event.target===this)A.sheetClose()">
+    <div class="sheet" role="dialog" aria-label="اختيار الموقع">
+    <div class="sheet-head"><b>${d.which === 'pickup' ? '📍 نقطة الاستلام' : '🎯 الوجهة'}</b><button type="button" class="btn-sm btn-ghost" onclick="A.sheetClose()">✕ إغلاق</button></div>
+    ${shortcuts}
+    <div class="chiprow sheet-crumbs">${crumbs}</div>
+    <p class="muted" style="margin:4px 0">اختر ${levelAr}:</p>
+    <input id="sheet-search" type="search" placeholder="ابحث بالاسم…" value="${esc(d.search || '')}" oninput="A.sheetSearch(this.value)">
+    <div class="sheet-list" id="sheet-list">${sheetListHtml(d)}</div>
+    ${d.which === 'pickup'
+      ? `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.sheetConfirm()" ${full ? '' : 'disabled'}>تأكيد المكان</button></p>${full ? '' : '<p class="muted" style="margin-bottom:0">أكمل الاختيار حتى الحي / التجمع السكني لتأكيد نقطة الاستلام</p>'}`
+      : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.sheetConfirm()" ${d.gov ? '' : 'disabled'}>اختيار ${esc(deepest || 'المحافظة')} كوجهة</button></p><p class="muted" style="margin-bottom:0">يمكنك التوقف عند أي مستوى — أو أكمل حتى الحي لتحديد أدق</p>`}
+    </div></div>`;
+  }
+
+  /* ---------- Search results (v26) ----------
+     Published trips for the requested route, ranked: (1) «مطابقة تماماً» —
+     same route AND same date (within the hour for لاحقاً; the next departures
+     for الآن); (2) «قريبة بالوقت» — same route + date, further from the
+     requested time; (3) «نفس المسار — يوم قريب» — adjacent dates (±1, then
+     ±2). Below the list, the new-request card carries the computed fare. */
+  function dayDiffOf(aDay, bDay){
+    const pa = String(aDay).slice(0, 10).split('-').map(Number), pb = String(bDay).slice(0, 10).split('-').map(Number);
+    if (pa.length < 3 || pb.length < 3 || pa.some(isNaN) || pb.some(isNaN)) return 99;
+    return Math.round((Date.UTC(pa[0], pa[1] - 1, pa[2]) - Date.UTC(pb[0], pb[1] - 1, pb[2])) / 86400000);
+  }
+  function rankedResults(u, v){
+    const isNow = v.when === 'now';
+    const reqDt = isNow ? nowISO() : (v.datetime || nowISO());
+    const reqDay = reqDt.slice(0, 10);
+    const reqMs = new Date(String(reqDt).replace(' ', 'T')).getTime();
+    const groups = { exact: [], near: [], day: [] };
+    state.trips.filter(t => t.status === 'open' && t.availableSeats > 0 && t.fromId === v.fromId && t.toId === v.toId && t.driverId !== u.id)
+      .forEach(t => {
+        const dd = dayDiffOf(t.datetime, reqDay);
+        const tMs = new Date(String(t.datetime).replace(' ', 'T')).getTime();
+        const diffMin = isFinite(tMs) && isFinite(reqMs) ? Math.abs(tMs - reqMs) / 60000 : 1e9;
+        if (dd === 0){
+          if (isNow && tMs < reqMs) return; // already departed — an immediate request can't catch it
+          (diffMin <= 60 ? groups.exact : groups.near).push({ t, diffMin, dd });
+        } else if (Math.abs(dd) <= 2) groups.day.push({ t, diffMin, dd });
+      });
+    groups.exact.sort((a, b) => a.diffMin - b.diffMin);
+    groups.near.sort((a, b) => a.diffMin - b.diffMin);
+    groups.day.sort((a, b) => (Math.abs(a.dd) - Math.abs(b.dd)) || (a.diffMin - b.diffMin));
+    return groups;
+  }
+  function resultsPrice(v){
+    const pp = statePath(v, 'pickup'), dp = statePath(v, 'delivery');
+    const vals = { pickupPathKey: pp ? pp.key : null, deliveryPathKey: dp ? dp.key : null };
+    return priceForBooking(vals, { fromId: v.fromId, toId: v.toId, seats: parseInt(v.seats, 10) || 1 },
+      pp ? null : zoneById(v.pickupZoneId), dp ? null : zoneById(v.dropoffZoneId));
+  }
+  function resultsCardHtml(u, t, label){
+    const drv = state.users.find(x => x.id === t.driverId); const dv = (drv && drv.driver) || {};
+    const price = tripPricePerSeat(t);
+    const left = Math.max(0, t.availableSeats);
+    return `<div class="bk-card board-trip">
+    <div class="bk-head"><div><span class="bk-route">${centerName(t.fromId)} ← ${centerName(t.toId)}</span> <span class="badge ${label === 'مطابقة تماماً' ? 'ok' : 'warn'}">${label}</span><br>
+    <span class="muted">🕐 ${esc(String(t.datetime).replace('T', ' '))} — ${esc(userName(t.driverId))}${dv.rating ? ` — ★ ${dv.rating}` : ''}${dv.vehicle ? `<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>` : ''}</span></div>
+    <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
+    <p style="margin:8px 0 0"><span class="badge ${left > 0 ? 'ok' : 'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats || 0} من ${t.vehicleCapacity}</span> ${tripViable(t) ? '<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>' : '<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels ? '<br><span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
+    <p class="row" style="margin-bottom:0">${tripActionCell(t)}</p></div>`;
+  }
+  function resultsView(u){
+    const v = bookFormValues();
+    const groups = rankedResults(u, v);
+    const price = ui.bookPrice || resultsPrice(v);
+    const total = groups.exact.length + groups.near.length + groups.day.length;
+    const backTab = ui.mode === 'driver' ? 'book' : 'home';
+    const groupHtml = (items, label) => items.length
+      ? `<h3 class="res-group">${label}</h3>${items.slice(0, 10).map(x => resultsCardHtml(u, x.t, label)).join('')}` : '';
+    return `<div class="card"><h2>🔍 نتائج البحث</h2>
+    <p style="margin-top:0"><span class="bk-route">${esc(pathSummary(v, 'pickup'))} ← ${esc(pathSummary(v, 'delivery'))}</span><br>
+    <span class="muted">${v.when === 'now' ? '⚡ الآن (طلب فوري)' : '📅 ' + esc(String(v.datetime || '').replace('T', ' '))} — ${parseInt(v.seats, 10) || 1} مقعد</span>
+    <button type="button" class="btn-sm btn-ghost" onclick="A.setTab('${backTab}')">تعديل البحث</button></p>
+    ${total ? `<h3>🚌 رحلات منشورة مطابقة لهذا المسار — احجز مقعدك مباشرة</h3>
+    ${groupHtml(groups.exact, 'مطابقة تماماً')}${groupHtml(groups.near, 'قريبة بالوقت')}${groupHtml(groups.day, 'نفس المسار — يوم قريب')}`
+    : `<div class="notice info">🚌 لا رحلات منشورة حالياً لهذا المسار — أرسل طلباً للسائقين</div>`}
     </div>
-    <div class="driver-row" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="driver-row-t"><b>💬 احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></span><span class="driver-row-arrow">‹</span></div>
-    <div class="chiprow">
-    <span class="info-chip">⭐ نقاطي: ${pointsOf(u)}</span>
-    ${last?`<span class="info-chip">🕐 آخر رحلة: ${centerName(last.fromId)} ← ${centerName(last.toId)}</span>`:''}
-    </div>
-    ${boardHtml(u)}
-    ${usual?`<div class="card last-trip"><h3 style="margin-top:0">🕐 رحلتك المعتادة</h3>
-    <div class="bk-head"><div><span class="bk-route">${centerName(usual.fromId)} ← ${centerName(usual.toId)}</span><br>
-    <span class="muted">سافرت هذا المسار ${usual.count} مرات — آخرها ${esc(String(usual.booking.datetime).replace('T',' '))} — ${usual.booking.seats} مقعد</span></div>
-    <div><span class="bk-price">${usual.booking.price_snapshot.total} د.أ</span></div></div>
-    <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.repeatBooking('${usual.booking.id}')">🔁 احجز رحلتك المعتادة</button>
-    <button class="btn-sm btn-ghost" onclick="A.repeatBookingReverse('${usual.booking.id}')">⇄ عكس المسار</button></p></div>`
-    : (last?`<div class="card last-trip"><h3 style="margin-top:0">🕐 رحلتك الأخيرة</h3>
-    <div class="bk-head"><div><span class="bk-route">${centerName(last.fromId)} ← ${centerName(last.toId)}</span><br>
-    <span class="muted">${esc(String(last.datetime).replace('T',' '))} — ${last.seats} مقعد</span></div>
-    <div><span class="bk-price">${last.price_snapshot.total} د.أ</span></div></div>
-    <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.repeatBooking('${last.id}')">🔁 إعادة الطلب</button>
-    <button class="btn-sm btn-ghost" onclick="A.repeatBookingReverse('${last.id}')">⇄ عكس المسار</button></p></div>`:'')}`;
+    <div class="card"><h3 style="margin-top:0">ما لقيت المناسب؟ اطلب رحلة جديدة</h3>
+    <div id="bk-pricebox">${priceBox(price)}</div>
+    <label>طريقة الدفع</label>
+    <div class="chat-chips"><button type="button" class="fchip${v.paymentMethod !== 'cliq' ? ' active' : ''}" onclick="A.resultPay('cash')">نقداً للسائق</button><button type="button" class="fchip${v.paymentMethod === 'cliq' ? ' active' : ''}" onclick="A.resultPay('cliq')">CliQ للسائق</button></div>
+    <label>عنوان الاستلام الدقيق / ملاحظات (اختياري)</label>
+    <input id="bk-addr" value="${esc(v.pickupAddress || '')}" onchange="A.bookFieldChange()" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12">
+    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.confirmRequest()">✔ تأكيد الطلب</button></p></div>`;
   }
 
   /* ---------- Chat-style booking (v25, option D — phase 1, in-app) ----------
@@ -2259,7 +2288,7 @@
   }
   function chatPrice(c){
     const pp = c.pickupPath;
-    const values = { pickupPathKey: pp ? pp.key : null, deliveryPathKey:null, pickupLat:null, pickupLng:null, pickupMapKm:null };
+    const values = { pickupPathKey: pp ? pp.key : null, deliveryPathKey:null };
     return priceForBooking(values, { fromId:c.fromId, toId:c.toId, seats:c.seats },
       pp ? null : zoneById(baseZoneIdOf(c.fromId)), zoneById(baseZoneIdOf(c.toId)));
   }
@@ -2342,27 +2371,10 @@
          + sel('Locality','loc',`حي ${endAr} أو التجمع السكني`, loc, locs, !area, 'اختر الحي / التجمع');
   }
 
-  function bookingForm(u){
-    const v = bookFormValues(); // preserved form state — survives preview re-renders
-    return `<div class="card"><h2>حجز رحلة</h2>
-    <form onsubmit="A.submitBook(event)"><div class="grid g2">
-    <div><label>من</label><select name="fromId" id="bk-from" onchange="A.bookRouteChange('from')">${centerOptions(v.fromId)}</select></div>
-    <div><label>إلى</label><select name="toId" id="bk-to" onchange="A.bookRouteChange('to')">${centerOptions(v.toId)}</select></div>
-    ${geoOn() ? cascadeHtml('bk','pickup',v) + cascadeHtml('bk','delivery',v) : `<div><label>منطقة الاستلام</label><select name="pickupZoneId" id="bk-pzone" onchange="A.bookFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
-    <div><label>منطقة التسليم</label><select name="dropoffZoneId" id="bk-dzone" onchange="A.bookFieldChange()">${zoneOptions(v.toId, v.dropoffZoneId)}</select></div>`}
-    <div><label>عنوان الاستلام الدقيق (يظهر للسائق قبل القبول)</label><input name="pickupAddress" id="bk-addr" onchange="A.bookFieldChange()" value="${esc(v.pickupAddress||'')}" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div>
-    <div><label>موعد الرحلة</label><div class="switch">
-    <button type="button" class="${v.when==='now'?'active':''}" onclick="A.bookWhenSet('now')">الآن</button>
-    <button type="button" class="${v.when!=='now'?'active':''}" onclick="A.bookWhenSet('later')">موعد لاحقاً</button></div></div>
-    ${v.when==='now'
-      ? `<div><label>وقت الانطلاق</label><div class="notice info">⚡ طلب فوري — سيُرسل للسائقين الآن ويُختم بوقت الانطلاق الحالي عند التأكيد</div></div>`
-      : `<div><label>التاريخ والوقت</label><input name="datetime" id="bk-dt" type="datetime-local" required value="${esc(v.datetime||'')}" onchange="A.bookFieldChange()"></div>`}
-    <div><label>عدد المقاعد</label><input name="seats" id="bk-seats" type="number" min="1" max="4" value="${esc(v.seats||1)}" onchange="A.bookFieldChange()"></div>
-    <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod==='cash'?'selected':''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod==='cliq'?'selected':''}>CliQ — تحويل لسائقك</option></select></div>
-    </div>${mapPinBlock('book','pickup')}${matchingTripsHtml(u, v.fromId, v.toId)}<p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
-    <button class="btn-accent btn-cta">تأكيد الحجز</button></p></form>
-    <div id="bk-pricebox">${priceBox(ui.bookPrice)}</div></div>`;
-  }
+  /* v26: the old standalone booking form is GONE — the booking card +
+     location sheet + results view (above) fully replace it for passengers
+     and driver-as-passenger. A.submitBook remains the single creation
+     contract (the results request card calls it via A.confirmRequest). */
 
   /* Inline seat booking for a published trip: seat-count input + book button,
      then an inline price confirmation on the same row (no native dialogs).
@@ -2377,26 +2389,6 @@
     return `<span>السعر الإجمالي: <b>${conf.total} د.أ</b> (${conf.seats} مقعد)<br>
     <button type="button" class="btn-sm btn-ok" onclick="A.confirmTripBooking('${t.id}')">✔ تأكيد الحجز</button>
     <button type="button" class="btn-sm btn-ghost" onclick="A.cancelTripBooking('${t.id}')">تراجع</button></span>`;
-  }
-  /* Matching published trips INSIDE the booking flow (spec scenario 1, steps
-     6–7): once from/to centers are chosen, open published trips for that exact
-     route are listed right in the form (driver, vehicle, time, seats left,
-     per-seat price, parcels badge) with the SAME inline seat-booking action
-     used by the trips tab — one code path (tripActionCell/bookTrip). When no
-     published trip matches, a short note tells the passenger to send a request
-     to the drivers instead (the submit button right below). */
-  function matchingTripsHtml(u, fromId, toId){
-    const list = state.trips.filter(t=>t.status==='open' && t.availableSeats>0 && t.fromId===fromId && t.toId===toId);
-    if (!list.length) return `<div class="notice info">🚌 لا رحلات منشورة حالياً لهذا المسار — أرسل طلباً للسائقين</div>`;
-    return `<h3>🚌 رحلات منشورة مطابقة لهذا المسار — احجز مقعدك مباشرة</h3>
-    <table><tr><th>الموعد</th><th>السائق</th><th>مقاعد متاحة</th><th>السعر</th><th></th></tr>
-    ${list.map(t=>{ const drv=state.users.find(x=>x.id===t.driverId); const dv=(drv&&drv.driver)||{};
-      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings });
-      return `<tr><td>${esc(t.datetime.replace('T',' '))}</td>
-      <td>${esc(userName(t.driverId))}${dv.rating?` — ★ ${dv.rating}`:''}${dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)}</span>`:''}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td>
-      <td>${Math.max(0,t.availableSeats)} / ${t.vehicleCapacity}</td>
-      <td>${price.total} د.أ / للمقعد</td>
-      <td>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</td></tr>`; }).join('')}</table>`;
   }
   function tripsView(u){
     const open = state.trips.filter(t=>t.status!=='done');
@@ -2459,7 +2451,6 @@
     <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" onclick="A.clearParcelPhoto()">إزالة الصورة</button>`:''}</div>
     <div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
     <div><label>هاتف المستلم</label><input name="recipientPhone" id="pc-rphone" required value="${esc(v.recipientPhone||'')}" onchange="A.parcelFieldChange()"></div></div>
-    ${mapPinBlock('parcel','pickup')}${mapPinBlock('parcel','delivery')}
     <p class="muted">المرسل: ${esc(u.name)} — ${esc(u.phone)} (بيانات حسابك — تظهر للسائق الذي يتولّى أمانتك)</p>
     <div class="notice warn">🚫 <b>مواد ممنوعة من النقل:</b> ${PROHIBITED_ITEMS.join('، ')}. أي أمانة مشبوهة تُرفض من السائق أو الإدارة مع بيان السبب للمرسل.</div>
     <p><label><input type="checkbox" name="ackProhibited" id="pc-ack" style="width:auto" ${v.ack?'checked':''} onchange="A.parcelFieldChange()"> أقرّ أن الأمانة لا تحتوي أي مواد ممنوعة *</label></p>
