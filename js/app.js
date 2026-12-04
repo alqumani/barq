@@ -1197,7 +1197,7 @@
     <div class="brand-hero" style="text-align:center;margin-bottom:10px">
       <img src="logo-original.png" alt="بَرق | BARQ" style="width:110px;height:110px;border-radius:24px">
       <div style="font-size:27px;font-weight:800;margin-top:8px">بَرق | BARQ</div>
-      <p style="color:var(--muted);font-size:15px;margin:4px 0 0">من مكانك إلى وجهتك، بسرعة وسهولة.</p>
+      <p style="color:var(--muted);font-size:15px;margin:4px 0 0">من مكانك إلى وجهتك بسرعة وسهولة.</p>
     </div>
     <h2>تسجيل الدخول</h2>
     <form onsubmit="A.login(event)"><label>البريد الإلكتروني أو رقم الهاتف</label><input name="identifier" type="text" placeholder="البريد الإلكتروني أو رقم الهاتف" autocomplete="username" required oninput="A.loginFieldEdit()">
