@@ -1259,7 +1259,7 @@
 
   function bookingForm(u){
     const v = bookFormValues(); // preserved form state — survives preview re-renders
-    return `<div class="card"><h2>حجز رحلة — طلب راكب</h2>
+    return `<div class="card"><h2>حجز رحلة</h2>
     <form onsubmit="A.submitBook(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId" id="bk-from" onchange="A.bookRouteChange('from')">${centerOptions(v.fromId)}</select></div>
     <div><label>إلى</label><select name="toId" id="bk-to" onchange="A.bookRouteChange('to')">${centerOptions(v.toId)}</select></div>
