@@ -13,6 +13,10 @@
     if (!state || state.v !== 1) { state = window.BARQ_seedState(); persistLocal(); }
     migrateState();
   }
+  /* Governorate-center coordinates (Google Maps integration, 2026-12-04) — used ONLY
+     to fill centers that predate the lat/lng fields; admin edits are preserved. */
+  const CENTER_COORDS = { mafraq:[32.3436,36.2080], amman:[31.9539,35.9106], zarqa:[32.0728,36.0880],
+    irbid:[32.5556,35.8500], ramtha:[32.5594,36.0069], jerash:[32.2728,35.8964], ajloun:[32.3326,35.7517] };
   function migrateState() {
     // Migration: official BARQ CliQ aliases provided by owner 2026-12-04 — fill only when empty/missing (admin edits are preserved)
     if (!state.settings) state.settings = {};
@@ -55,6 +59,15 @@
     });
     // Migration: parcel category + uploaded photo — older parcels default to a general parcel, no photo
     (state.parcels||[]).forEach(p=>{ if(!p.category) p.category='طرد عام'; if(p.photo===undefined) p.photo=''; });
+    // Migration: center coordinates (Google Maps integration, 2026-12-04) — fill from
+    // the known governorate centers only when missing; admin-entered values win.
+    (state.centers||[]).forEach(c=>{ const co = CENTER_COORDS[c.id];
+      if (co){ if (c.lat==null) c.lat=co[0]; if (c.lng==null) c.lng=co[1]; } });
+    // Migration: driver live-location sharing (Google Maps integration, 2026-12-04) —
+    // nobody shares until he turns the toggle on during an active trip.
+    state.users.forEach(u=>{ if (!u.driver) return;
+      if (u.driver.liveLocation===undefined) u.driver.liveLocation=null;
+      if (u.driver.sharingLocation===undefined) u.driver.sharingLocation=false; });
   }
   /* ----- Payment model (owner correction, 2026-12-04) -----
      Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
@@ -171,6 +184,42 @@
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function me(){ return session ? state.users.find(u=>u.id===session.userId) : null; }
   function centerName(id){ const c=state.centers.find(x=>x.id===id); return c?c.name:id; }
+  function centerById(id){ return state.centers.find(c=>c.id===id) || null; }
+  /* Google Maps master gate: true ONLY when a Maps API key is configured
+     (js/config.js GOOGLE_MAPS_API_KEY). Every map UI block in this file is
+     behind mapsOn() — with no key the rendered HTML is byte-identical to the
+     pre-maps app, and every maps helper call is skipped. */
+  function mapsOn(){ try { return !!(window.BARQ_MAPS && window.BARQ_MAPS.hasKey()); } catch(e){ return false; } }
+  /* Driver live-location watch (Google Maps integration): started/stopped by
+     A.toggleLocationShare. The watch itself throttles to ~15s (js/maps.js);
+     each accepted fix updates driver.liveLocation and saves — which is what
+     syncs it to the passenger's device through the existing state bridge. */
+  let locStop = null;
+  function applyMyLocation(lat, lng){
+    lat = Number(lat); lng = Number(lng);
+    if (!isFinite(lat) || !isFinite(lng)) return false;
+    const u = me(); if (!u || !u.driver) return false;
+    u.driver.liveLocation = { lat, lng, at: nowISO() };
+    save(); // persist + sync push — deliberately NO render (never yank the driver's screen)
+    return true;
+  }
+  function startLocationWatch(){
+    if (locStop) return;
+    const M = window.BARQ_MAPS; if (!M || !M.watchLocation) return;
+    locStop = M.watchLocation((lat, lng) => { applyMyLocation(lat, lng); });
+  }
+  function stopLocationWatch(){ if (locStop){ try { locStop(); } catch(e){} locStop = null; } }
+  function minsAgoText(iso){
+    if (!iso) return '';
+    const then = new Date(String(iso).replace(' ', 'T')).getTime();
+    if (isNaN(then)) return '';
+    const m = Math.max(0, Math.round((Date.now() - then) / 60000));
+    if (m < 1) return 'الآن';
+    if (m === 1) return 'قبل دقيقة';
+    if (m === 2) return 'قبل دقيقتين';
+    if (m <= 10) return `قبل ${m} دقائق`;
+    return `قبل ${m} دقيقة`;
+  }
   function zoneById(id){ return state.zones.find(z=>z.id===id); }
   function zoneName(id){ const z=zoneById(id); return z?z.name:'—'; }
   function userName(id){ const u=state.users.find(x=>x.id===id); return u?u.name:'—'; }
@@ -363,7 +412,8 @@
   function baseZoneIdOf(centerId){ const z=state.zones.find(z=>z.centerId===centerId && z.type==='base' && z.active); return z?z.id:baseZoneId(centerId); }
   function defaultBookForm(){
     return { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), dropoffZoneId:baseZoneIdOf('amman'),
-             pickupType:'center', pickupAddress:'', when:'later', datetime:'2026-12-05T08:00', seats:1, paymentMethod:'cash' };
+             pickupType:'center', pickupAddress:'', when:'later', datetime:'2026-12-05T08:00', seats:1, paymentMethod:'cash',
+             pickupLat:null, pickupLng:null, pickupMapKm:null }; // map pin + its measured road distance (maps integration) — null = no pin
   }
   function bookFormValues(){ if(!ui.bookForm) ui.bookForm=defaultBookForm(); return ui.bookForm; }
   function captureBookForm(){
@@ -376,7 +426,8 @@
   function defaultParcelForm(){
     return { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), deliveryZoneId:baseZoneIdOf('amman'),
              size:'small', weightKg:2, description:'', category:'طرد عام', photoName:'', photoData:'', ack:false,
-             recipientName:'', recipientPhone:'' };
+             recipientName:'', recipientPhone:'',
+             pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null }; // map pins (maps integration) — null = no pin
   }
   function parcelFormValues(){ if(!ui.parcelForm) ui.parcelForm=defaultParcelForm(); return ui.parcelForm; }
   function captureParcelForm(){
@@ -393,6 +444,46 @@
   function fixZoneForCenter(cur, zoneKey, centerId){
     const z = zoneById(cur[zoneKey]);
     if (!z || z.centerId!==centerId) cur[zoneKey]=baseZoneIdOf(centerId);
+  }
+
+  /* ---------- Google Maps pricing bridge (integration, 2026-12-04) ----------
+     When a pickup PIN exists, the road distance from the pickup CENTER to the
+     pin is measured with the Distance Matrix API and cached on the form state
+     (pickupMapKm). refreshMapDistance is the single fetch point — it runs when
+     a pin is set and when the origin center changes. Any failure (no key, API
+     down) leaves pickupMapKm null and pricing falls back to the zone's stored
+     distanceKm — the admin data stays the authority whenever there is no pin. */
+  function refreshMapDistance(store){
+    if (!store) return Promise.resolve(null);
+    if (store.pickupLat==null || store.pickupLng==null || !mapsOn() || !window.BARQ_MAPS){ store.pickupMapKm = null; return Promise.resolve(null); }
+    const c = centerById(store.fromId);
+    if (!c || c.lat==null || c.lng==null){ store.pickupMapKm = null; return Promise.resolve(null); }
+    return window.BARQ_MAPS.load()
+      .then(ok => ok ? window.BARQ_MAPS.distanceKm({ lat:c.lat, lng:c.lng }, { lat:store.pickupLat, lng:store.pickupLng }) : null)
+      .then(km => { store.pickupMapKm = (km!=null && isFinite(Number(km))) ? Number(km) : null; return store.pickupMapKm; })
+      .catch(() => { store.pickupMapKm = null; return null; });
+  }
+  /* Booking price with the optional map-distance override: the pickup zone is
+     priced from a copy carrying the measured road distance, so the geo tier
+     follows the map when a pin + measurement exist. An explicit per-zone
+     surcharge override still wins inside zoneCharge (admin authority), and
+     with no pin the zone object is used untouched — identical to before.
+     The summary gains ONE detail line naming the distance source (map vs the
+     zone's stored data) — only in maps mode, so no-key output is unchanged. */
+  function priceForBooking(values, route, pz, dz){
+    let zone = pz, usedMapKm = null;
+    if (values && values.pickupLat!=null && values.pickupLng!=null && values.pickupMapKm!=null && isFinite(Number(values.pickupMapKm))){
+      usedMapKm = Number(values.pickupMapKm);
+      zone = Object.assign({}, pz, { distanceKm: usedMapKm });
+    }
+    const price = P.computeTripPrice({ fromId:route.fromId, toId:route.toId, seats:route.seats,
+      pickupZone:zone, dropoffZone:dz, settings:state.settings });
+    if (mapsOn() && Array.isArray(price.breakdown)){
+      const src = usedMapKm!=null ? P.zoneCharge(zone, state.settings).source : null;
+      if (usedMapKm!=null && src==='distance') price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedMapKm} كم — عبر الخريطة`]);
+      else if (pz && pz.distanceKm!=null) price.breakdown = price.breakdown.concat([`المسافة من المركز: ${pz.distanceKm} كم — حسب بيانات المنطقة`]);
+    }
+    return price;
   }
 
   /* ---------- Auth ---------- */
@@ -435,7 +526,7 @@
       state.users.push(u); audit(u.name,'تسجيل حساب جديد'); save();
       session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); render();
     },
-    logout(){ session=null; localStorage.removeItem(SES); render(); },
+    logout(){ stopLocationWatch(); session=null; localStorage.removeItem(SES); render(); },
     setMode(m){ ui.mode=m; render(); },
     /* Opening the notifications tab marks all of the user's notifications read
        (mark-all-read on open) and persists that through the normal save/sync. */
@@ -456,7 +547,9 @@
     bookRouteChange(which){ const cur=captureBookForm();
       if (which==='from') fixZoneForCenter(cur, 'pickupZoneId', cur.fromId);
       else fixZoneForCenter(cur, 'dropoffZoneId', cur.toId);
-      ui.bookPrice=null; render(); },
+      ui.bookPrice=null;
+      if (which==='from' && cur.pickupLat!=null) refreshMapDistance(cur); // pin stays — re-measure from the NEW origin center
+      render(); },
     /* NOW / LATER toggle (spec scenario 1, step 4): «الآن» hides the datetime
        field and stamps the request as immediate at submit time; «موعد لاحقاً»
        shows the datetime picker (the previous behaviour, and the default).
@@ -475,8 +568,8 @@
     },
     previewBook(){
       const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
-      ui.bookPrice = P.computeTripPrice({ fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1,
-        pickupZone:zoneById(cur.pickupZoneId), dropoffZone:zoneById(cur.dropoffZoneId), settings:state.settings });
+      ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
+        zoneById(cur.pickupZoneId), zoneById(cur.dropoffZoneId));
       render();
     },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
@@ -486,16 +579,19 @@
       const pz=zoneById(f.pickupZoneId.value), dz=zoneById(f.dropoffZoneId.value);
       // The FINAL price is ALWAYS computed here, from the actual submitted form values —
       // the preview (ui.bookPrice) is advisory only and is never used for a booking.
-      const price = P.computeTripPrice({ fromId:from, toId:to, seats:parseInt(f.seats.value,10), pickupZone:pz, dropoffZone:dz, settings:state.settings });
+      // Form state contributes the optional map pin + its measured road distance.
+      const bv = bookFormValues();
+      const price = priceForBooking(bv, { fromId:from, toId:to, seats:parseInt(f.seats.value,10) }, pz, dz);
       ui.bookPrice=null;
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
       // request is stamped immediate (trip time = right now, immediate:true).
       const isNow = bookFormValues().when==='now';
       const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
         fromId:from, toId:to, pickupZoneId:pz.id, dropoffZoneId:dz.id, pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
-        pickupAddress:f.pickupAddress.value.trim(), datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
+        pickupAddress:f.pickupAddress.value.trim(), pickupLat:(bv.pickupLat!=null?bv.pickupLat:null), pickupLng:(bv.pickupLng!=null?bv.pickupLng:null), datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
+      bv.pickupLat=null; bv.pickupLng=null; bv.pickupMapKm=null; // the pin belongs to THIS booking only — never leak into the next booking (or the next user)
       if (price.requiresQuote){
         // Custom tier (>30 km): NO automatic total and NO dispatch until admin approves a quote.
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
@@ -711,11 +807,14 @@
       state.parcels.unshift({ id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
         pickupZoneId:f.pickupZoneId.value, deliveryZoneId:f.deliveryZoneId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0,
         description:f.description.value.trim(), category: f.category ? f.category.value : 'طرد عام',
+        pickupLat:(pf.pickupLat!=null?pf.pickupLat:null), pickupLng:(pf.pickupLng!=null?pf.pickupLng:null),
+        deliveryLat:(pf.deliveryLat!=null?pf.deliveryLat:null), deliveryLng:(pf.deliveryLng!=null?pf.deliveryLng:null),
         photoName: pf.photoName || (f.photoName ? (f.photoName.value||'').trim() : ''), photo: pf.photoData || '',
         recipientName:f.recipientName.value.trim(),
         recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
         price_snapshot:P.createPriceSnapshot(price) });
       pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
+      pf.pickupLat=null; pf.pickupLng=null; pf.deliveryLat=null; pf.deliveryLng=null; // the pins belong to THIS parcel too
       audit(u.name,'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
       alert('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)');
     },
@@ -764,6 +863,52 @@
     parcelPhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url, name) => { if (storeParcelPhoto(url, name)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
     clearParcelPhoto(){ const v = parcelFormValues(); v.photoData=''; v.photoName=''; render(); },
+    /* ---------- Google Maps actions (integration, 2026-12-04) ----------
+       mapSetPin is the TESTABLE pin-storage path (same pattern as the image
+       uploads): the map's drag/click handler and the «موقعي الحالي» button both
+       end here. It stores the coords on the preserved form state; for bookings
+       it also refreshes the measured road distance (pricing) and reverse-
+       geocodes the address text into the form (silent when unavailable).
+       Resolves true once stored; invalid coordinates resolve false. */
+    mapSetPin(kind, which, lat, lng){
+      lat = Number(lat); lng = Number(lng);
+      if (!isFinite(lat) || !isFinite(lng)) return Promise.resolve(false);
+      const isParcel = kind==='parcel';
+      const store = isParcel ? parcelFormValues() : bookFormValues();
+      if (which==='delivery'){
+        if (!isParcel) return Promise.resolve(false);
+        store.deliveryLat = lat; store.deliveryLng = lng;
+        return Promise.resolve(true);
+      }
+      store.pickupLat = lat; store.pickupLng = lng;
+      if (isParcel) return Promise.resolve(true);
+      ui.bookPrice = null; // the pin can change the geo tier — the old preview is stale
+      const jobs = [ refreshMapDistance(store) ];
+      if (mapsOn() && window.BARQ_MAPS){
+        jobs.push(window.BARQ_MAPS.load()
+          .then(ok => ok ? window.BARQ_MAPS.reverseGeocode(lat, lng) : null)
+          .then(addr => { if (addr){ store.pickupAddress = addr; const el = document.getElementById('bk-addr'); if (el) el.value = addr; } })
+          .catch(() => {}));
+      }
+      return Promise.all(jobs).then(() => true).catch(() => true);
+    },
+    /* «📍 موقعي الحالي»: browser geolocation -> the same pin-storage path. */
+    mapUseMyLocation(kind, which){
+      if (typeof navigator==='undefined' || !navigator.geolocation){ alert('تحديد الموقع غير متاح على هذا الجهاز/المتصفح'); return; }
+      navigator.geolocation.getCurrentPosition(
+        pos => { if (pos && pos.coords) A.mapSetPin(kind, which, pos.coords.latitude, pos.coords.longitude).then(() => render()); },
+        () => { alert('تعذّر الحصول على موقعك — فعّل إذن الموقع في المتصفح وحاول مجدداً'); },
+        { enableHighAccuracy:true, timeout:10000 });
+    },
+    /* Live location sharing (driver, during an active trip): the toggle flips
+       driver.sharingLocation and starts/stops the ~15s-throttled watch. */
+    toggleLocationShare(){ const u=me(); if(!u || !u.driver) return;
+      u.driver.sharingLocation = !u.driver.sharingLocation;
+      if (u.driver.sharingLocation) startLocationWatch(); else stopLocationWatch();
+      audit(u.name, u.driver.sharingLocation ? '📡 تفعيل مشاركة الموقع الحي أثناء الرحلة' : 'إيقاف مشاركة الموقع الحي');
+      save(); render(); },
+    /* Testable/watch entry point for a single location fix. */
+    updateMyLocation(lat, lng){ return applyMyLocation(lat, lng); },
     attachDriverDoc(kind, url){ if (!storeDriverDoc(kind, url)){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); return false; } return true; },
     driverDocInput(kind, ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url) => { if (storeDriverDoc(kind, url)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
@@ -841,9 +986,13 @@
     },
     geoSave(ev, kind){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; } const f=ev.target;
       if (kind==='center'){ const id=f.cid.value||('c'+Date.now());
-        if (f.cid.value){ const c=state.centers.find(x=>x.id===id); c.name=f.cname.value; c.active=f.cactive.checked; }
-        else state.centers.push({ id, name:f.cname.value, active:true });
-        audit(me().name,'حفظ مركز: '+f.cname.value);
+        // Center coordinates (Google Maps integration): pin pickers centre on them and
+        // road distance is measured from them. Empty field = keep null (no coords).
+        const clat = (f.clat && f.clat.value!=='') ? parseFloat(f.clat.value) : null;
+        const clng = (f.clng && f.clng.value!=='') ? parseFloat(f.clng.value) : null;
+        if (f.cid.value){ const c=state.centers.find(x=>x.id===id); c.name=f.cname.value; c.active=f.cactive.checked; c.lat=clat; c.lng=clng; }
+        else state.centers.push({ id, name:f.cname.value, active:true, lat:clat, lng:clng });
+        audit(me().name,'حفظ مركز: '+f.cname.value+(clat!=null&&clng!=null?` — الإحداثيات: ${clat}، ${clng}`:''));
       } else { const id=f.zid.value;
         const data={ centerId:f.zcenter.value, name:f.zname.value, type:f.ztype.value, surcharge:f.zsurcharge.value===''?null:parseFloat(f.zsurcharge.value), distanceKm:(f.zdistance && f.zdistance.value!=='')?parseFloat(f.zdistance.value):null, active:f.zactive.checked };
         if (id){ Object.assign(state.zones.find(z=>z.id===id), data); }
@@ -968,9 +1117,80 @@
   function render(){
     const app=document.getElementById('app'); const u=me();
     document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)} — ${u.role==='admin'?'مدير':u.role==='staff'?'موظف':(ui.mode==='driver'?'واجهة السائق':'واجهة الراكب')}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
-    if (!u){ app.innerHTML = loginView(); return; }
-    if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); return; }
-    app.innerHTML = userShell(u);
+    if (!u){ app.innerHTML = loginView(); }
+    else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
+    else app.innerHTML = userShell(u);
+    initMapSlots();
+  }
+
+  /* Map slot bootstrap (Google Maps integration): after each render, any
+     .barq-map-slot placeholder is turned into a real map once the API has
+     loaded. Slots only exist in the DOM when mapsOn() — with no key this is a
+     no-op and the page is exactly the pre-maps app. Fully guarded: a maps
+     failure can never break rendering. */
+  function initMapSlots(){
+    try {
+      if (!mapsOn() || !document.querySelectorAll) return;
+      const slots = document.querySelectorAll('.barq-map-slot');
+      if (!slots || !slots.length) return;
+      window.BARQ_MAPS.load().then(ok => { if (ok) slots.forEach(el => initOneMapSlot(el)); }).catch(() => {});
+    } catch(e) { /* maps are an enhancement — never break the app over them */ }
+  }
+  function initOneMapSlot(el){
+    if (!el || el._barqInit) return;
+    el._barqInit = true;
+    const kind = el.getAttribute('data-kind');
+    if (kind==='pin'){
+      const formKind = el.getAttribute('data-form'), which = el.getAttribute('data-which');
+      const store = formKind==='parcel' ? parcelFormValues() : bookFormValues();
+      const center = centerById(which==='delivery' ? store.toId : store.fromId);
+      const pinLat = which==='delivery' ? store.deliveryLat : store.pickupLat;
+      const pinLng = which==='delivery' ? store.deliveryLng : store.pickupLng;
+      const start = (pinLat!=null && pinLng!=null) ? { lat:pinLat, lng:pinLng }
+        : (center && center.lat!=null && center.lng!=null) ? { lat:center.lat, lng:center.lng }
+        : { lat:31.9539, lng:35.9106 };
+      const picker = window.BARQ_MAPS.createPinPicker(el, { center:start, title: which==='delivery' ? 'نقطة التسليم' : 'نقطة الاستلام',
+        onChange: (lat, lng) => {
+          A.mapSetPin(formKind, which, lat, lng);
+          const cid = (formKind==='parcel' ? 'pc' : 'bk') + (which==='delivery' ? '-mapd-coords' : '-map-coords');
+          const s = document.getElementById(cid);
+          if (s) s.textContent = `الموقع المحدد: ${lat.toFixed(5)}، ${lng.toFixed(5)}`;
+        } });
+      if (!picker) el.style.display = 'none';
+    } else if (kind==='track'){
+      const markers = [{ lat:parseFloat(el.getAttribute('data-driver-lat')), lng:parseFloat(el.getAttribute('data-driver-lng')), title:'السائق' }];
+      const pLat = el.getAttribute('data-pickup-lat'), pLng = el.getAttribute('data-pickup-lng');
+      if (pLat!==null && pLat!=='' && pLng!==null && pLng!=='') markers.push({ lat:parseFloat(pLat), lng:parseFloat(pLng), title:'نقطة الاستلام' });
+      if (!window.BARQ_MAPS.createViewerMap(el, { markers })) el.style.display = 'none';
+    }
+  }
+  /* Optional pin-picker block for the booking/parcel forms (maps mode only —
+     returns '' with no key, so the forms are unchanged by default). */
+  function mapPinBlock(formKind, which){
+    if (!mapsOn()) return '';
+    const store = formKind==='parcel' ? parcelFormValues() : bookFormValues();
+    const lat = which==='delivery' ? store.deliveryLat : store.pickupLat;
+    const lng = which==='delivery' ? store.deliveryLng : store.pickupLng;
+    const cid = (formKind==='parcel' ? 'pc' : 'bk') + (which==='delivery' ? '-mapd-coords' : '-map-coords');
+    return `<div class="map-block"><label>${which==='delivery' ? '📍 حدّد موقع التسليم على الخريطة (اختياري)' : '📍 حدّد موقع الاستلام على الخريطة (اختياري)'}</label>
+    <div class="barq-map-slot barq-map" data-kind="pin" data-form="${formKind}" data-which="${which}"></div>
+    <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.mapUseMyLocation('${formKind}','${which}')">📍 موقعي الحالي</button>
+    <span class="muted" id="${cid}">${lat!=null && lng!=null ? `الموقع المحدد: ${Number(lat).toFixed(5)}، ${Number(lng).toFixed(5)}` : 'اسحب الدبوس أو انقر على الخريطة لتحديد الموقع بدقة — خطوة اختيارية ترفع دقة حساب المسافة والسعر'}</span></p></div>`;
+  }
+  /* Passenger-side live driver tracking (maps mode only): on an assigned/
+     accepted booking, a small map with the driver's marker (+ the pickup pin
+     when the passenger set one) and the last-update age. NO fake movement:
+     when the driver has not shared, an honest «لم يشارك السائق موقعه بعد». */
+  function driverTrackHtml(b){
+    if (!mapsOn()) return '';
+    if (!b || !b.driverId || !['assigned','accepted'].includes(b.status)) return '';
+    const drv = driverOf(b); if (!drv || !drv.driver) return '';
+    const loc = drv.driver.liveLocation;
+    if (!loc || loc.lat==null || loc.lng==null)
+      return `<p class="muted">📍 لم يشارك السائق موقعه بعد — سيظهر موقعه هنا أثناء الرحلة فور تفعيله المشاركة من شاشته</p>`;
+    return `<div class="map-block"><label>📍 موقع سائقك الآن</label>
+    <div class="barq-map-slot barq-map" data-kind="track" data-driver-lat="${loc.lat}" data-driver-lng="${loc.lng}" data-pickup-lat="${b.pickupLat!=null ? b.pickupLat : ''}" data-pickup-lng="${b.pickupLng!=null ? b.pickupLng : ''}"></div>
+    <p class="muted">آخر تحديث ${esc(minsAgoText(loc.at))}</p></div>`;
   }
 
   function loginView(){ return `<div class="login-wrap"><div class="card">
@@ -1054,7 +1274,7 @@
       : `<div><label>التاريخ والوقت</label><input name="datetime" id="bk-dt" type="datetime-local" required value="${esc(v.datetime||'')}" onchange="A.bookFieldChange()"></div>`}
     <div><label>عدد المقاعد</label><input name="seats" id="bk-seats" type="number" min="1" max="4" value="${esc(v.seats||1)}" onchange="A.bookFieldChange()"></div>
     <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod==='cash'?'selected':''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod==='cliq'?'selected':''}>CliQ — تحويل لسائقك</option></select></div>
-    </div>${matchingTripsHtml(u, v.fromId, v.toId)}<p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
+    </div>${mapPinBlock('book','pickup')}${matchingTripsHtml(u, v.fromId, v.toId)}<p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
     <button class="btn-accent">تأكيد الحجز</button></p></form>
     <div id="bk-pricebox">${priceBox(ui.bookPrice)}</div></div>`;
   }
@@ -1119,6 +1339,7 @@
     ${!b.price_snapshot?`<p class="muted">${QUOTE_MSG}</p>`:''}
     ${b.paymentMethod==='cliq'&&b.price_snapshot?`<p class="muted">${esc(driverCliqInstructions(b))}</p>`:''}
     ${captainCard(b)}
+    ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
     <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
   }
@@ -1144,6 +1365,7 @@
     <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" onclick="A.clearParcelPhoto()">إزالة الصورة</button>`:''}</div>
     <div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
     <div><label>هاتف المستلم</label><input name="recipientPhone" id="pc-rphone" required value="${esc(v.recipientPhone||'')}" onchange="A.parcelFieldChange()"></div></div>
+    ${mapPinBlock('parcel','pickup')}${mapPinBlock('parcel','delivery')}
     <p class="muted">المرسل: ${esc(u.name)} — ${esc(u.phone)} (بيانات حسابك — تظهر للسائق الذي يتولّى أمانتك)</p>
     <div class="notice warn">🚫 <b>مواد ممنوعة من النقل:</b> ${PROHIBITED_ITEMS.join('، ')}. أي أمانة مشبوهة تُرفض من السائق أو الإدارة مع بيان السبب للمرسل.</div>
     <p><label><input type="checkbox" name="ackProhibited" id="pc-ack" style="width:auto" ${v.ack?'checked':''} onchange="A.parcelFieldChange()"> أقرّ أن الأمانة لا تحتوي أي مواد ممنوعة *</label></p>
@@ -1209,6 +1431,7 @@
     const incomingAdvance = incoming.filter(advanceOf).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
     const myTrips = state.trips.filter(t=>t.driverId===u.id);
     const myComm = driverCommissionsTotal(u.id);
+    const hasActiveTrip = state.bookings.some(b=>b.driverId===u.id && ['assigned','accepted'].includes(b.status));
     return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
     <div class="grid g4">
     <div class="kpi"><b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b><span>💰 أرباحي المحصّلة (وصلتني مباشرة من الركاب والمرسلين)</span></div>
@@ -1218,6 +1441,11 @@
     ${days!==null && days<=5?`<div class="notice warn">⚠️ اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" onclick="A.renewSub()">تجديد (10 د.أ نقداً)</button></div>`:''}
     ${!subActive(d.subscription)?`<div class="notice err">⛔ الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" onclick="A.renewSub()">تفعيل/تجديد الاشتراك</button></div>`:''}
     <p class="muted">${d.photo?parcelThumb({photo:d.photo})+' ':''}المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سعة ${d.vehicle.capacity} | المركز: ${centerName(d.baseCenterId)}</p></div>
+    ${mapsOn() && hasActiveTrip ? `<div class="card"><h2>📡 مشاركة موقعي أثناء الرحلة</h2>
+    <p class="muted">عند التفعيل يظهر موقعك الحي لراكب الحجز النشط فقط على خريطته، ويتحدّث تلقائياً كل ~15 ثانية. أوقفه في أي وقت.</p>
+    <p class="row"><span class="badge ${d.sharingLocation?'ok':'warn'}">${d.sharingLocation?'المشاركة مفعّلة 🟢':'المشاركة متوقفة 🔴'}</span>
+    <button class="btn-sm ${d.sharingLocation?'btn-bad':'btn-ok'}" onclick="A.toggleLocationShare()">${d.sharingLocation?'إيقاف مشاركة موقعي':'📡 مشاركة موقعي أثناء الرحلة'}</button>
+    ${d.liveLocation?`<span class="muted">آخر موقع مسجل: ${Number(d.liveLocation.lat).toFixed(5)}، ${Number(d.liveLocation.lng).toFixed(5)} — ${esc(String(d.liveLocation.at||'').replace('T',' '))}</span>`:'<span class="muted">لا موقع مسجل بعد</span>'}</p></div>` : ''}
     <div class="card"><h2>📲 CliQ الخاص بي</h2>
     <form onsubmit="A.saveDriverCliq(event)"><label>اسم CliQ المستعار الخاص بك — يظهر لركّابك بعد قبول طلبهم ليحوّلوا لك الأجرة مباشرة (المنصة لا تستلم أجرتك)</label>
     <div class="row"><input name="driverCliq" value="${esc(d.driverCliqAlias||'')}" placeholder="مثال: DRIVER1"><button class="btn-sm btn">حفظ اسم CliQ</button></div></form>
@@ -1350,10 +1578,13 @@
     const ec = ui.editCenter ? state.centers.find(c=>c.id===ui.editCenter) : null;
     const ez = ui.editZone ? state.zones.find(z=>z.id===ui.editZone) : null;
     return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها.</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
-    <table><tr><th>الاسم</th><th>فعّال</th><th></th></tr>${state.centers.map(c=>`<tr><td>${esc(c.name)}</td><td>${c.active?'✔':'✖'}</td>
+    <table><tr><th>الاسم</th><th>الإحداثيات (خرائط)</th><th>فعّال</th><th></th></tr>${state.centers.map(c=>`<tr><td>${esc(c.name)}</td><td class="muted">${c.lat!=null&&c.lng!=null?`${c.lat}، ${c.lng}`:'—'}</td><td>${c.active?'✔':'✖'}</td>
     ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditCenter('${c.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('center','${c.id}')">${c.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('center','${c.id}')">${ui.armed['geo:center:'+c.id]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td>`:'<td></td>'}</tr>`).join('')}</table>
     ${canEdit?`<h3>${ec?'تعديل مركز':'إضافة مركز'}</h3><form onsubmit="A.geoSave(event,'center')"><input type="hidden" name="cid" value="${ec?ec.id:''}">
-    <label>الاسم</label><input name="cname" required value="${ec?esc(ec.name):''}"><label><input type="checkbox" name="cactive" style="width:auto" ${!ec||ec.active?'checked':''}> فعّال</label>
+    <label>الاسم</label><input name="cname" required value="${ec?esc(ec.name):''}">
+    <label>خط العرض (Latitude) — إحداثيات المركز على الخريطة</label><input name="clat" type="number" step="0.0001" value="${ec&&ec.lat!=null?ec.lat:''}" placeholder="مثال: 32.3436">
+    <label>خط الطول (Longitude)</label><input name="clng" type="number" step="0.0001" value="${ec&&ec.lng!=null?ec.lng:''}" placeholder="مثال: 36.2080">
+    <label><input type="checkbox" name="cactive" style="width:auto" ${!ec||ec.active?'checked':''}> فعّال</label>
     <p><button class="btn-sm btn">حفظ المركز</button></p></form>`:''}</div>
     <div class="card"><h2>المناطق (فرعية / خارجية) وربطها بالمراكز</h2>
     <div class="notice info">تسعيرة المسافات المعتمدة (قرار المالك 2026-12-04): حتى 7 كم من مركز المدينة = أساسي +0 — حتى 15 كم = فرعي +1 — حتى 30 كم = خارجي +2 — أكثر من 30 كم = تسعيرة تقديرية بعرض سعر معتمد من الإدارة (لا سعر تلقائي). عند إدخال «المسافة» للمنطقة تُشتق فئتها وإضافتها منها تلقائياً، ما لم توجد «أجرة إضافة خاصة» فهي التي تسود.</div>

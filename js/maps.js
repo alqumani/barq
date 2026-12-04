@@ -1,0 +1,140 @@
+/* BARQ Maps helper — Google Maps integration (owner-approved preparation, 2026-12-04).
+   Loaded BEFORE js/app.js (see index.html); exposes window.BARQ_MAPS.
+
+   TWO MODES, by design:
+   - NO API KEY (BARQ_CONFIG.GOOGLE_MAPS_API_KEY is empty — the shipped default):
+     hasKey() is false, every helper resolves null/false, and js/app.js renders
+     NO map UI at all — the app behaves exactly as it did before this module.
+   - KEY PRESENT: the Google Maps JavaScript API (libraries=geometry) is
+     lazy-loaded on first use; pin pickers, reverse geocoding, Distance Matrix
+     road distances and the lightweight live-location watch activate.
+   Any load failure (offline, blocked, bad key) resolves false/null — callers
+   always fall back to the text-based flow (center + zone + exact address). */
+(function (root) {
+  'use strict';
+
+  function cfgKey() {
+    try { const c = root.BARQ_CONFIG || {}; return String(c.GOOGLE_MAPS_API_KEY || '').trim(); }
+    catch (e) { return ''; }
+  }
+  function hasKey() { return cfgKey().length > 0; }
+  function gmaps() { return (root.google && root.google.maps) || null; }
+
+  let loadPromise = null, loadFailed = false;
+  /* Lazy-load the Google Maps JS API once. Resolves true when google.maps is
+     usable, false otherwise (no key / network / blocked). Never rejects. */
+  function load() {
+    if (!hasKey()) return Promise.resolve(false);
+    if (gmaps()) return Promise.resolve(true);
+    if (loadFailed) return Promise.resolve(false);
+    if (loadPromise) return loadPromise;
+    loadPromise = new Promise(resolve => {
+      try {
+        const s = document.createElement('script');
+        s.src = 'https://maps.googleapis.com/maps/api/js?key=' + encodeURIComponent(cfgKey()) +
+                '&libraries=geometry&language=ar&region=JO';
+        s.async = true; s.defer = true;
+        s.onload = () => resolve(!!gmaps());
+        s.onerror = () => { loadFailed = true; resolve(false); };
+        (document.head || document.body || document.documentElement).appendChild(s);
+      } catch (e) { loadFailed = true; resolve(false); }
+    });
+    return loadPromise;
+  }
+
+  /* Draggable-pin picker on element `el`, centred on opts.center ({lat,lng}).
+     opts.onChange(lat, lng) fires on pin drag-end and on map click.
+     Returns { map, marker, getPosition, setPosition } or null when unavailable. */
+  function createPinPicker(el, opts) {
+    const g = gmaps(); if (!g || !el) return null;
+    opts = opts || {};
+    const center = opts.center || { lat: 31.9539, lng: 35.9106 }; // Amman fallback
+    let pos = { lat: Number(center.lat), lng: Number(center.lng) };
+    const map = new g.Map(el, { center: pos, zoom: opts.zoom || 13,
+      mapTypeControl: false, streetViewControl: false, fullscreenControl: false });
+    const marker = new g.Marker({ position: pos, map, draggable: true, title: opts.title || 'الموقع' });
+    function emit() { if (typeof opts.onChange === 'function') opts.onChange(pos.lat, pos.lng); }
+    if (marker.addListener) marker.addListener('dragend', () => {
+      const p = marker.getPosition && marker.getPosition();
+      if (p) { pos = { lat: p.lat(), lng: p.lng() }; emit(); }
+    });
+    if (map.addListener) map.addListener('click', e => {
+      if (e && e.latLng) { pos = { lat: e.latLng.lat(), lng: e.latLng.lng() };
+        if (marker.setPosition) marker.setPosition(e.latLng); emit(); }
+    });
+    return { map, marker,
+      getPosition: () => ({ lat: pos.lat, lng: pos.lng }),
+      setPosition: (lat, lng) => { pos = { lat: Number(lat), lng: Number(lng) };
+        if (marker.setPosition) marker.setPosition(pos);
+        if (map.setCenter) map.setCenter(pos); } };
+  }
+
+  /* Read-only map with static markers (e.g. driver location + pickup pin).
+     opts.markers: [{lat, lng, title}]. Returns { map, markers } or null. */
+  function createViewerMap(el, opts) {
+    const g = gmaps(); if (!g || !el) return null;
+    opts = opts || {};
+    const list = (opts.markers || []).filter(m => m && isFinite(Number(m.lat)) && isFinite(Number(m.lng)));
+    if (!list.length) return null;
+    const map = new g.Map(el, { center: { lat: Number(list[0].lat), lng: Number(list[0].lng) },
+      zoom: opts.zoom || 13, mapTypeControl: false, streetViewControl: false, fullscreenControl: false });
+    const markers = list.map(m => new g.Marker({ position: { lat: Number(m.lat), lng: Number(m.lng) }, map, title: m.title || '' }));
+    return { map, markers };
+  }
+
+  /* Reverse geocoding: coordinates -> a human address string, or null. Silent on failure. */
+  function reverseGeocode(lat, lng) {
+    const g = gmaps(); if (!g || !g.Geocoder) return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        new g.Geocoder().geocode({ location: { lat: Number(lat), lng: Number(lng) } }, (results, status) => {
+          if (status === 'OK' && results && results[0] && results[0].formatted_address) resolve(results[0].formatted_address);
+          else resolve(null);
+        });
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  /* Road distance (km, 0.1 precision) between two {lat,lng} points via the
+     Distance Matrix API (driving). Resolves null on any failure — callers fall
+     back to the zone's stored distance_km. */
+  function distanceKm(from, to) {
+    const g = gmaps(); if (!g || !g.DistanceMatrixService || !from || !to) return Promise.resolve(null);
+    return new Promise(resolve => {
+      try {
+        new g.DistanceMatrixService().getDistanceMatrix({
+          origins: [{ lat: Number(from.lat), lng: Number(from.lng) }],
+          destinations: [{ lat: Number(to.lat), lng: Number(to.lng) }],
+          travelMode: (g.TravelMode && g.TravelMode.DRIVING) || 'DRIVING'
+        }, (res, status) => {
+          try {
+            const el = res && res.rows && res.rows[0] && res.rows[0].elements && res.rows[0].elements[0];
+            if (status === 'OK' && el && el.status === 'OK' && el.distance && typeof el.distance.value === 'number')
+              resolve(Math.round(el.distance.value / 100) / 10);
+            else resolve(null);
+          } catch (e) { resolve(null); }
+        });
+      } catch (e) { resolve(null); }
+    });
+  }
+
+  /* Geolocation watch for the driver's lightweight live location: invokes
+     cb(lat, lng) at most once every ~15 seconds. Returns a stop() function,
+     or null when geolocation is unavailable. Uses the browser Geolocation API
+     directly (no Google key needed for the watch itself). */
+  function watchLocation(cb) {
+    if (typeof navigator === 'undefined' || !navigator.geolocation || !navigator.geolocation.watchPosition) return null;
+    let last = 0;
+    const id = navigator.geolocation.watchPosition(pos => {
+      const now = Date.now();
+      if (now - last < 15000) return; // throttle: ~15s between state updates
+      last = now;
+      if (pos && pos.coords) cb(pos.coords.latitude, pos.coords.longitude);
+    }, () => {}, { enableHighAccuracy: true, maximumAge: 10000 });
+    return function stop() { try { navigator.geolocation.clearWatch(id); } catch (e) {} };
+  }
+
+  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, reverseGeocode, distanceKm, watchLocation };
+  root.BARQ_MAPS = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof self !== 'undefined' ? self : this);

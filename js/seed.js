@@ -11,14 +11,16 @@
     return {
       v: 1,
       settings: JSON.parse(JSON.stringify(P.DEFAULT_SETTINGS)),
+      // lat/lng: governorate-center coordinates (Google Maps integration, 2026-12-04) —
+      // used to centre pin pickers and to measure road distance from the center.
       centers: [
-        { id:'mafraq', name:'المفرق', active:true },
-        { id:'amman', name:'عمّان', active:true },
-        { id:'zarqa', name:'الزرقاء', active:true },
-        { id:'irbid', name:'إربد', active:true },
-        { id:'ramtha', name:'الرمثا', active:true },
-        { id:'jerash', name:'جرش', active:true },
-        { id:'ajloun', name:'عجلون', active:true }
+        { id:'mafraq', name:'المفرق', active:true, lat:32.3436, lng:36.2080 },
+        { id:'amman', name:'عمّان', active:true, lat:31.9539, lng:35.9106 },
+        { id:'zarqa', name:'الزرقاء', active:true, lat:32.0728, lng:36.0880 },
+        { id:'irbid', name:'إربد', active:true, lat:32.5556, lng:35.8500 },
+        { id:'ramtha', name:'الرمثا', active:true, lat:32.5594, lng:36.0069 },
+        { id:'jerash', name:'جرش', active:true, lat:32.2728, lng:35.8964 },
+        { id:'ajloun', name:'عجلون', active:true, lat:32.3326, lng:35.7517 }
       ],
       // distanceKm = approximate km from the zone's own center (demo/provisional values).
       // Tier derived from distance (owner policy 2026-12-04): <=7 base +0, <=15 sub +1, <=30 outer +2, >30 custom quote.
