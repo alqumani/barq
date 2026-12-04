@@ -7,7 +7,8 @@
   let state, session = JSON.parse(localStorage.getItem(SES) || 'null');
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
              bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null, rejectParcelId:null,
-             revDriver:'', revPeriod:'all' }; // revenue report filters (v23)
+             revDriver:'', revPeriod:'all', // revenue report filters (v23)
+             board:null, chat:null, profileEdit:null }; // v25: departure-board filters, chat-booking session, profile inline editor
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
@@ -84,7 +85,13 @@
     // happens only inside A.register). The points history lives in state.pointsLog.
     if (state.settings.welcomePoints===undefined) state.settings.welcomePoints = P.DEFAULT_SETTINGS.welcomePoints;
     if (state.settings.pointsPerTrip===undefined) state.settings.pointsPerTrip = P.DEFAULT_SETTINGS.pointsPerTrip;
+    // Migration: departure-board viability threshold (v25) — default from the
+    // pricing defaults ONLY when missing (admin edits preserved).
+    if (state.settings.viabilityMinSeats===undefined) state.settings.viabilityMinSeats = P.DEFAULT_SETTINGS.viabilityMinSeats;
     state.users.forEach(u=>{ if (u.pointsBalance===undefined) u.pointsBalance = 0; });
+    // Migration: profile-screen fields (v25) — personal photo + date of birth +
+    // gender live on the user record; empty string = «غير مضاف» on the screen.
+    state.users.forEach(u=>{ if (u.photo===undefined) u.photo=''; if (u.dob===undefined) u.dob=''; if (u.gender===undefined) u.gender=''; });
     if (!Array.isArray(state.pointsLog)) state.pointsLog = [];
     if (state.seq.points===undefined) state.seq.points = 100;
     // Migration: payment handshake (v23) — bookings completed BEFORE the handshake
@@ -425,6 +432,7 @@
      URL to the store* functions below. Those store* functions are the testable storage
      path: they validate an image data URL of a sane size, then store it. */
   const MAX_IMAGE_DATA_LEN = 2000000; // ~1.5MB of base64 — keeps the synced state blob sane
+  const PROFILE_PHOTO_MAX_LEN = 270000; // ~200KB of image stored as base64 (v25 profile photo cap)
   function validImageData(v){ return typeof v==='string' && v.startsWith('data:image/') && v.length<=MAX_IMAGE_DATA_LEN; }
   let pendingUploads = {}; // driver-application uploads, consumed by applyDriver
   function storeParcelPhoto(url, name){
@@ -436,7 +444,7 @@
     if (!validImageData(url)) return false;
     pendingUploads[kind] = url; return true;
   }
-  function readImageFile(file, cb){
+  function readImageFile(file, cb, maxDim){
     if (!file) return;
     if (!/^image\//.test(file.type||'')){ alert('اختر ملف صورة فقط (jpg/png…)'); return; }
     const reader = new FileReader();
@@ -445,7 +453,7 @@
       try {
         const img = new Image();
         img.onload = () => { try {
-          const max = 800, scale = Math.min(1, max/Math.max(img.width||max, img.height||max));
+          const max = maxDim || 800, scale = Math.min(1, max/Math.max(img.width||max, img.height||max));
           const cv = document.createElement('canvas');
           cv.width = Math.max(1, Math.round((img.width||max)*scale)); cv.height = Math.max(1, Math.round((img.height||max)*scale));
           cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
@@ -750,7 +758,7 @@
         return;
       }
       session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
-      landOnDefaultTab(u); render();
+      landOnDefaultTab(u); navSeed(); render();
     },
     /* Typing in either login field dismisses the inline error. */
     loginFieldEdit(){
@@ -761,16 +769,22 @@
     },
     register(ev){ ev.preventDefault(); const f=ev.target;
       if (state.users.some(x=>x.email===f.email.value.trim())) { alert('هذا البريد مسجل مسبقاً'); return; }
-      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null, pointsBalance:0, favorites:[] };
+      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null, pointsBalance:0, favorites:[], photo:'', dob:'', gender:'' };
       state.users.push(u);
       // Loyalty (v23): the welcome award happens ONLY here — the register flow.
       // Seed/demo/pre-existing accounts never receive it retroactively.
       const wp = Number(state.settings.welcomePoints)||0;
       if (wp>0) awardPoints(u.id, wp, 'نقاط ترحيبية', null);
       audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:'')); save();
-      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); render();
+      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); navSeed(); render();
     },
-    logout(){ stopLocationWatch(); session=null; localStorage.removeItem(SES); render(); },
+    logout(){ stopLocationWatch(); session=null; localStorage.removeItem(SES);
+      // v25 history: logout clears the view stack and flags it reset — the
+      // browser entry is replaced with a login marker and popstate is inert
+      // until the next login seeds a fresh stack.
+      navStack = []; navReset = true;
+      const H = navHistory(); if (H && H.replaceState){ try { H.replaceState({ barq:'login' }, ''); } catch(e){} }
+      render(); },
     /* Favourite addresses (v24): saved per user in the synced state
        (user.favorites: [{id, label, address}]), managed from «القائمة» →
        «العناوين المفضلة». «استخدام كعنوان استلام» prefills the booking
@@ -791,6 +805,43 @@
       const v=bookFormValues(); v.pickupAddress=fav.address; ui.bookPrice=null;
       ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el=document.getElementById('bk-addr'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
+    /* ---------- Profile screen actions (v25) ----------
+       Row editors follow the app's inline-dialog pattern (open → input under
+       the row → confirm reads the input, validates, applies). Validation:
+       name non-empty; email well-formed AND not another account's; phone
+       normalises (P.waNumber) to 9–15 digits AND not another account's;
+       dob is a date-input value ('' clears back to «غير مضاف»); gender is
+       ذكر/أنثى or ''. Any failure alerts and changes NOTHING. */
+    profileEdit(field){ if (!me()) return; ui.profileEdit = field; render(); },
+    profileCancelEdit(){ ui.profileEdit = null; render(); },
+    profileSaveField(field){ const u=me(); if(!u) return;
+      const el = document.getElementById('pf-'+field);
+      const v = el ? String(el.value).trim() : '';
+      if (field==='name'){ if (!v){ alert('أدخل الاسم الكامل'); return; } u.name = v; }
+      else if (field==='email'){
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)){ alert('أدخل بريداً إلكترونياً صحيحاً'); return; }
+        if (state.users.some(x=>x.id!==u.id && String(x.email||'').toLowerCase()===v.toLowerCase())){ alert('هذا البريد مسجل لحساب آخر'); return; }
+        u.email = v; }
+      else if (field==='phone'){
+        const norm = P.waNumber(v);
+        if (!v || !/^[0-9]{9,15}$/.test(norm)){ alert('أدخل رقم هاتف صحيحاً'); return; }
+        if (state.users.some(x=>x.id!==u.id && x.phone && P.waNumber(x.phone)===norm)){ alert('هذا الرقم مسجل لحساب آخر'); return; }
+        u.phone = v; }
+      else if (field==='dob'){ u.dob = v; }
+      else if (field==='gender'){ if (v && v!=='ذكر' && v!=='أنثى'){ alert('اختر الجنس من القائمة'); return; } u.gender = v; }
+      else return;
+      ui.profileEdit = null;
+      audit(u.name, `تعديل المعلومات الشخصية (${field}) من شاشة الملف الشخصي`);
+      save(); render(); },
+    /* Profile photo (v25): same storage pattern as the driver photo — an
+       image data URL validated for type and size — but on the USER record
+       (u.photo) and capped at ~200KB; the file input downscales to 256px on
+       a canvas first (readImageFile's maxDim), so real photos land small. */
+    attachProfilePhoto(url){ const u=me(); if(!u) return false;
+      if (!validImageData(url) || String(url).length>PROFILE_PHOTO_MAX_LEN){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم صغير (حتى ~200KB تقريباً)'); return false; }
+      u.photo = url; audit(u.name, 'تحديث الصورة الشخصية'); save(); render(); return true; },
+    profilePhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
+      readImageFile(file, (url) => { A.attachProfilePhoto(url); }, 256); },
     /* Opening the notifications tab marks all of the user's notifications read
        (mark-all-read on open) and persists that through the normal save/sync. */
     setTab(t){ ui.tab=t;
@@ -842,6 +893,10 @@
        the parcels tab. (The 'driver' destination remains for compatibility —
        since v24 the driver application is reached from «القائمة», and the
        shell itself is identity-routed, so it simply opens the driver tab.) */
+    /* Empty-state actions (v25): focus the first field of the form that
+       lives on the same view (parcel form / favourite add form). */
+    focusParcelForm(){ const el=document.getElementById('pc-from'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
+    focusFavForm(){ const el=document.getElementById('fav-label'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
     goHomeCard(dest){ const u=me(); if(!u) return;
       if (dest==='parcel'){ ui.tab='parcels'; render(); return; }
       if (dest==='driver'){ ui.tab='driver'; render(); return; }
@@ -854,6 +909,113 @@
     goDestination(){ ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el=document.getElementById('bk-to'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView();
     },
+    /* «📅 لاحقاً» chip INSIDE the «إلى أين؟» pill (v25, the owner's crop):
+       opens the booking form with the الآن/لاحقاً toggle preset to «لاحقاً»
+       (advance mode) and focuses the datetime field. The pill body keeps its
+       goDestination behaviour — the chip is a sibling target, not nested. */
+    goLater(){ const v = bookFormValues(); v.when = 'later'; ui.bookPrice = null;
+      ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
+      const el = document.getElementById('bk-dt'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
+    /* ---------- Departure board filters (v25) ----------
+       Client-side over the SAME published-trips data the trips tab lists;
+       the filter state lives in ui.board (never synced). Part chips toggle
+       (صباحاً/مساءً), the seats chip toggles, route chips toggle the pair. */
+    boardFilter(kind, value){ const f = boardFilters();
+      if (kind==='from') f.fromId = value || '';
+      else if (kind==='to') f.toId = value || '';
+      else if (kind==='day') f.day = ['today','tomorrow'].includes(value) ? value : 'all';
+      else if (kind==='part') f.part = (f.part===value) ? 'all' : (['morning','evening'].includes(value) ? value : 'all');
+      else if (kind==='seatsOnly') f.seatsOnly = !f.seatsOnly;
+      render(); },
+    boardRoute(fromId, toId){ const f = boardFilters();
+      if (f.fromId===fromId && f.toId===toId){ f.fromId=''; f.toId=''; } else { f.fromId=fromId; f.toId=toId; }
+      render(); },
+    boardReset(){ ui.board = null; render(); },
+    /* Board empty state / «لم تجد رحلتك؟» — route to the request form (the
+       standard booking form on this same home tab) and focus its first field. */
+    boardRequest(){ ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
+      const el = document.getElementById('bk-from'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
+    /* ---------- Chat-style booking actions (v25, option D) ----------
+       Chip answers advance the ui.chat state machine; every answer is echoed
+       into the transcript as the passenger's own message. NO free text is
+       parsed — the only typed inputs are the date/time pair for «تاريخ آخر»
+       and the compact pickup cascade selects. */
+    chatAnswer(kind, value){ const u=me(); if(!u) return; const c = chatState();
+      if (kind==='from'){ c.fromId = value; chatPush(c,'me',centerName(value)); chatPush(c,'bot','تمام. إلى أي مركز وجهتك؟'); c.step='to'; }
+      else if (kind==='to'){ c.toId = value; chatPush(c,'me',centerName(value)); chatPush(c,'bot','متى تريد السفر؟'); c.step='when'; }
+      else if (kind==='when'){
+        if (value==='now'){ c.whenKind='now'; c.immediate=true; c.datetime=nowISO(); chatPush(c,'me','الآن'); chatPush(c,'bot','طلب فوري ⚡ — كم مقعداً تحتاج؟'); c.step='seats'; }
+        else if (value==='today' || value==='tomorrow'){ c.whenKind=value; chatPush(c,'me', value==='today'?'اليوم لاحقاً':'غداً'); chatPush(c,'bot','في أي وقت؟'); c.step='time'; }
+        else if (value==='date'){ c.whenKind='date'; chatPush(c,'me','تاريخ آخر'); chatPush(c,'bot','اختر التاريخ والوقت:'); c.step='datetime'; }
+        else return; }
+      else if (kind==='time'){ const base = new Date(); if (c.whenKind==='tomorrow') base.setDate(base.getDate()+1);
+        c.datetime = chatDateStr(base)+'T'+value; c.immediate=false;
+        chatPush(c,'me',String(value)); chatPush(c,'bot','كم مقعداً تحتاج؟'); c.step='seats'; }
+      else if (kind==='seats'){ c.seats = parseInt(value,10)||1; chatPush(c,'me', c.seats + (c.seats===1?' مقعد':' مقاعد'));
+        if (geoOn()){ chatPush(c,'bot','من أين نستلمك؟ اختر حي الاستلام من القوائم — أو تخطَّ الخطوة وحدّدها لاحقاً بالاتصال مع السائق.'); c.step='pickup'; }
+        else { chatEnterResult(c); c.step='result'; } }
+      else if (kind==='pay'){ c.paymentMethod = value==='cliq' ? 'cliq' : 'cash'; }
+      else return;
+      render(); },
+    chatSetDateTime(){ const c = chatState();
+      const dEl = document.getElementById('chat-date'), tEl = document.getElementById('chat-time');
+      const dv = dEl ? String(dEl.value||'') : '', tv = tEl ? String(tEl.value||'') : '';
+      if (!dv || !tv){ alert('اختر التاريخ والوقت أولاً'); return; }
+      c.datetime = dv+'T'+tv; c.immediate = false;
+      chatPush(c,'me', dv+' — '+tv); chatPush(c,'bot','كم مقعداً تحتاج؟'); c.step='seats'; render(); },
+    /* The chat's compact pickup cascade: one handler reads all four selects;
+       a changed parent clears its children (the booking form's rule), and a
+       complete path moves the conversation to the result step. */
+    chatCascade(){ const c = chatState();
+      const get = id => { const el = document.getElementById(id); return el ? String(el.value||'') : ''; };
+      const prev = c.pickupSel;
+      const next = { gov:get('chat-gov'), liwa:get('chat-liwa'), area:get('chat-area'), locality:get('chat-loc') };
+      if (next.gov!==prev.gov){ next.liwa=''; next.area=''; next.locality=''; }
+      else if (next.liwa!==prev.liwa){ next.area=''; next.locality=''; }
+      else if (next.area!==prev.area){ next.locality=''; }
+      c.pickupSel = next;
+      if (next.gov && next.liwa && next.area && next.locality){
+        c.pickupPath = { gov:next.gov, liwa:next.liwa, area:next.area, locality:next.locality, key:geoPathKey(next.gov, next.liwa, next.area, next.locality) };
+        chatPush(c,'me','حي الاستلام: '+next.locality);
+        chatEnterResult(c); c.step='result';
+      }
+      render(); },
+    chatSkipPickup(){ const c = chatState(); c.pickupPath = null;
+      chatPush(c,'me','تخطي — أحدد نقطة الاستلام لاحقاً بالاتصال'); chatEnterResult(c); c.step='result'; render(); },
+    chatReset(){ ui.chat = null; render(); },
+    /* The chat's confirm: builds the booking EXACTLY like submitBook's
+       finish() — same fields, same price snapshot, the >30 km quote path
+       (pending_quote, no snapshot, no dispatch), the single CliQ payment
+       record, open dispatch, audit — then reports inside the conversation. */
+    chatConfirm(){ const u=me(); const c = chatState(); if(!u || c.step!=='result') return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; }
+      if (!c.fromId || !c.toId || c.fromId===c.toId){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
+      const price = chatPrice(c);
+      const pp = c.pickupPath;
+      const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
+        fromId:c.fromId, toId:c.toId, pickupZoneId: pp ? null : baseZoneId(c.fromId), dropoffZoneId: baseZoneId(c.toId),
+        pickupPath: pp || null, deliveryPath:null, pickupLocality: pp ? pp.locality : null, deliveryLocality:null,
+        pickupType:'center', pickupAddress:'', pickupLat:null, pickupLng:null,
+        datetime:c.datetime, immediate:!!c.immediate, seats:c.seats,
+        status:'pending_dispatch', paymentMethod:c.paymentMethod, paymentStatus:null, triedDriverIds:[],
+        price_snapshot:P.createPriceSnapshot(price) };
+      if (price.requiresQuote){
+        b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
+        state.bookings.unshift(b);
+        audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — منطقة أبعد من 30 كم — الحالة pending_quote (تسعيرة تقديرية بانتظار اعتماد الإدارة)`);
+        c.step='done'; c.doneBookingId=b.id;
+        chatPush(c,'bot','تم استلام طلبك ✔ منطقتك أبعد من 30 كم — ستتواصل معك الإدارة بسعر معتمد قبل التأكيد. تجد حجزك في «حجوزاتي».');
+        save(); render(); alert(QUOTE_MSG); return;
+      }
+      if (b.paymentMethod==='cliq') b.paymentStatus='pending_driver_confirmation';
+      runDispatch(b); state.bookings.unshift(b);
+      if (b.paymentMethod==='cliq') addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
+      audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — ${price.total} د.أ — الحالة ${b.status}${b.immediate?' — ⚡ طلب فوري (الآن)':''}`);
+      c.step='done'; c.doneBookingId=b.id;
+      chatPush(c,'bot', b.status==='no_driver'
+        ? 'تم استلام طلبك ✔ لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في «حجوزاتي».'
+        : 'تم تأكيد حجزك ✔ تجد تفاصيله في «حجوزاتي» — سنعلمك فور قبول سائق لطلبك.');
+      save(); render(); },
     previewBook(){
       const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
       const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
@@ -1118,7 +1280,7 @@
       if (b.paymentStatus==='confirmed' || b.paymentPassengerMarkedAt) return; // already marked/settled — idempotent
       b.paymentPassengerMarkedAt = nowISO();
       b.paymentStatus = 'pending_driver_confirmation';
-      notify(b.driverId, `💰 أكّد الراكب ${u.name} دفع أجرة حجز ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)} — ${b.price_snapshot.total} د.أ ${b.paymentMethod==='cliq'?'عبر CliQ':'نقداً'}) — أكّد الاستلام من واجهة السائق بـ«موافق — استلمت الدفع»`);
+      notify(b.driverId, `💰 أكّد الراكب ${u.name} دفع أجرة حجز ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)} — ${b.price_snapshot.total} د.أ ${b.paymentMethod==='cliq'?'عبر CliQ':'نقداً'}) — أكّد الاستلام من شاشتك بـ«موافق — استلمت الدفع»`);
       audit(u.name, `الراكب أكّد دفع أجرة حجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ':'نقداً'}) — الحالة: بانتظار تأكيد السائق`);
       save(); render(); },
     /* Payment handshake — DRIVER side (v23): «موافق — استلمت الدفع». The driver
@@ -1494,12 +1656,17 @@
       let wp=null, ptp=null;
       if (f.welcomePoints){ wp=num('welcomePoints'); if (wp===null || wp<0){ alert('النقاط الترحيبية يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.pointsPerTrip){ ptp=num('pointsPerTrip'); if (ptp===null || ptp<0){ alert('نقاط الرحلة يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      // Viability threshold (v25): an integer >= 1 — anything else aborts the
+      // whole save like every other invalid field above.
+      let vm=null;
+      if (f.viabilityMinSeats){ vm=num('viabilityMinSeats'); if (vm===null || vm<1){ alert('الحد الأدنى لمقاعد تأكيد انطلاق الرحلة يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return; } }
       s.baseFare=vals.baseFare; s.subzoneSurcharge=vals.subzoneSurcharge; s.outsideSurcharge=vals.outsideSurcharge;
       if (tiers) s.distanceTiers=tiers;
       s.geoMode=f.geoMode.value; s.commissionPerPassenger=vals.commP; s.commissionPerParcel=vals.commPc;
       s.commissionCollection=f.commColl.value; s.subscriptionPrice=vals.subPrice;
       if (wp!==null) s.welcomePoints=Math.round(wp);
       if (ptp!==null) s.pointsPerTrip=Math.round(ptp);
+      if (vm!==null) s.viabilityMinSeats=Math.round(vm);
       s.parcelSizeFactors={ small:vals.fSmall, medium:vals.fMedium, large:vals.fLarge };
       if (f.cliqAlias) s.cliqAlias=f.cliqAlias.value.trim();
       if (f.cliqAliasAlt) s.cliqAliasAlt=f.cliqAliasAlt.value.trim();
@@ -1540,6 +1707,58 @@
       localStorage.removeItem(LS); load(); audit(me().name,'إعادة تعيين البيانات التجريبية'); save(); render(); }
   };
   function baseZoneId(centerId){ const z=state.zones.find(z=>z.centerId===centerId && z.type==='base'); return z?z.id:null; }
+
+  /* ---------- Browser history integration (v25, owner's «زر الرجوع») ----------
+     Every view change pushes ONE history entry (keyed 'shell:tab'); the
+     browser Back button then steps back through the app's own views instead
+     of leaving the app. render() is the single funnel every navigation goes
+     through, so navPush() hooks there and dedupes by key (data re-renders of
+     the SAME view push nothing). popstate pops the in-memory mirror stack
+     and re-renders the previous view under navGuard (no re-push, no loops).
+     Logout kills the stack (navReset): Back afterwards can never resurrect
+     a session view — the handler refuses to run while logged out. */
+  let navStack = [];
+  let navGuard = false;
+  let navReset = false;
+  function navHistory(){ try { return (typeof window!=='undefined' && window.history) ? window.history : null; } catch(e){ return null; } }
+  function navKey(){
+    const u = me(); if (!u) return null;
+    if (u.role==='admin' || u.role==='staff') return 'admin:' + ui.adminTab;
+    return (ui.mode==='driver' ? 'driver:' : 'passenger:') + ui.tab;
+  }
+  function navPush(){
+    if (navGuard || navReset) return;
+    const key = navKey(); if (!key) return;
+    if (navStack[navStack.length-1]===key) return; // same view re-rendered — no duplicate entry
+    navStack.push(key);
+    const H = navHistory();
+    if (H && H.pushState){ try { H.pushState({ barq:key }, ''); } catch(e){} }
+  }
+  function navSeed(){
+    // Login/register: the stack starts at the landing view and the browser
+    // entry is REPLACED, so Back from the first screen never lands pre-login.
+    navReset = false; navStack = [];
+    const key = navKey(); if (key) navStack.push(key);
+    const H = navHistory();
+    if (H && H.replaceState){ try { H.replaceState({ barq:key }, ''); } catch(e){} }
+  }
+  function navApplyKey(key){
+    const parts = String(key||'').split(':'); const shell = parts[0], tab = parts.slice(1).join(':');
+    if (shell==='admin'){ ui.adminTab = tab || 'dashboard'; return; }
+    ui.tab = tab || (shell==='driver' ? 'driver' : 'home');
+  }
+  function onPopState(){
+    if (navReset || !session || !me()) return; // logged out — Back must never resurrect a session view
+    navStack.pop(); // drop the view being left
+    let target = navStack[navStack.length-1];
+    if (!target){ target = navKey() || 'passenger:home'; navStack = [target]; } // bottom of the stack: stay on the shell home
+    navGuard = true;
+    navApplyKey(target);
+    render();
+    navGuard = false;
+  }
+  if (typeof window!=='undefined' && window.addEventListener){ try { window.addEventListener('popstate', onPopState); } catch(e){} }
+  window.BARQ_NAV = { stack: () => navStack.slice(), pop: () => onPopState(), isReset: () => navReset };
 
   /* ================= RENDER ================= */
   function centerOptions(sel){ return state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}</option>`).join(''); }
@@ -1583,11 +1802,15 @@
        logged-in ACCOUNT on every render (approved driver → driver shell,
        everyone else → passenger shell). No stored manual override exists. */
     if (u && u.role!=='admin' && u.role!=='staff') ui.mode = (u.driver && u.driver.verification==='approved') ? 'driver' : 'passenger';
-    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)} — ${u.role==='admin'?'مدير':u.role==='staff'?'موظف':(ui.mode==='driver'?'واجهة السائق':'واجهة الراكب')}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
+    /* v25: the header shows the user's NAME only — the «— واجهة الراكب /
+       واجهة السائق» role labels were removed at the owner's order (admin and
+       staff keep their functional مدير/موظف word, which is not a shell label). */
+    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}${u.role==='admin'?' — مدير':u.role==='staff'?' — موظف':''}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
     if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
     else app.innerHTML = userShell(u);
     initMapSlots();
+    navPush(); // v25 history: one entry per distinct view (deduped inside)
   }
 
   /* Map slot bootstrap (Google Maps integration): after each render, any
@@ -1701,14 +1924,46 @@
     <p><button class="btn-cyan" style="width:100%">إنشاء حساب</button></p></form></div></div>`;
   }
 
+  /* ---------- Inline SVG icons (v25 design package) ----------
+     ONE stroke style (24 viewBox, stroke=currentColor, no fill) for all
+     NAVIGATION and MENU icons — the bottom bar and «القائمة» rows no longer
+     use emoji. Content-area emoji (notices, badges, body copy) are content,
+     not navigation, and stay as they are. */
+  const ICON_PATHS = {
+    home: '<path d="M4 11l8-7 8 7"/><path d="M6 9.5V20h12V9.5"/><path d="M10 20v-5h4v5"/>',
+    bus: '<rect x="4" y="3.5" width="16" height="13.5" rx="2.5"/><path d="M4 10.5h16"/><circle cx="8.2" cy="19.5" r="1.3"/><circle cx="15.8" cy="19.5" r="1.3"/><path d="M8 13.8h.01M16 13.8h.01"/>',
+    ticket: '<path d="M4 8a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2.3a2.7 2.7 0 0 0 0 5.4V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-2.3a2.7 2.7 0 0 0 0-5.4z"/><path d="M13.5 7v2M13.5 11v2M13.5 15v2"/>',
+    menu: '<path d="M9.5 6.5H20M9.5 12H20M9.5 17.5H20"/><circle cx="5" cy="6.5" r="1.1"/><circle cx="5" cy="12" r="1.1"/><circle cx="5" cy="17.5" r="1.1"/>',
+    user: '<circle cx="12" cy="8" r="3.6"/><path d="M5 20c.8-3.4 3.6-5 7-5s6.2 1.6 7 5"/>',
+    star: '<path d="M12 4l2.5 5.1 5.6.7-4.1 3.9 1.1 5.5L12 16.5l-5.1 2.7L8 13.7 3.9 9.8l5.6-.7z"/>',
+    heart: '<path d="M12 20.3C7.2 16.4 3.8 13.2 3.8 9.7 3.8 7.1 5.7 5.2 8 5.2c1.6 0 3.1.8 4 2.1.9-1.3 2.4-2.1 4-2.1 2.3 0 4.2 1.9 4.2 4.5 0 3.5-3.4 6.7-8.2 10.6z"/>',
+    box: '<path d="M4 8l8-4.5L20 8v8l-8 4.5L4 16z"/><path d="M4 8l8 4.5L20 8"/><path d="M12 12.5V20"/>',
+    bell: '<path d="M6 16v-5.5C6 7 8.6 4.5 12 4.5s6 2.5 6 6V16l1.5 3h-15z"/><path d="M10.2 21a2 2 0 0 0 3.6 0"/>',
+    car: '<path d="M5.5 15.5L7 9.9A2 2 0 0 1 8.9 8.4h6.2A2 2 0 0 1 17 9.9l1.5 5.6"/><rect x="4" y="15.5" width="16" height="4" rx="1"/><circle cx="8" cy="17.5" r=".9"/><circle cx="16" cy="17.5" r=".9"/>',
+    receipt: '<path d="M6 3.5h12V20l-2-1.4L14 20l-2-1.4L10 20l-2-1.4L6 20z"/><path d="M9 8h6M9 12h6"/>',
+    help: '<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.5"/><path d="M6.6 6.6l3.9 3.9M13.5 13.5l3.9 3.9M17.4 6.6l-3.9 3.9M10.5 13.5l-3.9 3.9"/>',
+    logout: '<path d="M14 4h3.5A1.5 1.5 0 0 1 19 5.5v13A1.5 1.5 0 0 1 17.5 20H14"/><path d="M3.5 12H15M11 6.5L16.5 12 11 17.5"/>',
+    search: '<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>',
+    chat: '<path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v7a2.5 2.5 0 0 1-2.5 2.5H12l-4.5 4.2V16H6.5A2.5 2.5 0 0 1 4 13.5z"/>',
+    calendar: '<rect x="4" y="6" width="16" height="14" rx="2"/><path d="M4 10.5h16M8.5 4v4M15.5 4v4"/>',
+    check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>'
+  };
+  function ic(name){ return `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON_PATHS[name]||''}</svg>`; }
+  /* Designed empty state (v25): icon + one line + one action — used by the
+     departure board, حجوزاتي, أماناتي, الإشعارات and favourites instead of
+     bare muted text. */
+  function emptyStateHtml(icon, text, btnLabel, onclick){
+    return `<div class="empty-state"><div class="es-ic">${ic(icon)}</div><p>${text}</p>${btnLabel?`<button type="button" class="btn" onclick="${onclick}">${btnLabel}</button>`:''}</div>`;
+  }
+
   /* v24 shells (owner's order): the bottom bar has EXACTLY four tabs per
      shell; everything else moved into the «القائمة» menu screen. There is NO
      manual راكب/سائق toggle any more — render() derives ui.mode from the
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
   const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support'];
-  const PASS_TABS = ['home','trips','mybookings'].concat(PASS_MENU_TABS);
-  const DRV_MENU_TABS = ['menu','dues','driverprofile','favorites','notifs','support'];
+  const PASS_TABS = ['home','trips','mybookings','chat'].concat(PASS_MENU_TABS);
+  const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support'];
   const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings'].concat(DRV_MENU_TABS);
 
   function userShell(u){
@@ -1720,13 +1975,14 @@
     const unread = unreadNotifs(u);
     const badge = unread ? ` <span class="badge bad">${unread}</span>` : '';
     const tabs = shell==='driver'
-      ? [['driver','🏠','الرئيسية'],['trips','🚌','الرحلات المنشورة'],['mytrips','🎫','رحلاتي'],['menu','☰','القائمة'+badge]]
-      : [['home','🏠','الرئيسية'],['trips','🚌','الرحلات المنشورة'],['mybookings','🎫','حجوزاتي'],['menu','☰','القائمة'+badge]];
+      ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
+      : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
       ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings'].includes(ui.tab) ? 'driver' : ui.tab))
-      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : ui.tab);
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (ui.tab==='chat' ? 'home' : ui.tab));
     let body='';
     if (ui.tab==='home') body=homeCards(u)+bookingForm(u);
+    else if (ui.tab==='chat') body=chatView(u);
     else if (ui.tab==='trips') body=tripsView(u);
     else if (ui.tab==='mybookings') body=myBookings(u);
     else if (ui.tab==='parcels') body=parcelsView(u);
@@ -1754,46 +2010,70 @@
     const unread = unreadNotifs(u);
     const notifTail = unread ? `<span class="badge bad">${unread}</span>` : '';
     if (ui.mode==='driver'){
-      return `<div class="card menu-card"><h2>☰ القائمة</h2>
+      return `<div class="card menu-card"><h2>${ic('menu')} القائمة</h2>
       <h3 class="menu-sec">حسابي</h3>
-      ${menuRow('🚗','ملف السائق وسيارتي',"A.setTab('driverprofile')")}
-      ${menuRow('🧾','مستحقاتي',"A.setTab('dues')",`<span class="menu-val">${driverDuesOwed(u.id).toFixed(2)} د.أ</span>`)}
-      ${menuRow('♥','العناوين المفضلة',"A.setTab('favorites')")}
-      ${menuRow('🔔','الإشعارات',"A.setTab('notifs')",notifTail)}
+      ${menuRow(ic('user'),'المعلومات الشخصية',"A.setTab('profile')")}
+      ${menuRow(ic('car'),'ملف السائق وسيارتي',"A.setTab('driverprofile')")}
+      ${menuRow(ic('receipt'),'مستحقاتي',"A.setTab('dues')",`<span class="menu-val">${driverDuesOwed(u.id).toFixed(2)} د.أ</span>`)}
+      ${menuRow(ic('heart'),'العناوين المفضلة',"A.setTab('favorites')")}
+      ${menuRow(ic('bell'),'الإشعارات',"A.setTab('notifs')",notifTail)}
       <h3 class="menu-sec">الدعم</h3>
-      ${menuRow('🛟','الدعم والمساعدة',"A.setTab('support')")}
+      ${menuRow(ic('help'),'الدعم والمساعدة',"A.setTab('support')")}
       <p></p>
-      ${menuRow('🚪','تسجيل الخروج',"A.logout()")}
+      ${menuRow(ic('logout'),'تسجيل الخروج',"A.logout()")}
       </div>`;
     }
-    return `<div class="card menu-card"><h2>☰ القائمة</h2>
+    return `<div class="card menu-card"><h2>${ic('menu')} القائمة</h2>
     <h3 class="menu-sec">حسابي</h3>
-    ${menuRow('👤','المعلومات الشخصية',"A.setTab('profile')")}
-    ${menuRow('⭐','نقاطي',"A.setTab('points')",`<span class="menu-val">${pointsOf(u)} نقطة</span>`)}
-    ${menuRow('♥','العناوين المفضلة',"A.setTab('favorites')")}
-    ${menuRow('📦','أماناتي',"A.setTab('parcels')")}
-    ${menuRow('🔔','الإشعارات',"A.setTab('notifs')",notifTail)}
+    ${menuRow(ic('user'),'المعلومات الشخصية',"A.setTab('profile')")}
+    ${menuRow(ic('star'),'نقاطي',"A.setTab('points')",`<span class="menu-val">${pointsOf(u)} نقطة</span>`)}
+    ${menuRow(ic('heart'),'العناوين المفضلة',"A.setTab('favorites')")}
+    ${menuRow(ic('box'),'أماناتي',"A.setTab('parcels')")}
+    ${menuRow(ic('bell'),'الإشعارات',"A.setTab('notifs')",notifTail)}
     <h3 class="menu-sec">خدمات</h3>
-    ${menuRow('🚗','التقديم كسائق',"A.setTab('driver')")}
+    ${menuRow(ic('car'),'التقديم كسائق',"A.setTab('driver')")}
     <h3 class="menu-sec">الدعم</h3>
-    ${menuRow('🛟','الدعم والمساعدة',"A.setTab('support')")}
+    ${menuRow(ic('help'),'الدعم والمساعدة',"A.setTab('support')")}
     <p></p>
-    ${menuRow('🚪','تسجيل الخروج',"A.logout()")}
+    ${menuRow(ic('logout'),'تسجيل الخروج',"A.logout()")}
     </div>`;
   }
 
-  /* Personal info (v24): a thin read-only screen over the existing account
-     data (name / phone / email / points / driver status + vehicle when an
-     approved driver views it from the passenger-side account data). */
+  /* Personal info (v25 rebuild — the owner's Careem-style reference): a large
+     avatar (the user's own photo, or his initial) with a photo-upload
+     affordance, a READ-ONLY «رقم المستخدم» row (the account's phone — a
+     stable identifier, deliberately NOT any "verified number" concept), and
+     tappable rows (label + value or «غير مضاف» + chevron) for الاسم الكامل /
+     البريد الإلكتروني / رقم الهاتف / تاريخ الميلاد / الجنس. Tapping a row
+     opens its INLINE editor (the app's quote/dues pattern: ui.profileEdit +
+     an input under the row + حفظ/إلغاء) — saving validates and syncs through
+     the normal save(). The driver sees this same screen from his «القائمة»;
+     his vehicle/work editing stays in «ملف السائق وسيارتي». */
+  function profileEditorHtml(field, u){
+    let input = '';
+    if (field==='name') input = `<input id="pf-name" value="${esc(u.name||'')}" placeholder="الاسم الكامل">`;
+    else if (field==='email') input = `<input id="pf-email" type="email" value="${esc(u.email||'')}" placeholder="البريد الإلكتروني">`;
+    else if (field==='phone') input = `<input id="pf-phone" value="${esc(u.phone||'')}" placeholder="رقم الهاتف">`;
+    else if (field==='dob') input = `<input id="pf-dob" type="date" value="${esc(u.dob||'')}">`;
+    else if (field==='gender') input = `<select id="pf-gender"><option value="" ${!u.gender?'selected':''}>غير مضاف</option><option value="ذكر" ${u.gender==='ذكر'?'selected':''}>ذكر</option><option value="أنثى" ${u.gender==='أنثى'?'selected':''}>أنثى</option></select>`;
+    return `<div class="pf-editor">${input}<p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ok" onclick="A.profileSaveField('${field}')">حفظ</button><button type="button" class="btn-sm btn-ghost" onclick="A.profileCancelEdit()">إلغاء</button></p></div>`;
+  }
   function profileView(u){
-    const drv = u.driver;
-    return `<div class="card"><h2>👤 المعلومات الشخصية</h2>
-    <p>الاسم: <b>${esc(u.name)}</b></p>
-    <p>الهاتف: <b>${esc(u.phone)}</b></p>
-    <p>البريد الإلكتروني: <b>${esc(u.email)}</b></p>
-    <p>نقاطي: <b>${pointsOf(u)} نقطة</b> <button class="btn-sm btn-ghost" onclick="A.setTab('points')">عرض النقاط والسجل</button></p>
-    ${drv?`<p>حالة السائق: <span class="badge ${drv.verification==='approved'?'ok':drv.verification==='rejected'?'bad':'warn'}">${drv.verification==='approved'?'معتمد':drv.verification==='pending'?'قيد التحقق':drv.verification==='rejected'?'مرفوض':'لم يقدّم بعد'}</span></p>
-    ${drv.verification==='approved'&&drv.vehicle?`<p class="muted">المركبة: ${esc(drv.vehicle.make)} — لوحة ${esc(drv.vehicle.plate)} — سعة ${drv.vehicle.capacity} | المركز: ${centerName(drv.baseCenterId)}</p>`:''}`:''}
+    const avatar = u.photo
+      ? `<img class="pf-avatar" src="${u.photo}" alt="الصورة الشخصية">`
+      : `<span class="pf-avatar pf-initials">${esc((u.name||'؟').trim().charAt(0))}</span>`;
+    const editRow = (field, label, value) => `<div class="pf-rowwrap"><button type="button" class="menu-row pf-row" onclick="A.profileEdit('${field}')"><span class="menu-lb">${label}</span><span class="menu-val">${value?esc(value):'غير مضاف'}</span><span class="menu-chv">‹</span></button>${ui.profileEdit===field?profileEditorHtml(field, u):''}</div>`;
+    return `<div class="card profile-card"><h2>${ic('user')} المعلومات الشخصية</h2>
+    <div class="pf-head">${avatar}
+    <label class="btn-sm btn-ghost pf-photo-btn">📷 ${u.photo?'تغيير الصورة':'إضافة صورة شخصية'}<input type="file" accept="image/*" style="display:none" onchange="A.profilePhotoInput(event)"></label>
+    <div class="pf-name">${esc(u.name)}</div></div>
+    <div class="pf-rowwrap"><div class="menu-row pf-row"><span class="menu-lb">رقم المستخدم</span><span class="menu-val">${esc(u.phone)}</span></div></div>
+    ${editRow('name','الاسم الكامل',u.name)}
+    ${editRow('email','البريد الإلكتروني',u.email)}
+    ${editRow('phone','رقم الهاتف',u.phone)}
+    ${editRow('dob','تاريخ الميلاد',u.dob)}
+    ${editRow('gender','الجنس',u.gender)}
+    ${u.driver?`<p class="muted" style="margin-top:12px">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'لم يقدّم بعد'} — تعديل بيانات السائق والمركبة من «القائمة» ← «ملف السائق وسيارتي»</p>`:''}
     </div>`;
   }
 
@@ -1808,13 +2088,106 @@
     const favs = u.favorites||[];
     return `<div class="card"><h2>♥ العناوين المفضلة</h2>
     <form onsubmit="A.addFavorite(event)"><div class="grid g2">
-    <div><label>اسم العنوان (مثال: البيت، الشغل)</label><input name="label" required placeholder="البيت"></div>
+    <div><label>اسم العنوان (مثال: البيت، الشغل)</label><input name="label" id="fav-label" required placeholder="البيت"></div>
     <div><label>العنوان</label><input name="address" required placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div></div>
     <p><button class="btn">➕ إضافة عنوان</button> <span class="muted">حتى ${FAVORITES_MAX} عناوين — استخدم أي عنوان كعنوان استلام بضغطة واحدة</span></p></form>
     ${favs.length?favs.map(f=>`<div class="bk-card"><div class="bk-head"><div><b>♥ ${esc(f.label)}</b><br><span class="muted">📍 ${esc(f.address)}</span></div></div>
     <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.useFavorite('${f.id}')">استخدام كعنوان استلام</button>
-    <button class="btn-sm btn-bad" onclick="A.deleteFavorite('${f.id}')">حذف</button></p></div>`).join(''):'<p class="muted">لا عناوين مفضلة بعد — أضف عنوانك الأول من النموذج أعلاه</p>'}
+    <button class="btn-sm btn-bad" onclick="A.deleteFavorite('${f.id}')">حذف</button></p></div>`).join(''):emptyStateHtml('heart','لا عناوين مفضلة بعد — أضف عنوانك الأول من النموذج أعلاه','أضف عنواناً',"A.focusFavForm()")}
     </div>`;
+  }
+
+  /* ---------- Departure board (v25, option E) ----------
+     Published UPCOMING trips (status 'open', today or later) as cards on the
+     passenger home, over the SAME state.trips data the trips tab lists. Each
+     card is honest about viability: booked seats vs the trip's capacity, and
+     the «✔ رحلة مؤكدة الانطلاق» badge only once booked seats reach the
+     admin's settings.viabilityMinSeats (default 2) — below it the card says
+     «بانتظار اكتمال الحجز» instead of pretending certainty. */
+  function boardFilters(){ if (!ui.board) ui.board = { fromId:'', toId:'', day:'all', part:'all', seatsOnly:false }; return ui.board; }
+  function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings }); }
+  function tripViable(t){ const min = Math.max(1, parseInt(state.settings.viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
+  function boardUpcomingTrips(){ const today = nowISO().slice(0,10); return state.trips.filter(t=>t.status==='open' && String(t.datetime).slice(0,10) >= today); }
+  function boardFilteredTrips(){
+    const f = boardFilters();
+    const now = new Date();
+    const dayStr = d => d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const today = dayStr(now), tomorrow = dayStr(new Date(now.getFullYear(), now.getMonth(), now.getDate()+1));
+    return boardUpcomingTrips().filter(t=>{
+      if (f.fromId && t.fromId!==f.fromId) return false;
+      if (f.toId && t.toId!==f.toId) return false;
+      const d = String(t.datetime).slice(0,10);
+      if (f.day==='today' && d!==today) return false;
+      if (f.day==='tomorrow' && d!==tomorrow) return false;
+      if (f.part!=='all'){ const h = parseInt(String(t.datetime).slice(11,13), 10);
+        if (isNaN(h)) return false;
+        if (f.part==='morning' && h>=12) return false;
+        if (f.part==='evening' && h<12) return false; }
+      if (f.seatsOnly && !(t.availableSeats>0)) return false;
+      return true;
+    }).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
+  }
+  /* The passenger's most-booked routes (from his own booking history,
+     newest first) — offered as one-tap route filter chips on the board. */
+  function frequentRoutes(u){
+    const seen = [], keys = new Set();
+    (state.bookings||[]).filter(b=>b.passengerId===u.id).forEach(b=>{ const k = b.fromId+'|'+b.toId;
+      if (!keys.has(k)){ keys.add(k); seen.push({ fromId:b.fromId, toId:b.toId }); } });
+    return seen.slice(0, 3);
+  }
+  function boardCardHtml(u, t){
+    const drv = state.users.find(x=>x.id===t.driverId); const dv = (drv&&drv.driver)||{};
+    const price = tripPricePerSeat(t);
+    const left = Math.max(0, t.availableSeats);
+    return `<div class="bk-card board-trip">
+    <div class="bk-head"><div><span class="bk-route">${centerName(t.fromId)} ← ${centerName(t.toId)}</span><br>
+    <span class="muted">🕐 ${esc(String(t.datetime).replace('T',' '))} — ${esc(userName(t.driverId))}${dv.rating?` — ★ ${dv.rating}`:''}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:''}</span></div>
+    <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
+    <p style="margin:8px 0 0"><span class="badge ${left>0?'ok':'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span> ${tripViable(t)?'<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>':'<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
+    <p class="row" style="margin-bottom:0">${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
+  }
+  function boardHtml(u){
+    const f = boardFilters();
+    const all = boardUpcomingTrips();
+    const list = boardFilteredTrips();
+    const freq = frequentRoutes(u);
+    const chip = (label, active, onclick) => `<button type="button" class="fchip${active?' active':''}" onclick="${onclick}">${label}</button>`;
+    const centerOpts = sel => `<option value="">كل المراكز</option>` + state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${sel===c.id?'selected':''}>${esc(c.name)}</option>`).join('');
+    return `<div class="card board-card"><h2>🚌 رحلات منشورة قادمة</h2>
+    <div class="row board-filters">
+    <label>من <select onchange="A.boardFilter('from', this.value)">${centerOpts(f.fromId)}</select></label>
+    <label>إلى <select onchange="A.boardFilter('to', this.value)">${centerOpts(f.toId)}</select></label>
+    </div>
+    <div class="chiprow board-chips">
+    ${chip('الكل', f.day==='all', "A.boardFilter('day','all')")}
+    ${chip('اليوم', f.day==='today', "A.boardFilter('day','today')")}
+    ${chip('غداً', f.day==='tomorrow', "A.boardFilter('day','tomorrow')")}
+    ${chip('صباحاً', f.part==='morning', "A.boardFilter('part','morning')")}
+    ${chip('مساءً', f.part==='evening', "A.boardFilter('part','evening')")}
+    ${chip('مقاعد متاحة فقط', f.seatsOnly, "A.boardFilter('seatsOnly','')")}
+    ${freq.map(r=>chip(`${centerName(r.fromId)} ← ${centerName(r.toId)}`, f.fromId===r.fromId&&f.toId===r.toId, `A.boardRoute('${r.fromId}','${r.toId}')`)).join('')}
+    </div>
+    ${list.length ? list.map(t=>boardCardHtml(u, t)).join('') : (all.length
+      ? emptyStateHtml('bus', 'لا رحلات مطابقة للتصفية الحالية — وسّع المرشحات لترى كل الرحلات القادمة', 'عرض كل الرحلات', "A.boardReset()")
+      : emptyStateHtml('bus', 'لا رحلات منشورة قادمة حالياً — اطلب رحلتك وسيصل طلبك إلى السائقين', 'اطلب رحلة', "A.boardRequest()"))}
+    ${all.length && list.length ? `<p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.boardRequest()">لم تجد رحلتك؟ اطلب رحلة</button></p>` : ''}
+    </div>`;
+  }
+  /* Smart rebook (v25, option F): when the passenger has ≥2 COMPLETED
+     bookings on the SAME route, the last-trip card upgrades into «رحلتك
+     المعتادة» for that route — its button is the existing repeatBooking
+     (the booking form opens fully prefilled). No recurring auto-booking. */
+  function usualRouteOf(u){
+    if (!u) return null;
+    const mine = (state.bookings||[]).filter(b=>b.passengerId===u.id && b.status==='completed' && b.price_snapshot);
+    const counts = {};
+    mine.forEach(b=>{ const k = b.fromId+'|'+b.toId; counts[k] = (counts[k]||0)+1; });
+    let best = null, bestN = 0;
+    for (const k of Object.keys(counts)) if (counts[k]>bestN){ bestN = counts[k]; best = k; }
+    if (!best || bestN<2) return null;
+    const ab = best.split('|');
+    const booking = mine.find(b=>b.fromId===ab[0] && b.toId===ab[1]) || null;
+    return booking ? { fromId:ab[0], toId:ab[1], count:bestN, booking } : null;
   }
 
   /* Passenger home (v23 redesign — owner's Uber/Petra/Careem references):
@@ -1824,28 +2197,119 @@
      and a LAST-TRIP card with «إعادة الطلب» (existing repeatBooking) +
      «عكس المسار» (repeatBookingReverse). The booking form stays on the same
      tab right below. (v24: the slim «أنا سائق» row was removed by the owner's
-     order — the path to driving is «القائمة» → «التقديم كسائق» now.) */
+     order — the path to driving is «القائمة» → «التقديم كسائق» now.)
+     v25: the pill gains the «📅 لاحقاً» chip (advance booking), a chat-booking
+     entry card, the E departure board under the tiles, and the last-trip card
+     upgrades to the F smart «رحلتك المعتادة» card on repeat routes. */
   function homeCards(u){
     const last = lastCompletedTrip(u);
+    const usual = usualRouteOf(u);
     return `<div class="hero">
     <div class="hero-greet">👋 مرحباً ${esc(u.name)}</div>
     <p class="hero-sub">شو حابب تعمل اليوم؟</p>
-    <button type="button" class="hero-search" onclick="A.goDestination()"><span class="hero-search-ic">🔍</span><span>إلى أين؟</span></button>
+    <div class="hero-search"><span class="hero-search-main" role="button" tabindex="0" onclick="A.goDestination()"><span class="hero-search-ic">${ic('search')}</span><span>إلى أين؟</span></span><button type="button" class="hero-later" onclick="A.goLater()">📅 لاحقاً</button></div>
     </div>
     <div class="tiles">
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('book')"><span class="tile-visual">🚗</span><b>🎫 احجز مقعداً</b><span>ابحث عن رحلة إلى وجهتك</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     </div>
+    <div class="driver-row" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="driver-row-t"><b>💬 احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></span><span class="driver-row-arrow">‹</span></div>
     <div class="chiprow">
     <span class="info-chip">⭐ نقاطي: ${pointsOf(u)}</span>
     ${last?`<span class="info-chip">🕐 آخر رحلة: ${centerName(last.fromId)} ← ${centerName(last.toId)}</span>`:''}
     </div>
-    ${last?`<div class="card last-trip"><h3 style="margin-top:0">🕐 رحلتك الأخيرة</h3>
+    ${boardHtml(u)}
+    ${usual?`<div class="card last-trip"><h3 style="margin-top:0">🕐 رحلتك المعتادة</h3>
+    <div class="bk-head"><div><span class="bk-route">${centerName(usual.fromId)} ← ${centerName(usual.toId)}</span><br>
+    <span class="muted">سافرت هذا المسار ${usual.count} مرات — آخرها ${esc(String(usual.booking.datetime).replace('T',' '))} — ${usual.booking.seats} مقعد</span></div>
+    <div><span class="bk-price">${usual.booking.price_snapshot.total} د.أ</span></div></div>
+    <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.repeatBooking('${usual.booking.id}')">🔁 احجز رحلتك المعتادة</button>
+    <button class="btn-sm btn-ghost" onclick="A.repeatBookingReverse('${usual.booking.id}')">⇄ عكس المسار</button></p></div>`
+    : (last?`<div class="card last-trip"><h3 style="margin-top:0">🕐 رحلتك الأخيرة</h3>
     <div class="bk-head"><div><span class="bk-route">${centerName(last.fromId)} ← ${centerName(last.toId)}</span><br>
     <span class="muted">${esc(String(last.datetime).replace('T',' '))} — ${last.seats} مقعد</span></div>
     <div><span class="bk-price">${last.price_snapshot.total} د.أ</span></div></div>
     <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.repeatBooking('${last.id}')">🔁 إعادة الطلب</button>
-    <button class="btn-sm btn-ghost" onclick="A.repeatBookingReverse('${last.id}')">⇄ عكس المسار</button></p></div>`:''}`;
+    <button class="btn-sm btn-ghost" onclick="A.repeatBookingReverse('${last.id}')">⇄ عكس المسار</button></p></div>`:'')}`;
+  }
+
+  /* ---------- Chat-style booking (v25, option D — phase 1, in-app) ----------
+     A conversation with the BARQ assistant: short questions, TAPPABLE CHIP
+     answers — no free-text parsing anywhere. The transcript and answers live
+     in ui.chat for the SESSION only (never synced state). The final confirm
+     creates the booking through the same engine contract as the form
+     (identical record shape, pricing incl. the >30 km quote path, open
+     dispatch, the single CliQ payment record, audit) — only the data
+     collection differs. When a published trip matches route+date, its board
+     card (with the existing inline seat-booking action) is offered inside
+     the chat first. */
+  function chatState(){
+    if (!ui.chat) ui.chat = { step:'from', msgs:[{ from:'bot', text:'أهلاً بك في برق ⚡ سأساعدك على حجز رحلتك بخطوات سريعة. من أي مركز تنطلق؟' }],
+      fromId:null, toId:null, whenKind:null, datetime:null, immediate:false, seats:null,
+      pickupPath:null, pickupSel:{ gov:'', liwa:'', area:'', locality:'' }, paymentMethod:'cash', doneBookingId:null };
+    return ui.chat;
+  }
+  function chatPush(c, from, text){ c.msgs.push({ from, text }); }
+  function chatDateStr(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  function chatMatchTrip(c){
+    if (!c.fromId || !c.toId || !c.datetime || !c.seats) return null;
+    const day = String(c.datetime).slice(0,10);
+    return state.trips.find(t=>t.status==='open' && t.fromId===c.fromId && t.toId===c.toId
+      && String(t.datetime).slice(0,10)===day && t.availableSeats>=c.seats) || null;
+  }
+  function chatPrice(c){
+    const pp = c.pickupPath;
+    const values = { pickupPathKey: pp ? pp.key : null, deliveryPathKey:null, pickupLat:null, pickupLng:null, pickupMapKm:null };
+    return priceForBooking(values, { fromId:c.fromId, toId:c.toId, seats:c.seats },
+      pp ? null : zoneById(baseZoneIdOf(c.fromId)), zoneById(baseZoneIdOf(c.toId)));
+  }
+  function chatEnterResult(c){
+    chatPush(c, 'bot', chatMatchTrip(c)
+      ? 'وجدت رحلة منشورة مطابقة لمسارك وموعدك — احجز فيها مباشرة، أو أكمل كطلب جديد للسائقين:'
+      : 'إليك ملخص طلبك — راجع السعر وأكّد الحجز:');
+  }
+  function chatPickupHtml(c){
+    const G = window.BARQ_GEO, s = c.pickupSel;
+    const liwas = s.gov ? ((geoGov(s.gov)||{}).liwas||[]) : [];
+    const areas = s.liwa ? ((geoLiwa(s.gov, s.liwa)||{}).areas||[]) : [];
+    const locs = s.area ? ((geoArea(s.gov, s.liwa, s.area)||{}).localities||[]) : [];
+    const sel = (id, label, val, names, disabled, ph) => `<div><label>${label}</label><select id="${id}" ${disabled?'disabled':''} onchange="A.chatCascade()"><option value="">${ph}</option>${names.map(n=>`<option value="${esc(n)}" ${n===val?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`;
+    return `<div class="grid g2 chat-inputs">
+    ${sel('chat-gov','محافظة الاستلام', s.gov, G.governorates.map(g=>g.name), false, 'اختر المحافظة')}
+    ${sel('chat-liwa','لواء الاستلام', s.liwa, liwas.map(l=>l.name), !s.gov, 'اختر اللواء')}
+    ${sel('chat-area','منطقة الاستلام', s.area, areas.map(a=>a.name), !s.liwa, 'اختر المنطقة')}
+    ${sel('chat-loc','حي الاستلام', s.locality, locs, !s.area, 'اختر الحي / التجمع')}
+    </div><p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.chatSkipPickup()">تخطي — أحدد نقطة الاستلام لاحقاً بالاتصال</button></p>`;
+  }
+  function chatFareHtml(c){
+    const price = chatPrice(c);
+    if (price.requiresQuote) return `<div class="notice warn">⚠️ ${QUOTE_MSG}</div><p class="row" style="margin-bottom:0"><button type="button" class="btn-accent" onclick="A.chatConfirm()">إرسال الطلب للإدارة</button></p>`;
+    return `${priceBox(price)}
+    <div class="chat-chips"><button type="button" class="fchip${c.paymentMethod==='cash'?' active':''}" onclick="A.chatAnswer('pay','cash')">نقداً للسائق</button><button type="button" class="fchip${c.paymentMethod==='cliq'?' active':''}" onclick="A.chatAnswer('pay','cliq')">CliQ للسائق</button></div>
+    <p class="row" style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.chatConfirm()">✔ تأكيد الحجز</button></p>`;
+  }
+  function chatResultHtml(u, c){
+    const t = chatMatchTrip(c);
+    if (t) return `${boardCardHtml(u, t)}<p class="muted">أو أكمل كطلب جديد للسائقين بنفس التفاصيل:</p>${chatFareHtml(c)}`;
+    return chatFareHtml(c);
+  }
+  function chatView(u){
+    const c = chatState();
+    const chips = items => `<div class="chat-chips">${items.map(([label, onclick])=>`<button type="button" class="fchip chat-chip" onclick="${onclick}">${label}</button>`).join('')}</div>`;
+    let input = '';
+    if (c.step==='from') input = chips(state.centers.filter(x=>x.active).map(x=>[esc(x.name), `A.chatAnswer('from','${x.id}')`]));
+    else if (c.step==='to') input = chips(state.centers.filter(x=>x.active && x.id!==c.fromId).map(x=>[esc(x.name), `A.chatAnswer('to','${x.id}')`]));
+    else if (c.step==='when') input = chips([['⚡ الآن', "A.chatAnswer('when','now')"], ['اليوم لاحقاً', "A.chatAnswer('when','today')"], ['غداً', "A.chatAnswer('when','tomorrow')"], ['📅 تاريخ آخر', "A.chatAnswer('when','date')"]]);
+    else if (c.step==='time') input = chips(['06:00','07:00','08:00','09:00','12:00','15:00','18:00','20:00'].map(t=>[t, `A.chatAnswer('time','${t}')`]));
+    else if (c.step==='datetime') input = `<div class="chat-inputs"><div class="grid g2"><div><label>التاريخ</label><input type="date" id="chat-date" value="${chatDateStr(new Date())}"></div><div><label>الوقت</label><input type="time" id="chat-time" value="08:00"></div></div><p style="margin-bottom:0"><button type="button" class="btn" onclick="A.chatSetDateTime()">متابعة</button></p></div>`;
+    else if (c.step==='seats') input = chips([1,2,3,4].map(n=>[n + (n===1?' مقعد':' مقاعد'), `A.chatAnswer('seats',${n})`]));
+    else if (c.step==='pickup') input = chatPickupHtml(c);
+    else if (c.step==='result') input = chatResultHtml(u, c);
+    return `<div class="card chat-card"><h2>💬 احجز بالمحادثة</h2>
+    <div class="chat-log">${c.msgs.map(m=>`<div class="chat-msg ${m.from}">${esc(m.text)}</div>`).join('')}</div>
+    ${input}
+    ${c.step==='done'?`<p class="row"><button type="button" class="btn" onclick="A.setTab('mybookings')">🎫 عرض حجوزاتي</button></p>`:''}
+    <p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.chatReset()">↺ البدء من جديد</button></p></div>`;
   }
 
   /* In-app notifications list (newest first — state.notifications is unshift-ordered).
@@ -1854,7 +2318,7 @@
   function notifView(u){
     const mine = (state.notifications||[]).filter(n=>n.userId===u.id);
     return `<div class="card"><h2>🔔 إشعاراتي</h2>
-    ${mine.length? mine.map(n=>`<p>${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span></p>`).join('') : '<p class="muted">لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك</p>'}</div>`;
+    ${mine.length? mine.map(n=>`<p>${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span></p>`).join('') : emptyStateHtml('bell','لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك','تصفح الرحلات المنشورة',"A.setTab('trips')")}</div>`;
   }
 
   /* v17 cascading location selects (محافظة ← لواء ← منطقة ← حي/تجمع سكني):
@@ -1958,7 +2422,7 @@
   }
   function myBookings(u){
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
-    if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2><p class="muted">لا حجوزات بعد</p></div>`;
+    if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`;
     return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${mine.map(b=>`<div class="bk-card">
     <div class="bk-head"><div><span class="bk-route">${centerName(b.fromId)} ← ${centerName(b.toId)}</span><br>
     <span class="muted">🕐 ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${b.seats} مقعد — الاستلام: ${pickupLabel(b)}</span></div>
@@ -2008,7 +2472,7 @@
     <p style="margin:8px 0 0"><span class="badge ${p.status==='delivered'?'ok':p.status==='rejected_suspicious'?'bad':'warn'}">${statusAr(p.status)}</span></p>
     ${parcelTimeline(p)}
     ${p.status==='rejected_suspicious'?`<p style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')}</p>`:''}
-    <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):'<p class="muted">لا أمانات بعد</p>'}</div>
+    <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):emptyStateHtml('box','لا أمانات بعد — أرسل أمانتك الأولى من النموذج أعلاه وستظهر هنا','أرسل أمانة',"A.focusParcelForm()")}</div>
     ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
     ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')}<br>تسليم: ${endpointText(p,'delivery')}</span>`:''}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
     ${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">تولّي المهمة</button>`:''}
@@ -2069,7 +2533,7 @@
     const incomingAdvance = incoming.filter(advanceOf).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
     const myComm = driverCommissionsTotal(u.id);
     const hasActiveTrip = state.bookings.some(b=>b.driverId===u.id && ['assigned','accepted'].includes(b.status));
-    return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
+    return `<div class="card"><h2>${esc(u.name)}</h2>
     <div class="grid g4">
     <div class="kpi"><b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b><span>💰 أرباحي المحصّلة (وصلتني مباشرة من الركاب والمرسلين)</span></div>
     <div class="kpi"><b>${driverEarningsToday(u.id).toFixed(2)} د.أ</b><span>💰 أرباحي اليوم (رحلات وأمانات اكتملت اليوم)</span></div>
@@ -2319,7 +2783,8 @@
     if (u.role!=='admin') return `<div class="card"><div class="notice err">⛔ صلاحيات محدودة: تعديل الأسعار والعمولات متاح لمدير النظام فقط. يمكنك الاطلاع على بقية الأقسام التشغيلية.</div>
     <p>الإعدادات الحالية: أجرة أساسية ${state.settings.baseFare} د.أ — فرعية +${state.settings.subzoneSurcharge} — خارجية +${state.settings.outsideSurcharge} — وضع الاحتساب: ${esc(state.settings.geoMode)} — عمولة ${state.settings.commissionPerPassenger} د.أ<br>
     فئات المسافة: حتى ${state.settings.distanceTiers.baseMaxKm} كم +${state.settings.distanceTiers.baseSurcharge} — حتى ${state.settings.distanceTiers.subMaxKm} كم +${state.settings.distanceTiers.subSurcharge} — حتى ${state.settings.distanceTiers.outerMaxKm} كم +${state.settings.distanceTiers.outerSurcharge} — أكثر من ذلك: تسعيرة تقديرية معتمدة من الإدارة.<br>
-    نقاط الولاء: ترحيبية ${Number(state.settings.welcomePoints)||0} نقطة عند التسجيل — ${Number(state.settings.pointsPerTrip)||0} نقطة عن كل رحلة مكتملة.</p></div>`;
+    نقاط الولاء: ترحيبية ${Number(state.settings.welcomePoints)||0} نقطة عند التسجيل — ${Number(state.settings.pointsPerTrip)||0} نقطة عن كل رحلة مكتملة.<br>
+    لوحة الرحلات: الرحلة المنشورة تُوسم «مؤكدة الانطلاق» عند ${Number(state.settings.viabilityMinSeats)||2} مقاعد محجوزة فأكثر.</p></div>`;
     const s=state.settings;
     const ov=Object.entries(s.routeOverrides||{}).map(([k,v])=>`${k} = ${v}`).join('\n');
     const ovRows=Object.entries(s.routeOverrides||{}).map(([k,v])=>{ const ab=k.split('|'); return `<tr><td>${esc(centerName(ab[0]))} ← ${esc(centerName(ab[1]))}<br><span class="muted">${esc(k)}</span></td><td><b>${v} د.أ</b></td><td><button class="btn-sm btn-bad" onclick="A.routeOverrideDelete('${k}')">${ui.armed['route:'+k]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td></tr>`; }).join('');
@@ -2348,6 +2813,7 @@
     <div><label>اشتراك السائق الشهري (د.أ)</label><input name="subPrice" type="number" step="0.5" value="${s.subscriptionPrice}"></div>
     <div><label>نقاط الولاء الترحيبية عند تسجيل حساب جديد (نقطة)</label><input name="welcomePoints" type="number" step="1" min="0" value="${s.welcomePoints}"></div>
     <div><label>نقاط الولاء عن كل رحلة راكب مكتملة (نقطة)</label><input name="pointsPerTrip" type="number" step="1" min="0" value="${s.pointsPerTrip}"></div>
+    <div><label>لوحة الرحلات: الحد الأدنى للمقاعد المحجوزة لشارة «رحلة مؤكدة الانطلاق» (مقعد)</label><input name="viabilityMinSeats" type="number" step="1" min="1" value="${s.viabilityMinSeats}"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(s.cliqAlias||'')}" placeholder="ALQUMANI"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(s.cliqAliasAlt||'')}" placeholder="ALQUMANI1"></div>
     <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(s.cliqAccountName||'')}" placeholder="اسم صاحب/حساب المنصة"></div>

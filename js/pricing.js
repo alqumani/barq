@@ -21,6 +21,11 @@
     // points are earn-and-display only (the owner's free-trip idea is future work).
     welcomePoints: 10,           // points granted once on new account registration
     pointsPerTrip: 1,            // points granted per completed passenger booking
+    // Departure-board viability (owner v25 package, 2026-12-05): a published trip
+    // is badged «رحلة مؤكدة الانطلاق» once its booked seats reach this minimum —
+    // below it the board honestly shows «بانتظار اكتمال الحجز». Admin-editable in
+    // «إعدادات التسعير والنقاط» (validated >= 1).
+    viabilityMinSeats: 2,        // booked seats at/above which a published trip counts as confirmed to run
     // PLATFORM DUES CliQ (owner model, corrected 2026-12-04): these are the ADMIN/PLATFORM aliases.
     // Drivers transfer their DUES (commissions + subscriptions) TO the platform here.
     // They appear ONLY on the driver's dues screen and in admin — NEVER on any passenger screen.
