@@ -105,6 +105,24 @@
     const p = state.parcels.filter(x=>x.driverId===driverId && x.status==='delivered').reduce((a,x)=>a+((x.price_snapshot&&x.price_snapshot.total)||0),0);
     return P.round2(b+p);
   }
+  /* Same-day variant for the «أرباحي اليوم» KPI: same fares as driverEarningsTotal,
+     restricted to completions on the current LOCAL calendar day. Completion
+     timestamps in the data model: parcels carry a real delivery timestamp
+     (deliveryProof.at, stamped by nowISO() at delivery); bookings record NO
+     completion timestamp (completeBooking only flips the status), so a completed
+     booking is attributed to its trip date (datetime). Stored naive datetime
+     strings are parsed as local wall-clock, matching how datetimes are entered. */
+  function sameLocalDay(ts, ref){
+    if (!ts) return false;
+    const d = new Date(ts);
+    return !isNaN(d) && d.getFullYear()===ref.getFullYear() && d.getMonth()===ref.getMonth() && d.getDate()===ref.getDate();
+  }
+  function driverEarningsToday(driverId){
+    const now = new Date();
+    const b = state.bookings.filter(x=>x.driverId===driverId && x.status==='completed' && sameLocalDay(x.datetime, now)).reduce((a,x)=>a+((x.price_snapshot&&x.price_snapshot.total)||0),0);
+    const p = state.parcels.filter(x=>x.driverId===driverId && x.status==='delivered' && x.deliveryProof && sameLocalDay(x.deliveryProof.at, now)).reduce((a,x)=>a+((x.price_snapshot&&x.price_snapshot.total)||0),0);
+    return P.round2(b+p);
+  }
   function driverCommissionsTotal(driverId){ return state.commissions.filter(c=>c.driverId===driverId).reduce((a,c)=>a+c.amount,0); }
   function driverDuesDeclared(driverId){ return state.payments.filter(p=>p.kind==='dues' && p.refId===driverId && p.direction==='driver_to_platform' && ['pending_admin_confirmation','confirmed'].includes(p.status)).reduce((a,p)=>a+p.amount,0); }
   function driverDuesOwed(driverId){ return Math.max(0, P.round2(driverCommissionsTotal(driverId) - driverDuesDeclared(driverId))); }
@@ -1435,6 +1453,7 @@
     return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
     <div class="grid g4">
     <div class="kpi"><b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b><span>💰 أرباحي المحصّلة (وصلتني مباشرة من الركاب والمرسلين)</span></div>
+    <div class="kpi"><b>${driverEarningsToday(u.id).toFixed(2)} د.أ</b><span>💰 أرباحي اليوم (رحلات وأمانات اكتملت اليوم)</span></div>
     <div class="kpi"><b>${d.subscription?days+' يوم':'—'}</b><span>متبقٍ على الاشتراك ${d.subscription?('('+d.subscription.start+' ← '+d.subscription.end+')'+(d.subscription.founding?' — شهر مؤسس مجاني 🎉':'')):''}</span></div>
     <div class="kpi"><b>${myComm.toFixed(2)} د.أ</b><span>عمولات مستحقة للمنصة (0.50/راكب أو أمانة مكتملة)</span></div>
     <div class="kpi"><b>${d.accepting?'🟢 يستقبل':'🔴 متوقف'}</b><span>قبول الطلبات <button class="btn-sm btn-ghost" onclick="A.toggleAccepting()">تبديل</button></span></div></div>
