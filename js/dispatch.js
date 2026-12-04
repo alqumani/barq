@@ -37,7 +37,12 @@
 
     // Zone match (pickup zone served)
     if (request.pickupZoneId && (driver.zonesServed||[]).includes(request.pickupZoneId)) { score += 20; reasons.push('يخدم منطقة الاستلام +20'); }
-    else if (!request.pickupZoneId) { score += 10; reasons.push('استلام من المركز +10'); }
+    else if (!request.pickupZoneId && !request.pickupPathKey) { score += 10; reasons.push('استلام من المركز +10'); }
+
+    // Locality match (v17 hierarchy): the driver picked this exact
+    // محافظة|لواء|منطقة|حي path in his work areas — same +20 as a zone pick.
+    // Scoring signal only; hard eligibility above is unchanged.
+    if (request.pickupPathKey && (driver.localitiesServed||[]).includes(request.pickupPathKey)) { score += 20; reasons.push('يخدم حي/تجمع الاستلام +20'); }
 
     // Time proximity: closer scheduled time = better (max +20 within 30min, decays)
     if (driver.nextTripTime && request.datetime) {

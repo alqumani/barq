@@ -68,6 +68,12 @@
     state.users.forEach(u=>{ if (!u.driver) return;
       if (u.driver.liveLocation===undefined) u.driver.liveLocation=null;
       if (u.driver.sharingLocation===undefined) u.driver.sharingLocation=false; });
+    // Migration: official administrative hierarchy (v17, 2026-12-04) — admin distance
+    // overrides per locality live in state.geoDistances (pathKey -> km), synced like
+    // everything else; drivers gain localitiesServed (picked hierarchy localities
+    // for «إعدادات عملي») alongside the legacy zonesServed zone ids.
+    if (!state.geoDistances || typeof state.geoDistances!=='object' || Array.isArray(state.geoDistances)) state.geoDistances = {};
+    state.users.forEach(u=>{ if (u.driver && !Array.isArray(u.driver.localitiesServed)) u.driver.localitiesServed=[]; });
   }
   /* ----- Payment model (owner correction, 2026-12-04) -----
      Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
@@ -240,6 +246,80 @@
   }
   function zoneById(id){ return state.zones.find(z=>z.id===id); }
   function zoneName(id){ const z=zoneById(id); return z?z.name:'—'; }
+  /* ---------- Official administrative hierarchy (v17, 2026-12-04) ----------
+     js/geo-data.js (window.BARQ_GEO, generated from data/geo-hierarchy.json —
+     نظام التقسيمات الإدارية 2000) ships the tree: محافظة ← لواء ← منطقة ←
+     حي/تجمع سكني. A locality's identity is its PATH KEY "gov|liwa|area|locality".
+     When BARQ_GEO is absent (e.g. a test harness that never loaded the data
+     file, or a failed asset load), geoOn() is false and the booking/parcel
+     forms fall back to the legacy flat zone selects — pricing and storage then
+     behave exactly as before v17. */
+  function geoOn(){ try { const G = window.BARQ_GEO; return !!(G && Array.isArray(G.governorates) && G.governorates.length && Array.isArray(G.flat)); } catch(e){ return false; } }
+  function geoGov(name){ if (!geoOn()) return null; return window.BARQ_GEO.governorates.find(g=>g.name===name) || null; }
+  function geoLiwa(govName, liwaName){ const g = geoGov(govName); return g ? (g.liwas.find(l=>l.name===liwaName) || null) : null; }
+  function geoArea(govName, liwaName, areaName){ const l = geoLiwa(govName, liwaName); return l ? (l.areas.find(a=>a.name===areaName) || null) : null; }
+  function geoPathKey(gov, liwa, area, locality){ return [gov, liwa, area, locality].join('|'); }
+  /* Which governorate (and, for Ramtha, which liwa) a BARQ centre belongs to —
+     used to pre-select the cascade when the route centre changes. */
+  function govNameForCenter(centerId){
+    if (!geoOn()) return '';
+    const byGov = window.BARQ_GEO.centreByGov || {};
+    for (const name of Object.keys(byGov)) if (byGov[name] && byGov[name].id===centerId) return name;
+    return '';
+  }
+  /* Seeded ESTIMATE (تقديرية) for a locality path: per-locality override in the
+     generated data, else its area's default, else null. */
+  function geoDefaultKm(key){
+    if (!key || !geoOn()) return null;
+    const G = window.BARQ_GEO;
+    if (G.localityKm && G.localityKm[key]!=null) return Number(G.localityKm[key]);
+    const areaKey = String(key).split('|').slice(0,3).join('|');
+    if (G.areaKm && G.areaKm[areaKey]!=null) return Number(G.areaKm[areaKey]);
+    const f = (G.flat||[]).find(x=>x.key===key);
+    return f && f.km!=null ? Number(f.km) : null;
+  }
+  /* Effective distance for pricing/display: the ADMIN override in the synced
+     state (state.geoDistances) wins; otherwise the seeded estimate. */
+  function geoDistanceKm(key){
+    if (!key) return null;
+    const ov = state.geoDistances ? state.geoDistances[key] : null;
+    if (ov!=null && ov!=='' && !isNaN(Number(ov))) return Number(ov);
+    return geoDefaultKm(key);
+  }
+  function geoIsOverridden(key){ return !!(key && state.geoDistances && state.geoDistances[key]!=null); }
+  /* A pricing "zone" built from a locality path: distance only, no explicit
+     surcharge — the EXISTING distance-tier engine (pricing.js zoneCharge)
+     derives +0/+1/+2/custom from it, exactly like a stored zone distance. */
+  function localityZone(key){ return key ? { distanceKm: geoDistanceKm(key), surcharge: null } : null; }
+  /* Read a complete cascade path for one endpoint ('pickup'|'delivery') from a
+     submitted form's fields (pickupGov/pickupLiwa/pickupArea/pickupLocality),
+     falling back to the preserved form state. Returns null when incomplete —
+     the caller then falls back to the legacy zone fields. */
+  function formPath(f, v, which){
+    const get = suf => { const fn = which + suf;
+      // A form that CARRIES the cascade field (even left empty) is authoritative
+      // for that level; only a form without the field at all falls back to the
+      // preserved form state (legacy zone submissions carry no cascade fields).
+      if (f && (fn in f)) { const fv = f[fn]; return fv && fv.value ? String(fv.value) : ''; }
+      return v ? String(v[fn]||'') : ''; };
+    const gov = get('Gov'), liwa = get('Liwa'), area = get('Area'), locality = get('Locality');
+    if (gov && liwa && area && locality) return { gov, liwa, area, locality, key: geoPathKey(gov, liwa, area, locality) };
+    return null;
+  }
+  function statePath(v, which){ return formPath(null, v, which); }
+  /* Reset the cascade levels below `level` for one endpoint in a form-state object. */
+  function cascadeResetBelow(cur, which, level){
+    if (level==='Gov'){ cur[which+'Liwa']=''; cur[which+'Area']=''; cur[which+'Locality']=''; }
+    else if (level==='Liwa'){ cur[which+'Area']=''; cur[which+'Locality']=''; }
+    else if (level==='Area'){ cur[which+'Locality']=''; }
+  }
+  /* Pre-select an endpoint's cascade from a route centre (governorate of that
+     centre; الرمثا pre-selects لواء الرمثا inside محافظة إربد). */
+  function cascadePreselect(cur, which, centerId){
+    cur[which+'Gov'] = govNameForCenter(centerId);
+    cur[which+'Liwa'] = centerId==='ramtha' ? 'لواء الرمثا' : '';
+    cur[which+'Area']=''; cur[which+'Locality']='';
+  }
   function userName(id){ const u=state.users.find(x=>x.id===id); return u?u.name:'—'; }
   function audit(actor, action){ state.audit.unshift({ id:uid('audit'), at:nowISO(), actor, action }); }
   /* In-app notifications (spec round 2026-12-04): generated by existing actions —
@@ -380,7 +460,7 @@
     return state.users.filter(u=>u.driver).map(u=>{
       const myTrips = state.trips.filter(t=>t.driverId===u.id && t.status==='open');
       return { id:u.id, name:u.name, suspended:u.status==='suspended', verification:u.driver.verification, subscriptionActive:subActive(u.driver.subscription),
-        accepting:u.driver.accepting, baseCenterId:u.driver.baseCenterId, zonesServed:u.driver.zonesServed||[],
+        accepting:u.driver.accepting, baseCenterId:u.driver.baseCenterId, zonesServed:u.driver.zonesServed||[], localitiesServed:u.driver.localitiesServed||[],
         routes: myTrips.map(t=>({fromId:t.fromId,toId:t.toId})),
         availableSeats: myTrips.length ? Math.max(...myTrips.map(t=>t.availableSeats)) : 4,
         nextTripTime: myTrips.length ? myTrips.map(t=>t.datetime).sort()[0] : null, rating:u.driver.rating };
@@ -393,7 +473,13 @@
      dispatchReasons / dispatchHintDriverId = currently best-matching driver).
      The FIRST driver to accept wins; rejecting only excludes the rejecter. */
   function dispatchRequest(booking) {
-    return { fromId:booking.fromId, toId:booking.toId, datetime:booking.datetime, seats:booking.seats, pickupZoneId:booking.pickupZoneId };
+    // v17: path-based bookings also carry their pickup locality path key, so a
+    // driver who picked that locality in «إعدادات عملي» gets the same +20 match
+    // bonus a zone pick gives (see dispatch.js scoreDriver). Hard eligibility
+    // is unchanged — locality/zone picks are scoring signals, not gates.
+    const p = booking.pickupPath;
+    return { fromId:booking.fromId, toId:booking.toId, datetime:booking.datetime, seats:booking.seats, pickupZoneId:booking.pickupZoneId,
+      pickupPathKey: p ? (p.key || geoPathKey(p.gov, p.liwa, p.area, p.locality)) : null };
   }
   function runDispatch(booking) {
     const ranked = D.rankDrivers(dispatchPool(), dispatchRequest(booking), booking.triedDriverIds||[]);
@@ -429,30 +515,44 @@
      the final price from the actual submitted form values. */
   function baseZoneIdOf(centerId){ const z=state.zones.find(z=>z.centerId===centerId && z.type==='base' && z.active); return z?z.id:baseZoneId(centerId); }
   function defaultBookForm(){
-    return { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), dropoffZoneId:baseZoneIdOf('amman'),
+    const v = { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), dropoffZoneId:baseZoneIdOf('amman'),
              pickupType:'center', pickupAddress:'', when:'later', datetime:'2026-12-05T08:00', seats:1, paymentMethod:'cash',
+             // v17 cascade state (محافظة/لواء/منطقة/حي لكل طرف) + resolved path keys
+             pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
+             deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
+             pickupPathKey:null, deliveryPathKey:null,
              pickupLat:null, pickupLng:null, pickupMapKm:null }; // map pin + its measured road distance (maps integration) — null = no pin
+    if (geoOn()){ cascadePreselect(v, 'pickup', v.fromId); cascadePreselect(v, 'delivery', v.toId); }
+    return v;
   }
   function bookFormValues(){ if(!ui.bookForm) ui.bookForm=defaultBookForm(); return ui.bookForm; }
   function captureBookForm(){
     const cur = bookFormValues();
     const map = { 'bk-from':'fromId', 'bk-to':'toId', 'bk-pzone':'pickupZoneId', 'bk-dzone':'dropoffZoneId',
-                  'bk-addr':'pickupAddress', 'bk-dt':'datetime', 'bk-seats':'seats', 'bk-pay':'paymentMethod' };
+                  'bk-addr':'pickupAddress', 'bk-dt':'datetime', 'bk-seats':'seats', 'bk-pay':'paymentMethod',
+                  'bk-gov-p':'pickupGov', 'bk-liwa-p':'pickupLiwa', 'bk-area-p':'pickupArea', 'bk-loc-p':'pickupLocality',
+                  'bk-gov-d':'deliveryGov', 'bk-liwa-d':'deliveryLiwa', 'bk-area-d':'deliveryArea', 'bk-loc-d':'deliveryLocality' };
     Object.keys(map).forEach(id=>{ const el=document.getElementById(id); if(el) cur[map[id]]=el.value; });
     return cur;
   }
   function defaultParcelForm(){
-    return { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), deliveryZoneId:baseZoneIdOf('amman'),
+    const v = { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), deliveryZoneId:baseZoneIdOf('amman'),
              size:'small', weightKg:2, description:'', category:'طرد عام', photoName:'', photoData:'', ack:false,
              recipientName:'', recipientPhone:'',
+             pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
+             deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
              pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null }; // map pins (maps integration) — null = no pin
+    if (geoOn()){ cascadePreselect(v, 'pickup', v.fromId); cascadePreselect(v, 'delivery', v.toId); }
+    return v;
   }
   function parcelFormValues(){ if(!ui.parcelForm) ui.parcelForm=defaultParcelForm(); return ui.parcelForm; }
   function captureParcelForm(){
     const cur = parcelFormValues();
     const map = { 'pc-from':'fromId', 'pc-to':'toId', 'pc-pzone':'pickupZoneId', 'pc-dzone':'deliveryZoneId',
                   'pc-size':'size', 'pc-weight':'weightKg', 'pc-desc':'description', 'pc-category':'category',
-                  'pc-rname':'recipientName', 'pc-rphone':'recipientPhone' };
+                  'pc-rname':'recipientName', 'pc-rphone':'recipientPhone',
+                  'pc-gov-p':'pickupGov', 'pc-liwa-p':'pickupLiwa', 'pc-area-p':'pickupArea', 'pc-loc-p':'pickupLocality',
+                  'pc-gov-d':'deliveryGov', 'pc-liwa-d':'deliveryLiwa', 'pc-area-d':'deliveryArea', 'pc-loc-d':'deliveryLocality' };
     Object.keys(map).forEach(id=>{ const el=document.getElementById(id); if(el) cur[map[id]]=el.value; });
     const ack = document.getElementById('pc-ack'); if (ack) cur.ack = !!ack.checked; // prohibited-items acknowledgment survives re-renders too
     return cur;
@@ -489,17 +589,28 @@
      The summary gains ONE detail line naming the distance source (map vs the
      zone's stored data) — only in maps mode, so no-key output is unchanged. */
   function priceForBooking(values, route, pz, dz){
-    let zone = pz, usedMapKm = null;
+    let zone = pz, dzone = dz, usedMapKm = null, usedPathKm = null;
+    // v17: a complete cascade path prices from the LOCALITY's distance (admin
+    // override in state.geoDistances, else the seeded تقديرية estimate) through
+    // the same tier engine — the legacy zone objects are only the fallback.
+    if (values && values.pickupPathKey){ zone = localityZone(values.pickupPathKey); usedPathKm = zone ? zone.distanceKm : null; }
+    if (values && values.deliveryPathKey){ dzone = localityZone(values.deliveryPathKey); }
     if (values && values.pickupLat!=null && values.pickupLng!=null && values.pickupMapKm!=null && isFinite(Number(values.pickupMapKm))){
+      // A map pin + Distance Matrix measurement still wins over BOTH the stored
+      // zone distance and the locality estimate (maps integration contract).
       usedMapKm = Number(values.pickupMapKm);
-      zone = Object.assign({}, pz, { distanceKm: usedMapKm });
+      zone = Object.assign({}, zone || {}, { distanceKm: usedMapKm });
     }
     const price = P.computeTripPrice({ fromId:route.fromId, toId:route.toId, seats:route.seats,
-      pickupZone:zone, dropoffZone:dz, settings:state.settings });
-    if (mapsOn() && Array.isArray(price.breakdown)){
-      const src = usedMapKm!=null ? P.zoneCharge(zone, state.settings).source : null;
-      if (usedMapKm!=null && src==='distance') price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedMapKm} كم — عبر الخريطة`]);
-      else if (pz && pz.distanceKm!=null) price.breakdown = price.breakdown.concat([`المسافة من المركز: ${pz.distanceKm} كم — حسب بيانات المنطقة`]);
+      pickupZone:zone, dropoffZone:dzone, settings:state.settings });
+    if (Array.isArray(price.breakdown)){
+      if (usedMapKm!=null){
+        if (mapsOn() && P.zoneCharge(zone, state.settings).source==='distance') price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedMapKm} كم — عبر الخريطة`]);
+      } else if (usedPathKm!=null){
+        price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedPathKm} كم — حسب التقسيم الإداري`]);
+      } else if (mapsOn() && pz && pz.distanceKm!=null){
+        price.breakdown = price.breakdown.concat([`المسافة من المركز: ${pz.distanceKm} كم — حسب بيانات المنطقة`]);
+      }
     }
     return price;
   }
@@ -565,9 +676,24 @@
     bookRouteChange(which){ const cur=captureBookForm();
       if (which==='from') fixZoneForCenter(cur, 'pickupZoneId', cur.fromId);
       else fixZoneForCenter(cur, 'dropoffZoneId', cur.toId);
+      // v17: the cascade follows the route centre — pre-select its governorate
+      // (and لواء الرمثا for Ramtha) and clear the deeper levels.
+      if (geoOn()){
+        if (which==='from') cascadePreselect(cur, 'pickup', cur.fromId);
+        else cascadePreselect(cur, 'delivery', cur.toId);
+        cur.pickupPathKey=null; cur.deliveryPathKey=null;
+      }
       ui.bookPrice=null;
       if (which==='from' && cur.pickupLat!=null) refreshMapDistance(cur); // pin stays — re-measure from the NEW origin center
       render(); },
+    /* v17 cascade: choosing a level captures the form, clears the deeper
+       levels of that endpoint (they belong to the old parent), invalidates the
+       advisory preview and re-renders so the next select fills/enables. */
+    bookCascade(which, level){ const cur=captureBookForm();
+      cascadeResetBelow(cur, which, level);
+      const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
+      cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
+      ui.bookPrice=null; render(); },
     /* NOW / LATER toggle (spec scenario 1, step 4): «الآن» hides the datetime
        field and stamps the request as immediate at submit time; «موعد لاحقاً»
        shows the datetime picker (the previous behaviour, and the default).
@@ -586,26 +712,38 @@
     },
     previewBook(){
       const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
+      const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
+      cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
       ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
-        zoneById(cur.pickupZoneId), zoneById(cur.dropoffZoneId));
+        pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
       render();
     },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create bookings
       const from=f.fromId.value, to=f.toId.value;
       if (from===to){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
-      const pz=zoneById(f.pickupZoneId.value), dz=zoneById(f.dropoffZoneId.value);
+      // v17: a complete cascade path (محافظة ← لواء ← منطقة ← حي) wins over the
+      // legacy zone fields; the zone ids stay as the fallback for path-less
+      // submissions (older clients/tests) and for repeat-booking of old records.
+      const bv0 = bookFormValues();
+      const pickPath = formPath(f, bv0, 'pickup'), delPath = formPath(f, bv0, 'delivery');
+      const pz = pickPath ? null : zoneById(f.pickupZoneId ? f.pickupZoneId.value : bv0.pickupZoneId);
+      const dz = delPath ? null : zoneById(f.dropoffZoneId ? f.dropoffZoneId.value : bv0.dropoffZoneId);
       // The FINAL price is ALWAYS computed here, from the actual submitted form values —
       // the preview (ui.bookPrice) is advisory only and is never used for a booking.
       // Form state contributes the optional map pin + its measured road distance.
       const bv = bookFormValues();
+      bv.pickupPathKey = pickPath ? pickPath.key : null;
+      bv.deliveryPathKey = delPath ? delPath.key : null;
       const price = priceForBooking(bv, { fromId:from, toId:to, seats:parseInt(f.seats.value,10) }, pz, dz);
       ui.bookPrice=null;
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
       // request is stamped immediate (trip time = right now, immediate:true).
       const isNow = bookFormValues().when==='now';
       const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
-        fromId:from, toId:to, pickupZoneId:pz.id, dropoffZoneId:dz.id, pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
+        fromId:from, toId:to, pickupZoneId:pz?pz.id:null, dropoffZoneId:dz?dz.id:null,
+        pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
+        pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
         pickupAddress:f.pickupAddress.value.trim(), pickupLat:(bv.pickupLat!=null?bv.pickupLat:null), pickupLng:(bv.pickupLng!=null?bv.pickupLng:null), datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
@@ -676,6 +814,13 @@
       if (!b || !u || b.passengerId!==u.id) return;
       ui.bookForm = Object.assign(defaultBookForm(), { fromId:b.fromId, toId:b.toId,
         pickupZoneId:b.pickupZoneId, dropoffZoneId:b.dropoffZoneId, pickupAddress:b.pickupAddress||'',
+        // v17: path-based bookings prefill the cascade too (legacy zone bookings
+        // simply leave the cascade at its route-centre preselection)
+        pickupGov:b.pickupPath?b.pickupPath.gov:'', pickupLiwa:b.pickupPath?b.pickupPath.liwa:'',
+        pickupArea:b.pickupPath?b.pickupPath.area:'', pickupLocality:b.pickupPath?b.pickupPath.locality:'',
+        deliveryGov:b.deliveryPath?b.deliveryPath.gov:'', deliveryLiwa:b.deliveryPath?b.deliveryPath.liwa:'',
+        deliveryArea:b.deliveryPath?b.deliveryPath.area:'', deliveryLocality:b.deliveryPath?b.deliveryPath.locality:'',
+        pickupPathKey:b.pickupPath?(b.pickupPath.key||null):null, deliveryPathKey:b.deliveryPath?(b.deliveryPath.key||null):null,
         seats:b.seats, paymentMethod:b.paymentMethod||'cash', when:'later' });
       ui.bookPrice = null; ui.mode = 'passenger'; ui.tab = 'home'; render();
       const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
@@ -801,6 +946,14 @@
     parcelRouteChange(which){ const cur=captureParcelForm();
       if (which==='from') fixZoneForCenter(cur, 'pickupZoneId', cur.fromId);
       else fixZoneForCenter(cur, 'deliveryZoneId', cur.toId);
+      if (geoOn()){
+        if (which==='from') cascadePreselect(cur, 'pickup', cur.fromId);
+        else cascadePreselect(cur, 'delivery', cur.toId);
+      }
+      ui.parcelPrice=null; render(); },
+    /* v17 cascade for the parcel form — same contract as bookCascade. */
+    parcelCascade(which, level){ const cur=captureParcelForm();
+      cascadeResetBelow(cur, which, level);
       ui.parcelPrice=null; render(); },
     previewParcel(){
       const cur = captureParcelForm(); // capture FIRST — render() restores from ui.parcelForm, text fields included
@@ -822,8 +975,15 @@
       ui.parcelPrice=null;
       const code = String(Math.floor(1000+Math.random()*9000));
       const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (attachParcelPhoto)
+      // v17: cascade paths are stored on the parcel like on bookings (parcel
+      // PRICING itself stays size/weight-based, as before — zones/paths are
+      // location data for dispatch and display, not price inputs, for parcels).
+      const pickPath = formPath(f, pf, 'pickup'), delPath = formPath(f, pf, 'delivery');
       state.parcels.unshift({ id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
-        pickupZoneId:f.pickupZoneId.value, deliveryZoneId:f.deliveryZoneId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0,
+        pickupZoneId: pickPath ? null : (f.pickupZoneId ? f.pickupZoneId.value : (pf.pickupZoneId||null)),
+        deliveryZoneId: delPath ? null : (f.deliveryZoneId ? f.deliveryZoneId.value : (pf.deliveryZoneId||null)),
+        pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
+        size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0,
         description:f.description.value.trim(), category: f.category ? f.category.value : 'طرد عام',
         pickupLat:(pf.pickupLat!=null?pf.pickupLat:null), pickupLng:(pf.pickupLng!=null?pf.pickupLng:null),
         deliveryLat:(pf.deliveryLat!=null?pf.deliveryLat:null), deliveryLng:(pf.deliveryLng!=null?pf.deliveryLng:null),
@@ -975,10 +1135,19 @@
       const zones = list.filter(b=>b && b.checked).map(b=>String(b.value));
       u.driver.baseCenterId = f.baseCenterId.value;
       u.driver.zonesServed = zones;
+      // v17: hierarchy locality picks (waLoc checkboxes, value = path key). Only
+      // applied when the field exists in the submitted form — with the geo data
+      // absent no checkboxes render and previous picks are preserved untouched.
+      let locsNote = '';
+      if (f.waLoc){
+        const lb = f.waLoc; let llist = (lb.length!==undefined && lb.tagName!=='INPUT') ? Array.from(lb) : [lb];
+        u.driver.localitiesServed = llist.filter(b=>b && b.checked).map(b=>String(b.value));
+        locsNote = ` — أحياء/تجمعات مختارة: ${u.driver.localitiesServed.length}`;
+      }
       // Parcel limits (final spec batch): read only when the fields are present in the submitted form
       if (f.maxParcelSize) u.driver.maxParcelSize = f.maxParcelSize.value;
       if (f.maxParcelWeight) { const w = parseFloat(f.maxParcelWeight.value); u.driver.maxParcelWeightKg = (isNaN(w) || w<=0) ? null : w; }
-      audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'} — حدود الأمانات: حتى حجم ${PARCEL_SIZE_AR[u.driver.maxParcelSize]||'كبير'}${u.driver.maxParcelWeightKg?(' ووزن '+u.driver.maxParcelWeightKg+'كغ'):''}`);
+      audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'}${locsNote} — حدود الأمانات: حتى حجم ${PARCEL_SIZE_AR[u.driver.maxParcelSize]||'كبير'}${u.driver.maxParcelWeightKg?(' ووزن '+u.driver.maxParcelWeightKg+'كغ'):''}`);
       save(); render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
     },
     /* Parcel opt-in toggle (item 12): when off, parcel tasks disappear from the
@@ -1032,6 +1201,25 @@
     },
     geoEditZone(id){ if (me().role!=='admin') return; ui.editZone=id; render(); },
     geoEditCenter(id){ if (me().role!=='admin') return; ui.editCenter=id; render(); },
+    /* v17 hierarchy distances: admin overrides ONE locality's distance (km from
+       its reference centre). The override lands in the SYNCED state
+       (state.geoDistances[pathKey]) so it prices consistently on every device;
+       clearing it returns the locality to the seeded «تقديرية» estimate.
+       The locality is addressed by its index in BARQ_GEO.flat (render order). */
+    geoDistSave(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل مسافات التقسيم الإداري للمدير فقط'); return; }
+      const item = geoOn() ? (window.BARQ_GEO.flat||[])[idx] : null; if (!item) return;
+      const input = document.getElementById('gd-in-'+idx);
+      const v = parseFloat(input ? input.value : '');
+      if (isNaN(v) || v<0){ alert('أدخل مسافة صحيحة (كم) — صفر أو أكثر'); return; }
+      if (!state.geoDistances) state.geoDistances = {};
+      state.geoDistances[item.key] = v;
+      audit(me().name, `تعديل مسافة محلية (التقسيم الإداري): ${item.locality} — ${item.area} ← ${item.liwa} ← ${item.gov} = ${v} كم من ${item.ref} (كانت تقديرية: ${item.km} كم)`);
+      save(); render(); },
+    geoDistReset(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل مسافات التقسيم الإداري للمدير فقط'); return; }
+      const item = geoOn() ? (window.BARQ_GEO.flat||[])[idx] : null; if (!item) return;
+      if (state.geoDistances) delete state.geoDistances[item.key];
+      audit(me().name, `إعادة مسافة محلية للتقديرية: ${item.locality} — ${item.gov} (${item.km} كم)`);
+      save(); render(); },
     /* One-click activate/deactivate for centers and zones (admin only, audit-logged, synced) */
     geoToggleActive(kind, id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; }
       if (kind==='center'){ const c=state.centers.find(x=>x.id===id); if(!c) return; c.active=!c.active; audit(me().name, `${c.active?'تفعيل':'تعطيل'} مركز: ${c.name}`); }
@@ -1119,7 +1307,18 @@
      plus the exact address when the passenger typed one. No «من المركز» wording —
      pickup is expressed by governorate/center + area + address only. Historical
      bookings (incl. old pickupType 'door' ones) render fine through this. */
-  function pickupLabel(b){ return esc(zoneName(b.pickupZoneId)) + (b.pickupAddress ? `<br>📍 ${esc(b.pickupAddress)}` : ''); }
+  function pickupLabel(b){
+    // v17: path-based bookings show the locality name + its area, plainly.
+    if (b && b.pickupPath) return esc(b.pickupPath.locality) + (b.pickupPath.area ? `<br><span class="muted">${esc(b.pickupPath.area)} — ${esc(b.pickupPath.liwa)}</span>` : '') + (b.pickupAddress ? `<br>📍 ${esc(b.pickupAddress)}` : '');
+    return esc(zoneName(b.pickupZoneId)) + (b.pickupAddress ? `<br>📍 ${esc(b.pickupAddress)}` : '');
+  }
+  /* Plain endpoint text (locality — area) for admin tables and parcel cards;
+     legacy records fall back to the zone name. */
+  function endpointText(rec, which){
+    const p = rec ? (which==='pickup' ? rec.pickupPath : rec.deliveryPath) : null;
+    if (p) return esc(p.locality) + ' — ' + esc(p.area);
+    return esc(zoneName(which==='pickup' ? (rec?rec.pickupZoneId:null) : (rec?rec.deliveryZoneId:null)));
+  }
   /* Upfront price summary (Uber/Careem pattern): ONE calm card before confirming —
      base fare / zone fees / total as clean rows, so the passenger knows the full
      price before sending. The engine's own breakdown lines stay as small detail
@@ -1275,14 +1474,35 @@
     ${mine.length? mine.map(n=>`<p>${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span></p>`).join('') : '<p class="muted">لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك</p>'}</div>`;
   }
 
+  /* v17 cascading location selects (محافظة ← لواء ← منطقة ← حي/تجمع سكني):
+     four selects per endpoint; each level enables the next and choosing a level
+     clears the deeper ones (A.bookCascade / A.parcelCascade). Option labels are
+     the PLAIN official names only — no suffixes (same owner rule as zones). */
+  function cascadeHtml(kind, which, v){
+    const G = window.BARQ_GEO;
+    const suf = which==='pickup' ? 'p' : 'd';
+    const handler = kind==='bk' ? 'A.bookCascade' : 'A.parcelCascade';
+    const endAr = which==='pickup' ? 'الاستلام' : 'التسليم';
+    const gov = v[which+'Gov']||'', liwa = v[which+'Liwa']||'', area = v[which+'Area']||'', loc = v[which+'Locality']||'';
+    const liwas = gov ? ((geoGov(gov)||{}).liwas||[]) : [];
+    const areas = liwa ? ((geoLiwa(gov, liwa)||{}).areas||[]) : [];
+    const locs = area ? ((geoArea(gov, liwa, area)||{}).localities||[]) : [];
+    const sel = (level, short, label, val, names, disabled, placeholder) =>
+      `<div><label>${label}</label><select name="${which}${level}" id="${kind}-${short}-${suf}" ${disabled?'disabled':''} onchange="${handler}('${which}','${level}')"><option value="">${placeholder}</option>${names.map(n=>`<option value="${esc(n)}" ${n===val?'selected':''}>${esc(n)}</option>`).join('')}</select></div>`;
+    return sel('Gov','gov',`محافظة ${endAr}`, gov, G.governorates.map(g=>g.name), false, 'اختر المحافظة')
+         + sel('Liwa','liwa',`لواء ${endAr}`, liwa, liwas.map(l=>l.name), !gov, 'اختر اللواء')
+         + sel('Area','area',`منطقة ${endAr}`, area, areas.map(a=>a.name), !liwa, 'اختر المنطقة')
+         + sel('Locality','loc',`حي ${endAr} أو التجمع السكني`, loc, locs, !area, 'اختر الحي / التجمع');
+  }
+
   function bookingForm(u){
     const v = bookFormValues(); // preserved form state — survives preview re-renders
     return `<div class="card"><h2>حجز رحلة</h2>
     <form onsubmit="A.submitBook(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId" id="bk-from" onchange="A.bookRouteChange('from')">${centerOptions(v.fromId)}</select></div>
     <div><label>إلى</label><select name="toId" id="bk-to" onchange="A.bookRouteChange('to')">${centerOptions(v.toId)}</select></div>
-    <div><label>منطقة الاستلام</label><select name="pickupZoneId" id="bk-pzone" onchange="A.bookFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
-    <div><label>منطقة التسليم</label><select name="dropoffZoneId" id="bk-dzone" onchange="A.bookFieldChange()">${zoneOptions(v.toId, v.dropoffZoneId)}</select></div>
+    ${geoOn() ? cascadeHtml('bk','pickup',v) + cascadeHtml('bk','delivery',v) : `<div><label>منطقة الاستلام</label><select name="pickupZoneId" id="bk-pzone" onchange="A.bookFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
+    <div><label>منطقة التسليم</label><select name="dropoffZoneId" id="bk-dzone" onchange="A.bookFieldChange()">${zoneOptions(v.toId, v.dropoffZoneId)}</select></div>`}
     <div><label>عنوان الاستلام الدقيق (يظهر للسائق قبل القبول)</label><input name="pickupAddress" id="bk-addr" onchange="A.bookFieldChange()" value="${esc(v.pickupAddress||'')}" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div>
     <div><label>موعد الرحلة</label><div class="switch">
     <button type="button" class="${v.when==='now'?'active':''}" onclick="A.bookWhenSet('now')">الآن</button>
@@ -1374,8 +1594,8 @@
     <form onsubmit="A.submitParcel(event)"><div class="grid g2">
     <div><label>من مركز</label><select name="fromId" id="pc-from" onchange="A.parcelRouteChange('from')">${centerOptions(v.fromId)}</select></div>
     <div><label>إلى مركز</label><select name="toId" id="pc-to" onchange="A.parcelRouteChange('to')">${centerOptions(v.toId)}</select></div>
-    <div><label>منطقة الاستلام</label><select name="pickupZoneId" id="pc-pzone" onchange="A.parcelFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
-    <div><label>منطقة التسليم</label><select name="deliveryZoneId" id="pc-dzone" onchange="A.parcelFieldChange()">${zoneOptions(v.toId, v.deliveryZoneId)}</select></div>
+    ${geoOn() ? cascadeHtml('pc','pickup',v) + cascadeHtml('pc','delivery',v) : `<div><label>منطقة الاستلام</label><select name="pickupZoneId" id="pc-pzone" onchange="A.parcelFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
+    <div><label>منطقة التسليم</label><select name="deliveryZoneId" id="pc-dzone" onchange="A.parcelFieldChange()">${zoneOptions(v.toId, v.deliveryZoneId)}</select></div>`}
     <div><label>الحجم</label><select name="size" id="pc-size" onchange="A.parcelFieldChange()"><option value="small" ${v.size==='small'?'selected':''}>صغير (×1)</option><option value="medium" ${v.size==='medium'?'selected':''}>متوسط (×1.5)</option><option value="large" ${v.size==='large'?'selected':''}>كبير (×2.25)</option></select></div>
     <div><label>الوزن التقريبي (كغ)</label><input name="weightKg" id="pc-weight" type="number" step="0.5" min="0" value="${esc(v.weightKg)}" onchange="A.parcelFieldChange()"></div>
     <div><label>وصف المحتويات (تُرفض المواد المحظورة تلقائياً)</label><input name="description" id="pc-desc" required value="${esc(v.description||'')}" onchange="A.parcelFieldChange()" placeholder="مثال: ملابس وكتب"></div>
@@ -1391,14 +1611,14 @@
     <div id="pc-pricebox">${priceBox(ui.parcelPrice)}</div></div>
     <div class="card"><h2>أماناتي</h2>${mine.length?mine.map(p=>`<div class="bk-card">
     <div class="bk-head"><div><span class="bk-route">${centerName(p.fromId)} ← ${centerName(p.toId)}</span><br>
-    <span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)} — ${PARCEL_SIZE_AR[p.size]||p.size} / ${p.weightKg}كغ — ${esc(p.category||'طرد عام')}</span>${p.photo?'<br>'+parcelThumb(p):''}</div>
+    <span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)} — ${PARCEL_SIZE_AR[p.size]||p.size} / ${p.weightKg}كغ — ${esc(p.category||'طرد عام')}</span>${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')} — تسليم: ${endpointText(p,'delivery')}</span>`:''}${p.photo?'<br>'+parcelThumb(p):''}</div>
     <div><span class="bk-price">${p.price_snapshot.total} د.أ</span></div></div>
     <p style="margin:8px 0 0"><span class="badge ${p.status==='delivered'?'ok':p.status==='rejected_suspicious'?'bad':'warn'}">${statusAr(p.status)}</span></p>
     ${parcelTimeline(p)}
     ${p.status==='rejected_suspicious'?`<p style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')}</p>`:''}
     <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):'<p class="muted">لا أمانات بعد</p>'}</div>
     ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
-    ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
+    ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')}<br>تسليم: ${endpointText(p,'delivery')}</span>`:''}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
     ${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">تولّي المهمة</button>`:''}
     ${p.status==='pending'&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
     <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}
@@ -1475,6 +1695,8 @@
     <select name="baseCenterId">${centerOptions(d.baseCenterId)}</select>
     <label>المناطق التي تخدمها (تُستخدم في توزيع الطلبات عليك — طابِق منطقة الاستلام يرفع أولويتك)</label>
     ${state.centers.filter(c=>c.active).map(c=>`<div><b>${esc(c.name)}</b><br>${state.zones.filter(z=>z.active&&z.centerId===c.id).map(z=>`<label style="display:inline-block;margin:2px 8px"><input type="checkbox" name="waZone" value="${z.id}" style="width:auto" ${(d.zonesServed||[]).includes(z.id)?'checked':''}> ${esc(z.name)}</label>`).join('')||'<span class="muted">لا مناطق</span>'}</div>`).join('')}
+    ${geoOn()?`<label>الأحياء / التجمعات السكنية التي تخدمها — من التقسيم الإداري الرسمي (اختيار حي الاستلام يرفع أولويتك في توزيع طلبه، مثل المناطق أعلاه)</label>
+    ${window.BARQ_GEO.governorates.map(g=>`<details><summary><b>${esc(g.name)}</b></summary>${g.liwas.map(l=>`<details style="margin-inline-start:12px"><summary>${esc(l.name)}</summary>${l.areas.map(a=>`<div style="margin:4px 0"><b>${esc(a.name)}</b><br>${a.localities.map(loc=>{ const key=geoPathKey(g.name,l.name,a.name,loc); return `<label style="display:inline-block;margin:2px 8px"><input type="checkbox" name="waLoc" value="${esc(key)}" style="width:auto" ${(d.localitiesServed||[]).includes(key)?'checked':''}> ${esc(loc)}</label>`; }).join('')}</div>`).join('')}</details>`).join('')}</details>`).join('')}`:''}
     <label>أكبر حجم أمانة تقبله (المهام الأكبر من حدّك لا تظهر لك ولا يمكنك تولّيها)</label>
     <select name="maxParcelSize">${PARCEL_SIZE_ORDER.map(s=>`<option value="${s}" ${(d.maxParcelSize||'large')===s?'selected':''}>${PARCEL_SIZE_AR[s]}</option>`).join('')}</select>
     <label>أكبر وزن أمانة تقبله (كغ) — فارغ = بلا حدّ وزن</label>
@@ -1580,7 +1802,7 @@
   function bookingRows(list){
     return `<table><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
     ${list.map(b=>`<tr><td>${b.id}${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
-    <td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):zoneName(b.pickupZoneId)}</span></td>
+    <td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${b.pickupPath?endpointText(b,'pickup'):(b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):zoneName(b.pickupZoneId))}</span></td>
     <td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td>${b.driverId?esc(userName(b.driverId)):'—'}</td>
     <td><span class="badge warn">${statusAr(b.status)}</span></td><td class="row">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" onclick="A.cancelBookingQuote()">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`;
   }
@@ -1592,11 +1814,36 @@
     <td>${centerName(p.fromId)} ← ${centerName(p.toId)}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted">📷 '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
     <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td>
     <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div>`; }
+  /* v17: official-hierarchy tree browser for the admin geo tab — محافظة ← لواء
+     ← منطقة ← حي/تجمع, each locality with its effective distance (admin override
+     from state.geoDistances, else the seeded estimate badged «تقديرية»). Rows are
+     addressed by BARQ_GEO.flat index (A.geoDistSave / A.geoDistReset). Rendered
+     inside nested <details> so the 702 localities stay light until opened. */
+  function geoTreeHtml(canEdit){
+    const flat = (window.BARQ_GEO && window.BARQ_GEO.flat) || [];
+    if (!flat.length) return '';
+    let h = `<div class="card"><h2>🌳 التقسيم الإداري الرسمي — محافظة ← لواء ← منطقة ← حي/تجمع سكني</h2>
+    <p class="muted">المصدر: نظام التقسيمات الإدارية رقم 46 لسنة 2000 (وزارة الداخلية). المسافة من المركز المرجعي للمحافظة (الرمثا تُقاس من مركز الرمثا). الشارة «تقديرية» تعني أن المسافة من البيانات الأولية المقدّرة — تعديل المدير يُحفظ في بيانات التطبيق المتزامنة ويُستخدم فوراً في تسعير الحجوزات الجديدة.</p>`;
+    let curGov = '', curLiwa = '', curArea = '';
+    flat.forEach((it, i) => {
+      if (it.gov !== curGov){ if (curGov) h += '</details></details></details>'; curGov = it.gov; curLiwa = ''; curArea = '';
+        h += `<details><summary><b>${esc(it.gov)}</b> — المركز المرجعي: ${esc(it.ref)}</summary>`; }
+      if (it.liwa !== curLiwa){ if (curLiwa) h += '</details></details>'; curLiwa = it.liwa; curArea = '';
+        h += `<details style="margin-inline-start:14px"><summary>${esc(it.liwa)}</summary>`; }
+      if (it.area !== curArea){ if (curArea) h += '</details>'; curArea = it.area;
+        h += `<details style="margin-inline-start:14px"><summary>${esc(it.area)}</summary>`; }
+      const overridden = geoIsOverridden(it.key);
+      const km = geoDistanceKm(it.key);
+      h += `<div class="row" style="justify-content:space-between;border-bottom:1px solid #eef;padding:3px 0"><span>${esc(it.locality)}</span><span>${km!=null?km+' كم':'—'} ${overridden?'<span class="badge ok">معدّلة من الإدارة</span>':'<span class="badge demo">تقديرية</span>'}${canEdit?` <input id="gd-in-${i}" type="number" step="0.5" min="0" style="width:84px" placeholder="كم"> <button class="btn-sm btn" onclick="A.geoDistSave(${i})">حفظ المسافة</button>${overridden?` <button class="btn-sm btn-ghost" onclick="A.geoDistReset(${i})">إعادة للتقديرية</button>`:''}`:''}</span></div>`;
+    });
+    if (curGov) h += '</details></details></details>';
+    return h + '</div>';
+  }
   function adminGeo(u){
     const canEdit = !!u && u.role==='admin';
     const ec = ui.editCenter ? state.centers.find(c=>c.id===ui.editCenter) : null;
     const ez = ui.editZone ? state.zones.find(z=>z.id===ui.editZone) : null;
-    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها.</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
+    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها. (التقسيم الإداري الرسمي أدناه مدمج الآن في نماذج الحجز والأمانات — v17.)</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}${geoOn()?geoTreeHtml(canEdit):''}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
     <table><tr><th>الاسم</th><th>الإحداثيات (خرائط)</th><th>فعّال</th><th></th></tr>${state.centers.map(c=>`<tr><td>${esc(c.name)}</td><td class="muted">${c.lat!=null&&c.lng!=null?`${c.lat}، ${c.lng}`:'—'}</td><td>${c.active?'✔':'✖'}</td>
     ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditCenter('${c.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('center','${c.id}')">${c.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('center','${c.id}')">${ui.armed['geo:center:'+c.id]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td>`:'<td></td>'}</tr>`).join('')}</table>
     ${canEdit?`<h3>${ec?'تعديل مركز':'إضافة مركز'}</h3><form onsubmit="A.geoSave(event,'center')"><input type="hidden" name="cid" value="${ec?ec.id:''}">
