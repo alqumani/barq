@@ -103,8 +103,64 @@
      Google-side denial, e.g. billing verification not completed, is
      diagnosable from the live page). */
 
-  /* Reverse geocoding: coordinates -> a human address string, or null. Silent on failure. */
-  function reverseGeocode(lat, lng) {
+  /* §28 — FREE FALLBACK PROVIDERS (v22): the owner's Google project returns
+     REQUEST_DENIED for Distance Matrix + Geocoding because the free-trial
+     billing verification was never completed, and the owner declines to add
+     a card. So when a Google helper resolves null (ANY non-OK status), the
+     SAME measurement is retried against the free OpenStreetMap services —
+     no key, no billing, CORS-enabled:
+       distance  -> OSRM public routing API (router.project-osrm.org)
+       geocoding -> Nominatim (nominatim.openstreetmap.org)
+     An OSRM/Nominatim result is a real measured road distance / address and
+     counts exactly like a Google one downstream (the price summary names it
+     «عبر الخريطة»); the v21 failure note appears only when BOTH providers
+     fail. HONESTY/OPS: the OSRM public server is a free DEMO service with
+     fair-use limits — fine for closed testing and early volume; production
+     can self-host OSRM (same response shape) or complete Google billing
+     later, with NO change to this module's contract either way.
+
+     SOURCE + STATUS RECORDING (§28, extends §27): every call records
+     BARQ_MAPS.lastDistanceSource ('google' | 'osrm' | null) and
+     lastGeocodeSource ('google' | 'nominatim' | null) — null when no
+     provider produced a result. The status fields keep the §27 scheme for
+     Google ('OK', 'REQUEST_DENIED', element status, 'UNAVAILABLE', 'ERROR')
+     and gain 'OSRM_OK' / 'NOMINATIM_OK' when the fallback wins. When BOTH
+     providers fail, the recorded status stays the most actionable one:
+     Google's service/element status when Google actually answered,
+     otherwise 'OSRM_ERROR' / 'NOMINATIM_ERROR'. */
+
+  function fetchJson(url) {
+    if (typeof fetch !== 'function') return Promise.resolve(null);
+    try {
+      return fetch(url, { headers: { 'Accept': 'application/json' } })
+        .then(r => (r && r.ok) ? r.json() : null)
+        .catch(() => null);
+    } catch (e) { return Promise.resolve(null); }
+  }
+
+  /* OSRM driving distance (km, 0.1 precision) between two {lat,lng} points,
+     or null. NOTE the OSRM URL takes LONGITUDE first: /{lng},{lat};{lng},{lat}. */
+  function osrmDistanceKm(from, to) {
+    const url = 'https://router.project-osrm.org/route/v1/driving/' +
+      Number(from.lng) + ',' + Number(from.lat) + ';' + Number(to.lng) + ',' + Number(to.lat) +
+      '?overview=false';
+    return fetchJson(url).then(data => {
+      const d = data && data.code === 'Ok' && data.routes && data.routes[0] && data.routes[0].distance;
+      return (typeof d === 'number' && isFinite(d)) ? Math.round(d / 100) / 10 : null;
+    });
+  }
+
+  /* Nominatim reverse geocode -> display_name (Arabic preferred), or null. */
+  function nominatimReverse(lat, lng) {
+    const url = 'https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=' +
+      Number(lat) + '&lon=' + Number(lng) + '&accept-language=ar';
+    return fetchJson(url).then(data =>
+      (data && data.display_name) ? String(data.display_name) : null);
+  }
+
+  /* Google reverse geocoding (JS Geocoder): address string or null.
+     Records api.lastGeocodeStatus per the §27 scheme. */
+  function googleReverseGeocode(lat, lng) {
     const g = gmaps(); if (!g || !g.Geocoder) { api.lastGeocodeStatus = 'UNAVAILABLE'; return Promise.resolve(null); }
     return new Promise(resolve => {
       try {
@@ -117,11 +173,28 @@
     });
   }
 
-  /* Road distance (km, 0.1 precision) between two {lat,lng} points via the
-     Distance Matrix API (driving). Resolves null on any failure — callers fall
-     back to the zone's stored distance_km. */
-  function distanceKm(from, to) {
-    const g = gmaps(); if (!g || !g.DistanceMatrixService || !from || !to) { api.lastDistanceStatus = 'UNAVAILABLE'; return Promise.resolve(null); }
+  /* Reverse geocoding: coordinates -> a human address string, or null.
+     Google first; on any null, the free Nominatim fallback (§28). Silent on
+     total failure — callers keep the text address flow. */
+  function reverseGeocode(lat, lng) {
+    return googleReverseGeocode(lat, lng).then(addr => {
+      if (addr) { api.lastGeocodeSource = 'google'; return addr; }
+      const googleStatus = api.lastGeocodeStatus;
+      return nominatimReverse(lat, lng).then(naddr => {
+        if (naddr) { api.lastGeocodeStatus = 'NOMINATIM_OK'; api.lastGeocodeSource = 'nominatim'; return naddr; }
+        api.lastGeocodeSource = null;
+        if (!googleStatus || googleStatus === 'UNAVAILABLE' || googleStatus === 'ERROR')
+          api.lastGeocodeStatus = 'NOMINATIM_ERROR';
+        return null;
+      });
+    });
+  }
+
+  /* Google road distance (km, 0.1 precision) between two {lat,lng} points
+     via the Distance Matrix API (driving), or null. Records
+     api.lastDistanceStatus per the §27 scheme. */
+  function googleDistanceKm(from, to) {
+    const g = gmaps(); if (!g || !g.DistanceMatrixService) { api.lastDistanceStatus = 'UNAVAILABLE'; return Promise.resolve(null); }
     return new Promise(resolve => {
       try {
         new g.DistanceMatrixService().getDistanceMatrix({
@@ -144,6 +217,25 @@
     });
   }
 
+  /* Road distance (km, 0.1 precision) between two {lat,lng} points: Google
+     Distance Matrix first; on any null, the free OSRM fallback (§28).
+     Resolves null only when BOTH fail — callers fall back to the zone's
+     stored distance_km. */
+  function distanceKm(from, to) {
+    if (!from || !to) { api.lastDistanceStatus = 'UNAVAILABLE'; api.lastDistanceSource = null; return Promise.resolve(null); }
+    return googleDistanceKm(from, to).then(km => {
+      if (km != null) { api.lastDistanceSource = 'google'; return km; }
+      const googleStatus = api.lastDistanceStatus;
+      return osrmDistanceKm(from, to).then(okm => {
+        if (okm != null) { api.lastDistanceStatus = 'OSRM_OK'; api.lastDistanceSource = 'osrm'; return okm; }
+        api.lastDistanceSource = null;
+        if (!googleStatus || googleStatus === 'UNAVAILABLE' || googleStatus === 'ERROR')
+          api.lastDistanceStatus = 'OSRM_ERROR';
+        return null;
+      });
+    });
+  }
+
   /* Geolocation watch for the driver's lightweight live location: invokes
      cb(lat, lng) at most once every ~15 seconds. Returns a stop() function,
      or null when geolocation is unavailable. Uses the browser Geolocation API
@@ -162,8 +254,11 @@
 
   const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, reverseGeocode, distanceKm, watchLocation,
     /* §27: last statuses returned by the Google services (null = no call yet).
-       Read by js/app.js to surface a failed map measurement to the passenger. */
-    lastDistanceStatus: null, lastGeocodeStatus: null };
+       Read by js/app.js to surface a failed map measurement to the passenger.
+       §28: lastDistanceSource / lastGeocodeSource name the provider that
+       produced the last result ('google' | 'osrm' / 'nominatim' | null). */
+    lastDistanceStatus: null, lastGeocodeStatus: null,
+    lastDistanceSource: null, lastGeocodeSource: null };
   root.BARQ_MAPS = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : this);
