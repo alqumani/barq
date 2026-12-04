@@ -1,48 +1,99 @@
+/* BARQ visual system (UX polish round — best-of Uber/Careem/Jeeny synthesis, 2026-12-04).
+   Palette derived from the owner's logo: deep indigo/navy + cyan→blue gradient accent,
+   soft neutral background, white cards, one radius/shadow scale, calm muted status
+   colours. Design goals: calm for the eye, one primary action per screen, and
+   thumb-friendly targets (≥44px) for passenger, driver and admin alike. */
 :root{
-  --navy:#0a1f44; --navy2:#12306b; --cyan:#00c2e8; --amber:#ffb020; --bg:#f2f5fa;
-  --card:#fff; --text:#16233c; --muted:#6b7a90; --line:#dde5f0; --ok:#0e9f6e; --bad:#e0245e; --warn:#d97706;
-  --radius:14px; --shadow:0 4px 18px rgba(10,31,68,.08);
+  --navy:#0a1f44; --navy2:#14336e; --indigo:#1b2a5e;
+  --cyan:#00b7e6; --blue:#0a6cff; --accent-grad:linear-gradient(120deg,#00b7e6,#0a6cff);
+  --bg:#f6f8fc; --card:#fff;
+  --text:#182540; --muted:#68788f; --line:#dfe7f2;
+  --ok:#12805c; --ok-bg:#e2f4ec; --bad:#cf3f57; --bad-bg:#fbe7ea; --warn:#a86e0a; --warn-bg:#faf0da;
+  --info-bg:#e8f3fd; --info-line:#bcd9f5;
+  --r-sm:10px; --radius:16px; --r-lg:22px;
+  --shadow:0 2px 10px rgba(10,31,68,.05),0 10px 28px rgba(10,31,68,.06);
+  --shadow-sm:0 1px 4px rgba(10,31,68,.06);
 }
 *{box-sizing:border-box} html{direction:rtl}
-body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text)}
-a{color:var(--navy2)}
-header.top{background:linear-gradient(120deg,var(--navy),var(--navy2) 60%,#0b3b6e);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:var(--shadow)}
-.logo{font-size:22px;font-weight:800;letter-spacing:.5px}.logo .bolt{color:var(--amber)}
+body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px}
+a{color:var(--blue)}
+header.top{background:linear-gradient(120deg,var(--navy),var(--indigo) 55%,#0a4d8f);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:var(--shadow)}
+.logo{font-size:22px;font-weight:800;letter-spacing:.5px}.logo .bolt{color:var(--cyan)}
 .logo small{display:block;font-size:11px;font-weight:400;color:#bcd7ff}
 header.top .spacer{flex:1}
-.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);color:#fff;padding:5px 10px;border-radius:999px;font-size:12px}
-button{font-family:inherit;cursor:pointer;border:none;border-radius:10px;padding:10px 16px;font-size:14px}
+.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
+button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px}
 .btn{background:var(--navy);color:#fff}.btn:hover{background:var(--navy2)}
-.btn-accent{background:var(--amber);color:#231a00;font-weight:700}
-.btn-cyan{background:var(--cyan);color:#03222b;font-weight:700}
+/* Primary CTA: the logo's cyan→blue gradient (replaces the old amber accent everywhere) */
+.btn-accent{background:var(--accent-grad);color:#fff;font-weight:700;box-shadow:0 4px 14px rgba(10,108,255,.25)}
+.btn-accent:hover{filter:brightness(1.06)}
+.btn-cyan{background:var(--accent-grad);color:#fff;font-weight:700}
 .btn-ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
 .btn-ok{background:var(--ok);color:#fff}.btn-bad{background:var(--bad);color:#fff}
-.btn-sm{padding:6px 10px;font-size:12px;border-radius:8px}
+.btn-sm{padding:6px 12px;font-size:12.5px;border-radius:var(--r-sm);min-height:38px}
 main{max-width:1080px;margin:0 auto;padding:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:14px;box-shadow:var(--shadow)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
 .grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.g3{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .kpi{background:linear-gradient(160deg,#fff,#eef4ff);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
 .kpi b{font-size:24px;color:var(--navy)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
 label{display:block;font-size:13px;color:var(--muted);margin:8px 0 4px}
-input,select,textarea{width:100%;padding:10px;border:1px solid var(--line);border-radius:10px;font-family:inherit;font-size:14px;background:#fff}
-textarea{resize:vertical}
-table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:14px;background:#fff;min-height:44px;line-height:1.5}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(0,183,230,.45);border-color:var(--cyan)}
+textarea{resize:vertical;min-height:0}
+table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
 th{color:var(--muted);font-weight:600;background:#f7f9fc}
-.badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;background:#e8eefb;color:var(--navy2)}
-.badge.ok{background:#d9f5e8;color:#066644}.badge.bad{background:#ffe0eb;color:#8f0f3d}.badge.warn{background:#ffefc7;color:#7a4b00}.badge.demo{background:#eee;color:#555}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:#e8eefb;color:var(--navy2);line-height:1.7}
+.badge.ok{background:var(--ok-bg);color:#0a5c41}.badge.bad{background:var(--bad-bg);color:#8f2438}.badge.warn{background:var(--warn-bg);color:#7a5205}.badge.demo{background:#eef1f5;color:#5b6a7d}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .tabs button{background:#fff;border:1px solid var(--line);color:var(--text)}
 .tabs button.active{background:var(--navy);color:#fff;border-color:var(--navy)}
-.notice{border-radius:10px;padding:10px 12px;font-size:13px;margin:10px 0}
-.notice.warn{background:#fff7e0;border:1px solid #f2d38a}.notice.err{background:#ffeef3;border:1px solid #f5b3c6}.notice.ok{background:#e7f9f0;border:1px solid #a7e6c8}.notice.info{background:#e8f6fc;border:1px solid #a5dcf2}
-.price-box{background:#f0f7ff;border:1px dashed var(--cyan);border-radius:10px;padding:12px;font-size:14px}
-.price-box .total{font-size:20px;font-weight:800;color:var(--navy)}
+.notice{border-radius:12px;padding:10px 12px;font-size:13px;margin:10px 0}
+.notice.warn{background:#fdf6e3;border:1px solid #ecd9a0}.notice.err{background:#fdf0f2;border:1px solid #f0c3cc}.notice.ok{background:var(--ok-bg);border:1px solid #a9dfc6}.notice.info{background:var(--info-bg);border:1px solid var(--info-line)}
+/* Calm price summary card (upfront total before confirming — Uber/Careem pattern) */
+.price-box{background:#f4f9ff;border:1px solid var(--info-line);border-radius:var(--radius);padding:14px 16px;font-size:14px}
+.price-box .total{font-size:21px;font-weight:800;color:var(--navy)}
+.price-sum{width:100%;border-collapse:collapse}
+.price-sum td{border:none;padding:5px 0;font-size:14px}
+.price-sum td:last-child{text-align:left;font-weight:600;white-space:nowrap}
+.price-sum tr.sum-total td{border-top:1px solid var(--info-line);padding-top:10px}
+.price-sum tr.sum-total td:last-child{font-size:20px;font-weight:800;color:var(--navy)}
+.price-detail{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.7}
 .muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .login-wrap{max-width:430px;margin:40px auto}
-.demo-accts{background:#0a1f44;color:#dceaff;border-radius:12px;padding:12px;font-size:13px;line-height:1.9}
+.demo-accts{background:var(--navy);color:#dceaff;border-radius:12px;padding:12px;font-size:13px;line-height:1.9}
 h2{margin:4px 0 12px;font-size:19px} h3{margin:10px 0 8px;font-size:15px}
 .switch{display:flex;background:#e8eefb;border-radius:999px;padding:4px;gap:4px}
-.switch button{background:transparent;color:var(--navy);padding:7px 14px;border-radius:999px}
+.switch button{background:transparent;color:var(--navy);padding:7px 16px;border-radius:999px;min-height:40px}
 .switch button.active{background:var(--navy);color:#fff}
-@media(max-width:640px){ main{padding:10px} .logo{font-size:18px} table{font-size:12px} }
+/* ----- Status timeline / stepper (trip-status tracking — Uber/Careem pattern) ----- */
+.steps{list-style:none;display:flex;gap:0;margin:12px 0 4px;padding:0}
+.steps li{flex:1;text-align:center;position:relative;font-size:11.5px;color:var(--muted);padding-top:2px}
+.steps li::before{content:'';position:absolute;top:11px;right:50%;width:100%;height:3px;background:var(--line);border-radius:2px}
+.steps li:first-child::before{display:none}
+.steps li i{display:flex;align-items:center;justify-content:center;width:23px;height:23px;margin:0 auto 4px;border-radius:50%;background:#eef2f8;border:2px solid var(--line);font-style:normal;font-size:11px;font-weight:700;color:var(--muted);position:relative;z-index:1}
+.steps li.done{color:var(--ok)}
+.steps li.done::before{background:var(--ok)}
+.steps li.done i{background:var(--ok);border-color:var(--ok);color:#fff}
+.steps li.current{color:var(--navy);font-weight:700}
+.steps li.current::before{background:linear-gradient(90deg,var(--ok),var(--line))}
+.steps li.current i{background:#fff;border-color:var(--blue);color:var(--blue);box-shadow:0 0 0 4px rgba(10,108,255,.14)}
+.steps.sm li{font-size:10.5px}.steps.sm li i{width:19px;height:19px;font-size:10px}
+/* ----- Captain (driver) card shown to the passenger after acceptance ----- */
+.captain{display:flex;gap:12px;align-items:center;background:linear-gradient(160deg,#fbfdff,#eef5ff);border:1px solid var(--info-line);border-radius:var(--radius);padding:12px 14px;margin-top:10px}
+.captain .avatar{width:54px;height:54px;border-radius:50%;object-fit:cover;flex:none;background:var(--accent-grad);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;border:2px solid #fff;box-shadow:var(--shadow-sm)}
+.captain .cinfo{flex:1;min-width:0}
+.captain .cname{font-weight:800;font-size:16px;color:var(--navy)}
+.captain .cmeta{color:var(--muted);font-size:12.5px}
+.captain .cactions{display:flex;gap:8px;flex:none}
+.captain .cactions a{min-height:46px;display:inline-flex;align-items:center;padding:8px 14px;font-size:13.5px;font-weight:700}
+/* ----- Booking / parcel cards (passenger lists) ----- */
+.bk-card{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-bottom:12px;background:#fff;box-shadow:var(--shadow-sm)}
+.bk-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start}
+.bk-route{font-size:16.5px;font-weight:800;color:var(--navy)}
+.bk-price{font-size:19px;font-weight:800;color:var(--navy);white-space:nowrap}
+/* ----- Driver request cards: fare first, big thumb-friendly actions ----- */
+.fare-big{font-size:22px;font-weight:800;color:var(--navy);line-height:1.3}
+.req-actions{display:flex;flex-direction:column;gap:8px;min-width:150px}
+.req-actions button{min-height:50px;font-size:15px;font-weight:800;border-radius:12px;width:100%}
+@media(max-width:640px){ main{padding:10px} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} }
 footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
