@@ -20,7 +20,33 @@
   <div id="hdr-user"></div>
 </header>
 <main id="app"><p style="text-align:center;padding:40px">جارٍ التحميل…</p></main>
-<footer>BARQ – برق © 2026 — نسخة MVP v1 تجريبية. البيانات الأولية تجريبية وموسومة. الدفع في برق: الراكب يدفع أجرته للسائق مباشرة (نقداً، أو CliQ إلى اسم CliQ الخاص بالسائق نفسه ويؤكد السائق الاستلام)، والسائق يحوّل مستحقات المنصة (العمولات والاشتراكات) إلى إدارة برق التي تؤكد استلامها — لا يوجد تكامل CliQ تلقائي (API). الخرائط الحية والإشعارات تحتاج مزودي خدمة (انظر README).</footer>
+<footer>برق — الإصدار 13 (تجريبي) © 2026. البيانات الأولية تجريبية وموسومة. الدفع في برق: الراكب يدفع أجرته للسائق مباشرة (نقداً، أو CliQ إلى اسم CliQ الخاص بالسائق نفسه ويؤكد السائق الاستلام)، والسائق يحوّل مستحقات المنصة (العمولات والاشتراكات) إلى إدارة برق التي تؤكد استلامها — لا يوجد تكامل CliQ تلقائي (API). الخرائط الحية والإشعارات تحتاج مزودي خدمة (انظر README).</footer>
+<script>
+/* BARQ auto-update (v13 hardening): when a NEW service worker takes control,
+   reload the page ONCE so the fresh build lands automatically instead of the
+   phone staying stuck on a stale cached build. The sessionStorage flag guards
+   against reload loops. Also proactively ask the browser to check for a newer
+   service worker on load and whenever the app becomes visible again. */
+(function(){
+  if(!('serviceWorker' in navigator)) return;
+  var hadController = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', function(){
+    if(!hadController) return; /* first install: nothing stale to replace */
+    try{
+      if(sessionStorage.getItem('barq-sw-reloaded')) return;
+      sessionStorage.setItem('barq-sw-reloaded', '1');
+    }catch(e){}
+    window.location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').then(function(reg){
+    function checkUpdate(){ if(reg && reg.update){ var p = reg.update(); if(p && p.catch) p.catch(function(){}); } }
+    checkUpdate();
+    document.addEventListener('visibilitychange', function(){
+      if(document.visibilityState === 'visible') checkUpdate();
+    });
+  }).catch(function(){});
+})();
+</script>
 <script src="js/config.js"></script>
 <script src="js/pricing.js"></script>
 <script src="js/dispatch.js"></script>
@@ -28,6 +54,5 @@
 <script src="js/seed.js"></script>
 <script src="js/maps.js"></script>
 <script src="js/app.js"></script>
-<script>if('serviceWorker' in navigator){ navigator.serviceWorker.register('sw.js').catch(function(){}); }</script>
 </body>
 </html>
