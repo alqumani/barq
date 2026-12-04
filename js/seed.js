@@ -87,12 +87,12 @@
       ],
       parcels: [
         { id:'p1', senderId:'u-pass2', senderName:'عمر النجار', driverId:'u-driver1', fromId:'mafraq', toId:'amman',
-          pickupZoneId:'z-mafraq-base', deliveryZoneId:'z-amman-base', size:'small', weightKg:2, description:'وثائق وأوراق رسمية', photoName:'',
+          pickupZoneId:'z-mafraq-base', deliveryZoneId:'z-amman-base', size:'small', weightKg:2, description:'وثائق وأوراق رسمية', category:'وثائق', photoName:'', photo:'',
           recipientName:'سارة النجار', recipientPhone:'0797777777', status:'delivered',
           pickupProof:{ code:'4831', at:'2026-12-03T09:05' }, deliveryProof:{ code:'4831', at:'2026-12-03T11:20' },
           price_snapshot:{ total:5 }, demo:true },
         { id:'p2', senderId:'u-pass1', senderName:'ليان العمري', driverId:null, fromId:'amman', toId:'jerash',
-          pickupZoneId:'z-sweileh', deliveryZoneId:'z-jerash-base', size:'medium', weightKg:6, description:'علبة هدايا وملابس', photoName:'parcel.jpg',
+          pickupZoneId:'z-sweileh', deliveryZoneId:'z-jerash-base', size:'medium', weightKg:6, description:'علبة هدايا وملابس', category:'طرد عام', photoName:'parcel.jpg', photo:'',
           recipientName:'منى العمري', recipientPhone:'0798888888', status:'pending', pickupProof:null, deliveryProof:null,
           price_snapshot:{ total:8.5 }, demo:true }
       ],
