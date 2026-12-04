@@ -153,6 +153,17 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
 .chiprow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .info-chip{background:var(--royal-soft);border:1px solid var(--royal-line);color:var(--royal-dark);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700}
 .last-trip h3{color:var(--royal-deep)}
+/* ----- «القائمة» menu screen (v24 nav restructure) -----
+   Sectioned account menu in the style of the owner's reference screenshots:
+   white card, bold section headings, rows of icon + label + optional value
+   or badge + a royal chevron. Rows are full-width buttons (≥52px targets). */
+.menu-sec{color:var(--royal-deep);font-size:14px;font-weight:800;margin:18px 0 4px}
+.menu-row{display:flex;align-items:center;gap:12px;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);border-radius:0;padding:12px 2px;min-height:52px;text-align:right;font-size:15px;color:var(--text)}
+.menu-row:last-child{border-bottom:none}
+.menu-ic{font-size:19px;width:27px;text-align:center;flex:none}
+.menu-lb{flex:1;font-weight:600}
+.menu-val{color:var(--muted);font-size:13px;font-weight:700}
+.menu-chv{font-size:23px;color:var(--royal);font-weight:800;line-height:1;flex:none}
 /* ----- Google Maps blocks (pin picker + live driver tracking) -----
    Rendered ONLY when a Maps API key is configured (js/config.js); without a
    key no .barq-map element ever reaches the DOM and the app looks unchanged. */
