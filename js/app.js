@@ -1434,6 +1434,26 @@
       if (!window.BARQ_MAPS.createViewerMap(el, { markers })) el.style.display = 'none';
     }
   }
+  /* v21 (§27): honest fallback note under the booking map. Shown ONLY when a
+     pin is placed, its road-distance measurement was attempted and FAILED
+     (BARQ_MAPS.lastDistanceStatus holds the non-OK status Google returned),
+     so pricing is silently using the division estimate — the passenger is
+     told, with the status, instead of the fallback passing unnoticed (the
+     live v19 finding: the denial was invisible). A successful measurement
+     shows no note (the price summary already names «عبر الخريطة»), and no
+     note appears before any measurement attempt (status still null).
+     Booking form only: parcel pins never call Distance Matrix or the
+     Geocoder (location data only, §23), so there is no measurement status
+     to surface in the parcel form. */
+  function mapMeasureNote(formKind, which, store){
+    if (formKind!=='book' || which!=='pickup' || !store) return '';
+    if (store.pickupLat==null || store.pickupLng==null) return ''; // no pin -> nothing measured, nothing to report
+    if (mapKmReady(store)) return ''; // measurement succeeded — no fallback in effect
+    const M = window.BARQ_MAPS;
+    const st = M && M.lastDistanceStatus;
+    if (!st || st==='OK') return ''; // no failed measurement on record
+    return `<p class="notice warn map-note">تعذّر قياس مسافة الطريق عبر الخريطة (الحالة: ${esc(st)}) — يُستخدم تقدير التقسيم الإداري مؤقتاً</p>`;
+  }
   /* Optional pin-picker block for the booking/parcel forms (maps mode only —
      returns '' with no key, so the forms are unchanged by default). */
   function mapPinBlock(formKind, which){
@@ -1445,7 +1465,7 @@
     return `<div class="map-block"><label>${which==='delivery' ? '📍 حدّد موقع التسليم على الخريطة (اختياري)' : '📍 حدّد موقع الاستلام على الخريطة (اختياري)'}</label>
     <div class="barq-map-slot barq-map" data-kind="pin" data-form="${formKind}" data-which="${which}"></div>
     <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.mapUseMyLocation('${formKind}','${which}')">📍 موقعي الحالي</button>
-    <span class="muted" id="${cid}">${lat!=null && lng!=null ? `الموقع المحدد: ${Number(lat).toFixed(5)}، ${Number(lng).toFixed(5)}` : 'اسحب الدبوس أو انقر على الخريطة لتحديد الموقع بدقة — خطوة اختيارية ترفع دقة حساب المسافة والسعر'}</span></p></div>`;
+    <span class="muted" id="${cid}">${lat!=null && lng!=null ? `الموقع المحدد: ${Number(lat).toFixed(5)}، ${Number(lng).toFixed(5)}` : 'اسحب الدبوس أو انقر على الخريطة لتحديد الموقع بدقة — خطوة اختيارية ترفع دقة حساب المسافة والسعر'}</span></p>${mapMeasureNote(formKind, which, store)}</div>`;
   }
   /* Passenger-side live driver tracking (maps mode only): on an assigned/
      accepted booking, a small map with the driver's marker (+ the pickup pin
