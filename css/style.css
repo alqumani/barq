@@ -227,3 +227,31 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .skel-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:var(--sp-4)}
 .skel-tile{height:96px}
 .skel-card{height:150px;margin-bottom:var(--sp-4)}
+
+/* ---------- v26: booking card + location sheet + ranked results ----------
+   Solid colours only (the identity bans gradients). The card reuses the
+   .switch segmented pill, .fchip chips and .bk-card surfaces; the sheet is
+   a fixed bottom sheet over a dimmed page, app-consistent. */
+.book-card{padding-top:14px}
+.book-seg{margin-bottom:var(--sp-3)}
+.book-seg button{flex:1;font-weight:700}
+.date-chips{margin:0 0 var(--sp-2)}
+.loc-row{display:flex;align-items:center;gap:12px;width:100%;background:var(--royal-softer);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:54px;margin-bottom:var(--sp-2);text-align:right;font-size:15px;color:var(--text);cursor:pointer}
+.loc-row.static{cursor:default;background:#fff}
+.loc-lb{font-weight:800;color:var(--royal-deep);min-width:52px}
+.loc-val{flex:1;font-weight:600}
+.stepper{display:inline-flex;align-items:center;gap:14px}
+.step-btn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--royal-deep);font-size:20px;font-weight:800;line-height:1;display:flex;align-items:center;justify-content:center}
+.step-btn:disabled{opacity:.35}
+.step-val{font-size:17px;min-width:22px;text-align:center}
+.book-search{width:100%}
+.sheet-overlay{position:fixed;inset:0;background:rgba(10,22,48,.45);z-index:60;display:flex;align-items:flex-end;justify-content:center}
+.sheet{background:#fff;width:100%;max-width:560px;max-height:88vh;overflow-y:auto;border-radius:20px 20px 0 0;padding:16px 16px 20px;box-shadow:var(--shadow-sm);animation:viewIn .2s ease both}
+.sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-2);font-size:16px}
+.sheet-crumbs{margin:var(--sp-2) 0}
+.sheet-next{opacity:.65;border-style:dashed}
+.sheet-shortcuts{margin-bottom:var(--sp-2)}
+.sheet-list{display:flex;flex-direction:column;max-height:38vh;overflow-y:auto;margin:var(--sp-2) 0}
+.sheet-item{display:flex;align-items:center;justify-content:space-between;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);padding:12px 4px;min-height:48px;font-size:15px;color:var(--text);text-align:right;cursor:pointer}
+.sheet-item:active{background:var(--royal-softer)}
+.res-group{margin:14px 0 8px;color:var(--royal-deep)}
