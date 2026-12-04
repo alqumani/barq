@@ -43,22 +43,22 @@
         { id:'u-admin', name:'مدير النظام', email:'admin@barq.jo', password:'admin123', phone:'0790000000', role:'admin', driver:null },
         { id:'u-staff', name:'موظفة الدعم (صلاحيات محدودة)', email:'staff@barq.jo', password:'staff123', phone:'0790000010', role:'staff', driver:null },
         { id:'u-driver1', name:'أحمد السرحان', email:'driver@barq.jo', password:'driver123', phone:'0771111111', role:'user',
-          driver:{ verification:'approved', baseCenterId:'mafraq', zonesServed:['z-mgheer','z-manshieh'], accepting:true, rating:4.8,
+          driver:{ verification:'approved', baseCenterId:'mafraq', zonesServed:['z-mgheer','z-manshieh'], accepting:true, rating:4.8, driverCliqAlias:'DRIVER1', // demo alias — the driver's OWN CliQ, shown to HIS passengers after assignment (demo data)
             vehicle:{ make:'هيونداي إلنترا', plate:'20-12345', year:2019, capacity:4 },
             docs:{ idNumber:'9901012345', licenseNo:'L-1001', licenseExpiry:'2027-05-01', vehicleLicenseExpiry:'2027-03-01' },
             subscription: sub('2026-12-01', 1, 10, true) } },
         { id:'u-driver2', name:'محمد الخالدي', email:'driver2@barq.jo', password:'driver123', phone:'0772222222', role:'user',
-          driver:{ verification:'approved', baseCenterId:'amman', zonesServed:['z-sweileh'], accepting:true, rating:4.5,
+          driver:{ verification:'approved', baseCenterId:'amman', zonesServed:['z-sweileh'], accepting:true, rating:4.5, driverCliqAlias:'MKHALDI', // demo alias
             vehicle:{ make:'كيا سيراتو', plate:'18-54321', year:2018, capacity:4 },
             docs:{ idNumber:'9902023456', licenseNo:'L-1002', licenseExpiry:'2026-12-20', vehicleLicenseExpiry:'2027-01-15' },
             subscription: sub('2026-11-20', 1, 10, false) } },
         { id:'u-driver3', name:'سامر حداد', email:'driver3@barq.jo', password:'driver123', phone:'0773333333', role:'user',
-          driver:{ verification:'approved', baseCenterId:'irbid', zonesServed:['z-husun'], accepting:true, rating:4.2,
+          driver:{ verification:'approved', baseCenterId:'irbid', zonesServed:['z-husun'], accepting:true, rating:4.2, driverCliqAlias:'SAMERH', // demo alias
             vehicle:{ make:'تويوتا كورولا', plate:'22-98765', year:2020, capacity:4 },
             docs:{ idNumber:'9903034567', licenseNo:'L-1003', licenseExpiry:'2027-08-01', vehicleLicenseExpiry:'2027-06-01' },
             subscription: sub('2026-12-02', 1, 10, true) } },
         { id:'u-driver4', name:'خالد العزام (قيد الاعتماد)', email:'driver4@barq.jo', password:'driver123', phone:'0774444444', role:'user',
-          driver:{ verification:'pending', baseCenterId:'zarqa', zonesServed:[], accepting:false, rating:null,
+          driver:{ verification:'pending', baseCenterId:'zarqa', zonesServed:[], accepting:false, rating:null, driverCliqAlias:'',
             vehicle:{ make:'نيسان صني', plate:'15-11111', year:2017, capacity:4 },
             docs:{ idNumber:'9904045678', licenseNo:'L-1004', licenseExpiry:'2027-02-01', vehicleLicenseExpiry:'2026-12-30' },
             subscription: null } },
@@ -66,10 +66,10 @@
         { id:'u-pass2', name:'عمر النجار', email:'pass2@barq.jo', password:'pass123', phone:'0786666666', role:'user', driver:null }
       ],
       trips: [
-        { id:'t1', driverId:'u-driver1', fromId:'mafraq', toId:'amman', datetime:'2026-12-05T08:00', vehicleCapacity:4, bookedSeats:1, availableSeats:3, status:'open', demo:true },
-        { id:'t2', driverId:'u-driver2', fromId:'amman', toId:'irbid', datetime:'2026-12-05T09:30', vehicleCapacity:4, bookedSeats:0, availableSeats:4, status:'open', demo:true },
-        { id:'t3', driverId:'u-driver3', fromId:'irbid', toId:'amman', datetime:'2026-12-05T07:15', vehicleCapacity:4, bookedSeats:2, availableSeats:2, status:'open', demo:true },
-        { id:'t4', driverId:'u-driver1', fromId:'amman', toId:'mafraq', datetime:'2026-12-04T06:30', vehicleCapacity:4, bookedSeats:4, availableSeats:0, status:'done', demo:true }
+        { id:'t1', driverId:'u-driver1', fromId:'mafraq', toId:'amman', datetime:'2026-12-05T08:00', vehicleCapacity:4, bookedSeats:1, availableSeats:3, status:'open', acceptsParcels:true, demo:true },
+        { id:'t2', driverId:'u-driver2', fromId:'amman', toId:'irbid', datetime:'2026-12-05T09:30', vehicleCapacity:4, bookedSeats:0, availableSeats:4, status:'open', acceptsParcels:true, demo:true },
+        { id:'t3', driverId:'u-driver3', fromId:'irbid', toId:'amman', datetime:'2026-12-05T07:15', vehicleCapacity:4, bookedSeats:2, availableSeats:2, status:'open', acceptsParcels:false, demo:true },
+        { id:'t4', driverId:'u-driver1', fromId:'amman', toId:'mafraq', datetime:'2026-12-04T06:30', vehicleCapacity:4, bookedSeats:4, availableSeats:0, status:'done', acceptsParcels:true, demo:true }
       ],
       bookings: [
         { id:'b1', passengerId:'u-pass1', passengerName:'ليان العمري', passengerPhone:'0785555555', tripId:'t4', driverId:'u-driver1',
@@ -101,9 +101,9 @@
         { id:'c2', kind:'parcel', refId:'p1', driverId:'u-driver1', amount:0.5, collection:'subscription_deduction', at:'2026-12-03T11:20', demo:true }
       ],
       payments: [
-        { id:'pay1', kind:'booking', refId:'b1', amount:5, method:'cash', status:'paid_to_driver', at:'2026-12-04T07:45', demo:true },
-        { id:'pay2', kind:'parcel', refId:'p1', amount:5, method:'cash', status:'paid_to_driver', at:'2026-12-03T11:20', demo:true },
-        { id:'pay3', kind:'subscription', refId:'u-driver2', amount:10, method:'cash', status:'received', at:'2026-11-20T10:00', demo:true }
+        { id:'pay1', kind:'booking', refId:'b1', amount:5, method:'cash', status:'paid_to_driver', direction:'passenger_to_driver', at:'2026-12-04T07:45', demo:true },
+        { id:'pay2', kind:'parcel', refId:'p1', amount:5, method:'cash', status:'paid_to_driver', direction:'passenger_to_driver', at:'2026-12-03T11:20', demo:true },
+        { id:'pay3', kind:'subscription', refId:'u-driver2', amount:10, method:'cash', status:'received', direction:'driver_to_platform', at:'2026-11-20T10:00', demo:true }
       ],
       complaints: [
         { id:'cmp1', userId:'u-pass1', userName:'ليان العمري', text:'تأخر السائق 10 دقائق عن الموعد (شكوى تجريبية)', status:'open', at:'2026-12-04T08:00', demo:true }
@@ -111,7 +111,9 @@
       audit: [
         { id:'a1', at:'2026-12-04T09:00', actor:'النظام', action:'تهيئة البيانات التجريبية (Seed) — بيانات تجريبية ليست حجوزات حقيقية' }
       ],
-      seq: { booking:100, parcel:100, trip:100, complaint:100, audit:100, commission:100, payment:100, zone:100, user:100 }
+      // In-app notifications (spec round 2026-12-04) — empty at seed; actions create them
+      notifications: [],
+      seq: { booking:100, parcel:100, trip:100, complaint:100, audit:100, commission:100, payment:100, zone:100, user:100, notification:100 }
     };
   };
 })(typeof self !== 'undefined' ? self : this);
