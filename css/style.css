@@ -1,70 +1,91 @@
-/* BARQ visual system (UX polish round — best-of Uber/Careem/Jeeny synthesis, 2026-12-04).
-   Palette derived from the owner's logo: deep indigo/navy + cyan→blue gradient accent,
-   soft neutral background, white cards, one radius/shadow scale, calm muted status
-   colours. Design goals: calm for the eye, one primary action per screen, and
-   thumb-friendly targets (≥44px) for passenger, driver and admin alike. */
+/* BARQ visual system v15 — OWNER-SET brand identity (2026-12-04).
+   The owner fixed the identity himself: PRIMARY = royal blue, SECONDARY =
+   white; modern, simple, professional commercial-app look (references:
+   SHIFT's deep royal-blue splash + clean white cards, a tidy fare-confirm
+   screen with one big CTA, a bookings screen with a bold coloured header,
+   white trip cards and a bottom tab bar). The previous cyan→blue gradient
+   chrome is RETIRED — the owner's logo image keeps its own artwork, but no
+   UI chrome (header, buttons, cards) uses a gradient any more.
+   Exact palette:
+     --royal       #1d4ed8  primary royal blue (header, primary buttons, active states, KPI numerals)
+     --royal-dark  #1740b4  hover / pressed shade of the primary
+     --royal-deep  #10275e  deep royal accent (totals, strong numerals)
+     --royal-soft  #e9effd  royal tint surface (chips, table heads, switch track, demo panel)
+     --royal-line  #c7d6fa  royal tint border
+     --royal-softer #f4f7fe palest royal tint (price box, captain card)
+     --bg          #f3f6fc  very light blue-grey app background
+     surfaces      #ffffff  white cards / nav / sheets (the secondary colour)
+   One radius/shadow scale, ≥44px touch targets, calm muted status colours. */
 :root{
-  --navy:#0a1f44; --navy2:#14336e; --indigo:#1b2a5e;
-  --cyan:#00b7e6; --blue:#0a6cff; --accent-grad:linear-gradient(120deg,#00b7e6,#0a6cff);
-  --bg:#f6f8fc; --card:#fff;
-  --text:#182540; --muted:#68788f; --line:#dfe7f2;
+  --royal:#1d4ed8; --royal-dark:#1740b4; --royal-deep:#10275e;
+  --royal-soft:#e9effd; --royal-line:#c7d6fa; --royal-softer:#f4f7fe;
+  --bg:#f3f6fc; --card:#fff;
+  --text:#182540; --muted:#64748f; --line:#e3eaf5;
   --ok:#12805c; --ok-bg:#e2f4ec; --bad:#cf3f57; --bad-bg:#fbe7ea; --warn:#a86e0a; --warn-bg:#faf0da;
-  --info-bg:#e8f3fd; --info-line:#bcd9f5;
-  --r-sm:10px; --radius:16px; --r-lg:22px;
-  --shadow:0 2px 10px rgba(10,31,68,.05),0 10px 28px rgba(10,31,68,.06);
-  --shadow-sm:0 1px 4px rgba(10,31,68,.06);
+  --info-bg:#e9effd; --info-line:#c7d6fa;
+  --r-sm:10px; --radius:18px; --r-lg:24px;
+  --shadow:0 1px 3px rgba(16,39,94,.05),0 12px 32px rgba(16,39,94,.08);
+  --shadow-sm:0 1px 3px rgba(16,39,94,.06),0 4px 14px rgba(16,39,94,.05);
 }
 *{box-sizing:border-box} html{direction:rtl}
 body{margin:0;font-family:"Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px}
-a{color:var(--blue)}
-header.top{background:linear-gradient(120deg,var(--navy),var(--indigo) 55%,#0a4d8f);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:var(--shadow)}
-.logo{font-size:22px;font-weight:800;letter-spacing:.5px}.logo .bolt{color:var(--cyan)}
-.logo small{display:block;font-size:11px;font-weight:400;color:#bcd7ff}
+a{color:var(--royal)}
+header.top{background:var(--royal);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(16,39,94,.22)}
+header.top .logo img{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
+.logo{font-size:22px;font-weight:800;letter-spacing:.5px}
+.logo small{display:block;font-size:11px;font-weight:400;color:#d3e0fd}
 header.top .spacer{flex:1}
-.chip{background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
+.chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
 button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px}
-.btn{background:var(--navy);color:#fff}.btn:hover{background:var(--navy2)}
-/* Primary CTA: the logo's cyan→blue gradient (replaces the old amber accent everywhere) */
-.btn-accent{background:var(--accent-grad);color:#fff;font-weight:700;box-shadow:0 4px 14px rgba(10,108,255,.25)}
-.btn-accent:hover{filter:brightness(1.06)}
-.btn-cyan{background:var(--accent-grad);color:#fff;font-weight:700}
+.btn{background:var(--royal);color:#fff}.btn:hover{background:var(--royal-dark)}
+/* Primary actions: solid royal blue (the old cyan→blue gradient is retired) */
+.btn-accent{background:var(--royal);color:#fff;font-weight:700;box-shadow:0 4px 14px rgba(29,78,216,.28)}
+.btn-accent:hover{background:var(--royal-dark)}
+.btn-cyan{background:var(--royal);color:#fff;font-weight:700}
+.btn-cyan:hover{background:var(--royal-dark)}
+/* Main booking CTA: large, grows to fill its row, strongly rounded — the
+   reference fare-confirm screen's one big action, in royal blue. */
+.btn-cta{flex:1;min-height:54px;font-size:16.5px;font-weight:800;border-radius:16px}
 .btn-ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
 .btn-ok{background:var(--ok);color:#fff}.btn-bad{background:var(--bad);color:#fff}
 .btn-sm{padding:6px 12px;font-size:12.5px;border-radius:var(--r-sm);min-height:38px}
 main{max-width:1080px;margin:0 auto;padding:16px}
-.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:18px;margin-bottom:14px;box-shadow:var(--shadow)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:16px;box-shadow:var(--shadow)}
 .grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.g3{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
-.kpi{background:linear-gradient(160deg,#fff,#eef4ff);border:1px solid var(--line);border-radius:var(--radius);padding:14px}
-.kpi b{font-size:24px;color:var(--navy)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow-sm)}
+.kpi b{font-size:24px;color:var(--royal)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
 label{display:block;font-size:13px;color:var(--muted);margin:8px 0 4px}
 input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:14px;background:#fff;min-height:44px;line-height:1.5}
-input:focus,select:focus,textarea:focus{outline:2px solid rgba(0,183,230,.45);border-color:var(--cyan)}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(29,78,216,.35);border-color:var(--royal)}
 textarea{resize:vertical;min-height:0}
-table{width:100%;border-collapse:collapse;font-size:13px} th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
-th{color:var(--muted);font-weight:600;background:#f7f9fc}
-.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:#e8eefb;color:var(--navy2);line-height:1.7}
+table{width:100%;border-collapse:collapse;font-size:13px;background:#fff} th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
+th{color:var(--royal-dark);font-weight:700;background:var(--royal-soft)}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:var(--royal-soft);color:var(--royal-dark);line-height:1.7}
 .badge.ok{background:var(--ok-bg);color:#0a5c41}.badge.bad{background:var(--bad-bg);color:#8f2438}.badge.warn{background:var(--warn-bg);color:#7a5205}.badge.demo{background:#eef1f5;color:#5b6a7d}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .tabs button{background:#fff;border:1px solid var(--line);color:var(--text)}
-.tabs button.active{background:var(--navy);color:#fff;border-color:var(--navy)}
+.tabs button.active{background:var(--royal);color:#fff;border-color:var(--royal)}
 .notice{border-radius:12px;padding:10px 12px;font-size:13px;margin:10px 0}
 .notice.warn{background:#fdf6e3;border:1px solid #ecd9a0}.notice.err{background:#fdf0f2;border:1px solid #f0c3cc}.notice.ok{background:var(--ok-bg);border:1px solid #a9dfc6}.notice.info{background:var(--info-bg);border:1px solid var(--info-line)}
 /* Calm price summary card (upfront total before confirming — Uber/Careem pattern) */
-.price-box{background:#f4f9ff;border:1px solid var(--info-line);border-radius:var(--radius);padding:14px 16px;font-size:14px}
-.price-box .total{font-size:21px;font-weight:800;color:var(--navy)}
-.price-sum{width:100%;border-collapse:collapse}
+.price-box{background:var(--royal-softer);border:1px solid var(--info-line);border-radius:var(--radius);padding:14px 16px;font-size:14px}
+.price-box .total{font-size:21px;font-weight:800;color:var(--royal-deep)}
+.price-sum{width:100%;border-collapse:collapse;background:transparent}
 .price-sum td{border:none;padding:5px 0;font-size:14px}
 .price-sum td:last-child{text-align:left;font-weight:600;white-space:nowrap}
 .price-sum tr.sum-total td{border-top:1px solid var(--info-line);padding-top:10px}
-.price-sum tr.sum-total td:last-child{font-size:20px;font-weight:800;color:var(--navy)}
+.price-sum tr.sum-total td:last-child{font-size:20px;font-weight:800;color:var(--royal-deep)}
 .price-detail{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.7}
 .muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.login-wrap{max-width:430px;margin:40px auto}
-.demo-accts{background:var(--navy);color:#dceaff;border-radius:12px;padding:12px;font-size:13px;line-height:1.9}
-h2{margin:4px 0 12px;font-size:19px} h3{margin:10px 0 8px;font-size:15px}
-.switch{display:flex;background:#e8eefb;border-radius:999px;padding:4px;gap:4px}
-.switch button{background:transparent;color:var(--navy);padding:7px 16px;border-radius:999px;min-height:40px}
-.switch button.active{background:var(--navy);color:#fff}
+/* Login / register: white card on a royal-blue-tinted backdrop, commercial entry */
+main:has(.login-wrap){background:var(--royal-soft)}
+.login-wrap{max-width:430px;margin:36px auto}
+.login-wrap .card{border-radius:var(--r-lg);border-color:var(--royal-line);box-shadow:0 18px 44px rgba(16,39,94,.16);padding:24px}
+.demo-accts{background:var(--royal-soft);color:var(--text);border:1px solid var(--royal-line);border-radius:var(--radius);padding:12px 14px;font-size:13px;line-height:1.9}
+h2{margin:4px 0 12px;font-size:20px;font-weight:800} h3{margin:10px 0 8px;font-size:15px}
+.switch{display:flex;background:var(--royal-soft);border-radius:999px;padding:4px;gap:4px}
+.switch button{background:transparent;color:var(--royal-dark);padding:7px 16px;border-radius:999px;min-height:40px}
+.switch button.active{background:var(--royal);color:#fff}
 /* ----- Status timeline / stepper (trip-status tracking — Uber/Careem pattern) ----- */
 .steps{list-style:none;display:flex;gap:0;margin:12px 0 4px;padding:0}
 .steps li{flex:1;text-align:center;position:relative;font-size:11.5px;color:var(--muted);padding-top:2px}
@@ -74,26 +95,46 @@ h2{margin:4px 0 12px;font-size:19px} h3{margin:10px 0 8px;font-size:15px}
 .steps li.done{color:var(--ok)}
 .steps li.done::before{background:var(--ok)}
 .steps li.done i{background:var(--ok);border-color:var(--ok);color:#fff}
-.steps li.current{color:var(--navy);font-weight:700}
-.steps li.current::before{background:linear-gradient(90deg,var(--ok),var(--line))}
-.steps li.current i{background:#fff;border-color:var(--blue);color:var(--blue);box-shadow:0 0 0 4px rgba(10,108,255,.14)}
+.steps li.current{color:var(--royal-dark);font-weight:700}
+.steps li.current::before{background:var(--ok)}
+.steps li.current i{background:#fff;border-color:var(--royal);color:var(--royal);box-shadow:0 0 0 4px rgba(29,78,216,.14)}
 .steps.sm li{font-size:10.5px}.steps.sm li i{width:19px;height:19px;font-size:10px}
 /* ----- Captain (driver) card shown to the passenger after acceptance ----- */
-.captain{display:flex;gap:12px;align-items:center;background:linear-gradient(160deg,#fbfdff,#eef5ff);border:1px solid var(--info-line);border-radius:var(--radius);padding:12px 14px;margin-top:10px}
-.captain .avatar{width:54px;height:54px;border-radius:50%;object-fit:cover;flex:none;background:var(--accent-grad);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;border:2px solid #fff;box-shadow:var(--shadow-sm)}
+.captain{display:flex;gap:12px;align-items:center;background:var(--royal-softer);border:1px solid var(--info-line);border-radius:var(--radius);padding:12px 14px;margin-top:10px}
+.captain .avatar{width:54px;height:54px;border-radius:50%;object-fit:cover;flex:none;background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;border:2px solid #fff;box-shadow:var(--shadow-sm)}
 .captain .cinfo{flex:1;min-width:0}
-.captain .cname{font-weight:800;font-size:16px;color:var(--navy)}
+.captain .cname{font-weight:800;font-size:16px;color:var(--royal-deep)}
 .captain .cmeta{color:var(--muted);font-size:12.5px}
 .captain .cactions{display:flex;gap:8px;flex:none}
 .captain .cactions a{min-height:46px;display:inline-flex;align-items:center;padding:8px 14px;font-size:13.5px;font-weight:700}
 /* ----- Booking / parcel cards (passenger lists) ----- */
-.bk-card{border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;margin-bottom:12px;background:#fff;box-shadow:var(--shadow-sm)}
+.bk-card{border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px;background:#fff;box-shadow:var(--shadow-sm)}
 .bk-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start}
-.bk-route{font-size:16.5px;font-weight:800;color:var(--navy)}
-.bk-price{font-size:19px;font-weight:800;color:var(--navy);white-space:nowrap}
+.bk-route{font-size:16.5px;font-weight:800;color:var(--royal-deep)}
+.bk-price{font-size:19px;font-weight:800;color:var(--royal);white-space:nowrap}
 /* ----- Driver request cards: fare first, big thumb-friendly actions ----- */
-.fare-big{font-size:22px;font-weight:800;color:var(--navy);line-height:1.3}
+.fare-big{font-size:22px;font-weight:800;color:var(--royal);line-height:1.3}
 .req-actions{display:flex;flex-direction:column;gap:8px;min-width:150px}
 .req-actions button{min-height:50px;font-size:15px;font-weight:800;border-radius:12px;width:100%}
-@media(max-width:640px){ main{padding:10px} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} }
+/* ----- Bottom tab bar (passenger + driver shells) -----
+   The SAME tab buttons, order and A.setTab handlers as the old top .tabs,
+   restructured as a fixed bottom bar (reference bookings screen): white
+   surface, icon over label, active tab in royal blue with a top indicator.
+   Centred within the app max-width on desktop; content gets bottom padding
+   via the :has() rules so nothing hides behind the bar. The ADMIN shell
+   keeps its top .tabs (dense data work) and never renders .bottom-nav. */
+.bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:1080px;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(16,39,94,.10);display:flex;z-index:30;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.bnav-btn{flex:1;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px 2px;min-height:54px;color:var(--muted);border-radius:12px;position:relative}
+.bnav-ic{font-size:20px;line-height:1.25}
+.bnav-lb{font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.bnav-btn.active{color:var(--royal)}
+.bnav-btn.active::before{content:'';position:absolute;top:-7px;left:50%;transform:translateX(-50%);width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--royal)}
+body:has(.bottom-nav) main{padding-bottom:100px}
+body:has(.bottom-nav) footer{padding-bottom:100px}
+/* ----- Google Maps blocks (pin picker + live driver tracking) -----
+   Rendered ONLY when a Maps API key is configured (js/config.js); without a
+   key no .barq-map element ever reaches the DOM and the app looks unchanged. */
+.map-block{margin:12px 0}
+.barq-map{height:230px;border-radius:var(--radius);border:1px solid var(--line);background:var(--royal-soft);overflow:hidden}
+@media(max-width:640px){ main{padding:10px} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} .bnav-lb{font-size:10px} .bnav-ic{font-size:18px} }
 footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
