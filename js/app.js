@@ -34,6 +34,8 @@
     state.users.forEach(u=>{ if (u.driver && u.driver.driverCliqAlias===undefined) u.driver.driverCliqAlias=''; });
     // Migration: account status (violations/suspension, feature audit 2026-12-04) — everyone active unless admin suspended them
     state.users.forEach(u=>{ if (!u.status) u.status='active'; });
+    // Migration: favourite addresses (v24) — every user carries a favorites list
+    state.users.forEach(u=>{ if (!Array.isArray(u.favorites)) u.favorites=[]; });
     // Migration: driver rating bookkeeping (running average + count) and the parcel opt-in flag.
     // ratingCount seeds at 1 when a (demo) rating already exists so the stored average is
     // treated as one rating's worth and real passenger ratings keep averaging from there.
@@ -166,6 +168,7 @@
     state.pointsLog.unshift({ id:uid('points'), userId, delta, reason, at:nowISO(), refId:refId||null });
     return u.pointsBalance;
   }
+  const FAVORITES_MAX = 10; // favourite addresses per user (v24 cap)
   function pointsOf(u){ return u ? (u.pointsBalance||0) : 0; }
   function pointsHistory(userId){ return (state.pointsLog||[]).filter(e=>e.userId===userId); }
   /* ---------- Payment handshake (owner v23 package, 2026-12-05) ----------
@@ -758,7 +761,7 @@
     },
     register(ev){ ev.preventDefault(); const f=ev.target;
       if (state.users.some(x=>x.email===f.email.value.trim())) { alert('هذا البريد مسجل مسبقاً'); return; }
-      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null, pointsBalance:0 };
+      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null, pointsBalance:0, favorites:[] };
       state.users.push(u);
       // Loyalty (v23): the welcome award happens ONLY here — the register flow.
       // Seed/demo/pre-existing accounts never receive it retroactively.
@@ -768,7 +771,26 @@
       session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); render();
     },
     logout(){ stopLocationWatch(); session=null; localStorage.removeItem(SES); render(); },
-    setMode(m){ ui.mode=m; render(); },
+    /* Favourite addresses (v24): saved per user in the synced state
+       (user.favorites: [{id, label, address}]), managed from «القائمة» →
+       «العناوين المفضلة». «استخدام كعنوان استلام» prefills the booking
+       form's pickup-address TEXT field only — cascade/pin are untouched. */
+    addFavorite(ev){ ev.preventDefault(); const f=ev.target, u=me(); if(!u) return;
+      const label=f.label.value.trim(), address=f.address.value.trim();
+      if (!label || !address){ alert('أدخل اسم العنوان ونص العنوان'); return; }
+      if (!Array.isArray(u.favorites)) u.favorites=[];
+      if (u.favorites.length>=FAVORITES_MAX){ alert(`وصلت للحد الأقصى (${FAVORITES_MAX} عناوين مفضلة)`); return; }
+      u.favorites.push({ id:uid('fav'), label, address });
+      audit(u.name, `إضافة عنوان مفضل «${label}»`); save(); render(); },
+    deleteFavorite(id){ const u=me(); if(!u || !Array.isArray(u.favorites)) return;
+      const i=u.favorites.findIndex(x=>x.id===id); if (i<0) return;
+      const gone=u.favorites.splice(i,1)[0];
+      audit(u.name, `حذف عنوان مفضل «${gone.label}»`); save(); render(); },
+    useFavorite(id){ const u=me(); if(!u) return;
+      const fav=(u.favorites||[]).find(x=>x.id===id); if(!fav) return;
+      const v=bookFormValues(); v.pickupAddress=fav.address; ui.bookPrice=null;
+      ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
+      const el=document.getElementById('bk-addr'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView(); },
     /* Opening the notifications tab marks all of the user's notifications read
        (mark-all-read on open) and persists that through the normal save/sync. */
     setTab(t){ ui.tab=t;
@@ -817,18 +839,19 @@
     bookWhenSet(mode){ const cur=captureBookForm(); cur.when = mode==='now' ? 'now' : 'later'; ui.bookPrice=null; render(); },
     /* Passenger home entry cards (spec home screen): «احجز مقعداً» lands on the
        home tab's booking form (and focuses its first field), «أرسل أمانة» opens
-       the parcels tab, «أنا سائق» opens driver mode when the user is an approved
-       driver and the driver-application flow otherwise. */
+       the parcels tab. (The 'driver' destination remains for compatibility —
+       since v24 the driver application is reached from «القائمة», and the
+       shell itself is identity-routed, so it simply opens the driver tab.) */
     goHomeCard(dest){ const u=me(); if(!u) return;
       if (dest==='parcel'){ ui.tab='parcels'; render(); return; }
-      if (dest==='driver'){ if (u.driver && u.driver.verification==='approved') ui.mode='driver'; ui.tab='driver'; render(); return; }
-      ui.tab='home'; render();
+      if (dest==='driver'){ ui.tab='driver'; render(); return; }
+      ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el=document.getElementById('bk-from'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView();
     },
     /* Hero search pill «إلى أين؟» (v23 home redesign): lands on the home tab's
        booking form and focuses the DESTINATION (route «إلى») select, so the
        passenger starts by picking where he is going. */
-    goDestination(){ ui.mode='passenger'; ui.tab='home'; render();
+    goDestination(){ ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el=document.getElementById('bk-to'); if (el && el.focus) el.focus(); if (el && el.scrollIntoView) el.scrollIntoView();
     },
     previewBook(){
@@ -968,7 +991,7 @@
         deliveryArea:b.deliveryPath?b.deliveryPath.area:'', deliveryLocality:b.deliveryPath?b.deliveryPath.locality:'',
         pickupPathKey:b.pickupPath?(b.pickupPath.key||null):null, deliveryPathKey:b.deliveryPath?(b.deliveryPath.key||null):null,
         seats:b.seats, paymentMethod:b.paymentMethod||'cash', when:'later' });
-      ui.bookPrice = null; ui.mode = 'passenger'; ui.tab = 'home'; render();
+      ui.bookPrice = null; ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
     },
     /* Reverse repeat (v23 home last-trip card «عكس المسار»): the same prefill as
@@ -985,7 +1008,7 @@
         deliveryArea:b.pickupPath?b.pickupPath.area:'', deliveryLocality:b.pickupPath?b.pickupPath.locality:'',
         pickupPathKey:b.deliveryPath?(b.deliveryPath.key||null):null, deliveryPathKey:b.pickupPath?(b.pickupPath.key||null):null,
         seats:b.seats, paymentMethod:b.paymentMethod||'cash', when:'later' });
-      ui.bookPrice = null; ui.mode = 'passenger'; ui.tab = 'home'; render();
+      ui.bookPrice = null; ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
       const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
     },
     cancelBooking(id){ const b=state.bookings.find(x=>x.id===id); if(!b) return;
@@ -1047,7 +1070,7 @@
       state.trips.unshift({ id:uid('trip'), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
         vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
         acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }); // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
-      audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='driver'; render();
+      audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render();
     },
     /* OPEN dispatch: the first eligible driver to accept wins the request. */
     driverAccept(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b) return;
@@ -1556,6 +1579,10 @@
 
   function render(){
     const app=document.getElementById('app'); const u=me();
+    /* v24 identity routing: NO manual راكب/سائق toggle — the shell follows the
+       logged-in ACCOUNT on every render (approved driver → driver shell,
+       everyone else → passenger shell). No stored manual override exists. */
+    if (u && u.role!=='admin' && u.role!=='staff') ui.mode = (u.driver && u.driver.verification==='approved') ? 'driver' : 'passenger';
     document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)} — ${u.role==='admin'?'مدير':u.role==='staff'?'موظف':(ui.mode==='driver'?'واجهة السائق':'واجهة الراكب')}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
     if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
@@ -1674,14 +1701,30 @@
     <p><button class="btn-cyan" style="width:100%">إنشاء حساب</button></p></form></div></div>`;
   }
 
+  /* v24 shells (owner's order): the bottom bar has EXACTLY four tabs per
+     shell; everything else moved into the «القائمة» menu screen. There is NO
+     manual راكب/سائق toggle any more — render() derives ui.mode from the
+     logged-in account (approved driver → driver shell, otherwise passenger
+     shell). Views opened from «القائمة» highlight the «القائمة» tab. */
+  const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support'];
+  const PASS_TABS = ['home','trips','mybookings'].concat(PASS_MENU_TABS);
+  const DRV_MENU_TABS = ['menu','dues','driverprofile','favorites','notifs','support'];
+  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings'].concat(DRV_MENU_TABS);
+
   function userShell(u){
-    const isDriver = u.driver && u.driver.verification==='approved';
-    let tabs = [['home','🏠 الرئيسية / حجز'],['trips','🚌 الرحلات المنشورة'],['mybookings','🎫 حجوزاتي'],['parcels','📦 الأمانات']];
+    const shell = ui.mode==='driver' ? 'driver' : 'passenger';
+    // A tab that does not belong to this shell (e.g. the account was approved
+    // as a driver mid-session) falls back to the shell's home on this render.
+    if (shell==='driver' && !DRV_TABS.includes(ui.tab)) ui.tab='driver';
+    if (shell==='passenger' && !PASS_TABS.includes(ui.tab)) ui.tab='home';
     const unread = unreadNotifs(u);
-    tabs.push(['notifs',`🔔 الإشعارات${unread?` <span class="badge bad">${unread}</span>`:''}`]);
-    if (isDriver) tabs.push(['driver','🚗 واجهة السائق']);
-    else tabs.push(['driver','🚗 التقديم كسائق']);
-    tabs.push(['support','🛟 الدعم']);
+    const badge = unread ? ` <span class="badge bad">${unread}</span>` : '';
+    const tabs = shell==='driver'
+      ? [['driver','🏠','الرئيسية'],['trips','🚌','الرحلات المنشورة'],['mytrips','🎫','رحلاتي'],['menu','☰','القائمة'+badge]]
+      : [['home','🏠','الرئيسية'],['trips','🚌','الرحلات المنشورة'],['mybookings','🎫','حجوزاتي'],['menu','☰','القائمة'+badge]];
+    const activeTab = shell==='driver'
+      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings'].includes(ui.tab) ? 'driver' : ui.tab))
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : ui.tab);
     let body='';
     if (ui.tab==='home') body=homeCards(u)+bookingForm(u);
     else if (ui.tab==='trips') body=tripsView(u);
@@ -1690,21 +1733,98 @@
     else if (ui.tab==='notifs') body=notifView(u);
     else if (ui.tab==='driver') body=driverView(u);
     else if (ui.tab==='support') body=supportView(u);
-    return `${u.status==='suspended'?`<div class="notice err">⛔ حسابك موقوف من الإدارة (مخالفة) — لا يمكنك إنشاء حجوزات أو أمانات أو استقبال طلبات جديدة حتى إعادة التفعيل. تواصل مع الدعم لمراجعة حالة حسابك.</div>`:''}<div class="row" style="justify-content:space-between"><div class="switch">
-      <button class="${ui.mode!=='driver'?'active':''}" onclick="A.setMode('passenger');A.setTab('home')">راكب</button>
-      <button class="${ui.mode==='driver'?'active':''}" onclick="A.setMode('driver');A.setTab('driver')">سائق</button></div>
-      ${u.driver?`<span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span>`:''}</div>
-    <p></p><nav class="bottom-nav">${tabs.map(t=>{ const sp=t[1].indexOf(' '); const ic=sp>0?t[1].slice(0,sp):'•'; const lb=sp>0?t[1].slice(sp+1):t[1]; return `<button class="bnav-btn${ui.tab===t[0]?' active':''}" onclick="A.setTab('${t[0]}')"><span class="bnav-ic">${ic}</span><span class="bnav-lb">${lb}</span></button>`; }).join('')}</nav>${body}`;
+    else if (ui.tab==='menu') body=menuView(u);
+    else if (ui.tab==='profile') body=profileView(u);
+    else if (ui.tab==='points') body=pointsView(u);
+    else if (ui.tab==='favorites') body=favoritesView(u);
+    else if (ui.tab==='book') body=bookingForm(u)+`<p class="row"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>`;
+    else if (ui.tab==='dues') body=driverDuesView(u);
+    else if (ui.tab==='driverprofile') body=driverProfileView(u);
+    else if (ui.tab==='mytrips') body=driverTripsView(u);
+    return `${u.status==='suspended'?`<div class="notice err">⛔ حسابك موقوف من الإدارة (مخالفة) — لا يمكنك إنشاء حجوزات أو أمانات أو استقبال طلبات جديدة حتى إعادة التفعيل. تواصل مع الدعم لمراجعة حالة حسابك.</div>`:''}${u.driver?`<div class="row" style="justify-content:flex-end"><span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span></div><p></p>`:''}<nav class="bottom-nav">${tabs.map(t=>`<button class="bnav-btn${activeTab===t[0]?' active':''}" onclick="A.setTab('${t[0]}')"><span class="bnav-ic">${t[1]}</span><span class="bnav-lb">${t[2]}</span></button>`).join('')}</nav>${body}`;
+  }
+
+  /* «القائمة» menu screen (v24): sectioned list in the style of the owner's
+     reference account menus — icon + label + optional value/badge + chevron.
+     Every row routes to an existing view/action; nothing here is decorative. */
+  function menuRow(icon, label, onclick, tail){
+    return `<button type="button" class="menu-row" onclick="${onclick}"><span class="menu-ic">${icon}</span><span class="menu-lb">${label}</span>${tail||''}<span class="menu-chv">‹</span></button>`;
+  }
+  function menuView(u){
+    const unread = unreadNotifs(u);
+    const notifTail = unread ? `<span class="badge bad">${unread}</span>` : '';
+    if (ui.mode==='driver'){
+      return `<div class="card menu-card"><h2>☰ القائمة</h2>
+      <h3 class="menu-sec">حسابي</h3>
+      ${menuRow('🚗','ملف السائق وسيارتي',"A.setTab('driverprofile')")}
+      ${menuRow('🧾','مستحقاتي',"A.setTab('dues')",`<span class="menu-val">${driverDuesOwed(u.id).toFixed(2)} د.أ</span>`)}
+      ${menuRow('♥','العناوين المفضلة',"A.setTab('favorites')")}
+      ${menuRow('🔔','الإشعارات',"A.setTab('notifs')",notifTail)}
+      <h3 class="menu-sec">الدعم</h3>
+      ${menuRow('🛟','الدعم والمساعدة',"A.setTab('support')")}
+      <p></p>
+      ${menuRow('🚪','تسجيل الخروج',"A.logout()")}
+      </div>`;
+    }
+    return `<div class="card menu-card"><h2>☰ القائمة</h2>
+    <h3 class="menu-sec">حسابي</h3>
+    ${menuRow('👤','المعلومات الشخصية',"A.setTab('profile')")}
+    ${menuRow('⭐','نقاطي',"A.setTab('points')",`<span class="menu-val">${pointsOf(u)} نقطة</span>`)}
+    ${menuRow('♥','العناوين المفضلة',"A.setTab('favorites')")}
+    ${menuRow('📦','أماناتي',"A.setTab('parcels')")}
+    ${menuRow('🔔','الإشعارات',"A.setTab('notifs')",notifTail)}
+    <h3 class="menu-sec">خدمات</h3>
+    ${menuRow('🚗','التقديم كسائق',"A.setTab('driver')")}
+    <h3 class="menu-sec">الدعم</h3>
+    ${menuRow('🛟','الدعم والمساعدة',"A.setTab('support')")}
+    <p></p>
+    ${menuRow('🚪','تسجيل الخروج',"A.logout()")}
+    </div>`;
+  }
+
+  /* Personal info (v24): a thin read-only screen over the existing account
+     data (name / phone / email / points / driver status + vehicle when an
+     approved driver views it from the passenger-side account data). */
+  function profileView(u){
+    const drv = u.driver;
+    return `<div class="card"><h2>👤 المعلومات الشخصية</h2>
+    <p>الاسم: <b>${esc(u.name)}</b></p>
+    <p>الهاتف: <b>${esc(u.phone)}</b></p>
+    <p>البريد الإلكتروني: <b>${esc(u.email)}</b></p>
+    <p>نقاطي: <b>${pointsOf(u)} نقطة</b> <button class="btn-sm btn-ghost" onclick="A.setTab('points')">عرض النقاط والسجل</button></p>
+    ${drv?`<p>حالة السائق: <span class="badge ${drv.verification==='approved'?'ok':drv.verification==='rejected'?'bad':'warn'}">${drv.verification==='approved'?'معتمد':drv.verification==='pending'?'قيد التحقق':drv.verification==='rejected'?'مرفوض':'لم يقدّم بعد'}</span></p>
+    ${drv.verification==='approved'&&drv.vehicle?`<p class="muted">المركبة: ${esc(drv.vehicle.make)} — لوحة ${esc(drv.vehicle.plate)} — سعة ${drv.vehicle.capacity} | المركز: ${centerName(drv.baseCenterId)}</p>`:''}`:''}
+    </div>`;
+  }
+
+  /* Points screen (v24): the v23 points card, reachable on its own from
+     «القائمة» → «نقاطي» (it also still tops «حجوزاتي» as before). */
+  function pointsView(u){ return pointsCardHtml(u); }
+
+  /* Favourite addresses (v24): add form + saved list. Each favourite can be
+     used as the booking pickup address (A.useFavorite — text field only) or
+     deleted. Storage: user.favorites in the synced state, cap FAVORITES_MAX. */
+  function favoritesView(u){
+    const favs = u.favorites||[];
+    return `<div class="card"><h2>♥ العناوين المفضلة</h2>
+    <form onsubmit="A.addFavorite(event)"><div class="grid g2">
+    <div><label>اسم العنوان (مثال: البيت، الشغل)</label><input name="label" required placeholder="البيت"></div>
+    <div><label>العنوان</label><input name="address" required placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12"></div></div>
+    <p><button class="btn">➕ إضافة عنوان</button> <span class="muted">حتى ${FAVORITES_MAX} عناوين — استخدم أي عنوان كعنوان استلام بضغطة واحدة</span></p></form>
+    ${favs.length?favs.map(f=>`<div class="bk-card"><div class="bk-head"><div><b>♥ ${esc(f.label)}</b><br><span class="muted">📍 ${esc(f.address)}</span></div></div>
+    <p class="row" style="margin-bottom:0"><button class="btn-sm btn" onclick="A.useFavorite('${f.id}')">استخدام كعنوان استلام</button>
+    <button class="btn-sm btn-bad" onclick="A.deleteFavorite('${f.id}')">حذف</button></p></div>`).join(''):'<p class="muted">لا عناوين مفضلة بعد — أضف عنوانك الأول من النموذج أعلاه</p>'}
+    </div>`;
   }
 
   /* Passenger home (v23 redesign — owner's Uber/Petra/Careem references):
      a royal-blue HERO with the big pill destination search «إلى أين؟», two large
      service TILES (the existing «احجز مقعداً» / «أرسل أمانة» entries, same
-     A.goHomeCard actions), the «أنا سائق» entry as a slim row below them, an
-     info-CHIPS row (loyalty balance + last trip), and a LAST-TRIP card with
-     «إعادة الطلب» (existing repeatBooking) + «عكس المسار» (repeatBookingReverse).
-     The booking form stays on the same tab right below, and the bottom tab bar
-     and all navigation are untouched. */
+     A.goHomeCard actions), an info-CHIPS row (loyalty balance + last trip),
+     and a LAST-TRIP card with «إعادة الطلب» (existing repeatBooking) +
+     «عكس المسار» (repeatBookingReverse). The booking form stays on the same
+     tab right below. (v24: the slim «أنا سائق» row was removed by the owner's
+     order — the path to driving is «القائمة» → «التقديم كسائق» now.) */
   function homeCards(u){
     const last = lastCompletedTrip(u);
     return `<div class="hero">
@@ -1716,7 +1836,6 @@
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('book')"><span class="tile-visual">🚗</span><b>🎫 احجز مقعداً</b><span>ابحث عن رحلة إلى وجهتك</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     </div>
-    <div class="driver-row" role="button" tabindex="0" onclick="A.goHomeCard('driver')"><span class="driver-row-t"><b>🚗 أنا سائق</b><span>انشر رحلتك واستقبل الحجوزات</span></span><span class="driver-row-arrow">‹</span></div>
     <div class="chiprow">
     <span class="info-chip">⭐ نقاطي: ${pointsOf(u)}</span>
     ${last?`<span class="info-chip">🕐 آخر رحلة: ${centerName(last.fromId)} ← ${centerName(last.toId)}</span>`:''}
@@ -1926,6 +2045,14 @@
     }
     if (u.driver.verification==='pending') return `<div class="card"><div class="notice warn">⏳ طلبك كسائق قيد التحقق من الإدارة. لن تستقبل حجوزات قبل الاعتماد.</div></div>`;
     if (u.driver.verification==='rejected') return `<div class="card"><div class="notice err">❌ تم رفض طلب السائق. تواصل مع الدعم.</div></div>`;
+    return driverHomeView(u);
+  }
+
+  /* Driver home (v24): identity-routed driver shell, tab 'driver' — the KPI
+     header, live-location sharing, the «book as a passenger» entries and the
+     incoming-request queues. Dues, profile/vehicle and publishing moved to
+     their own tabs behind «القائمة» / «رحلاتي» (owner's v24 nav order). */
+  function driverHomeView(u){
     const d=u.driver, days=subDaysLeft(d.subscription);
     /* Incoming = my accepted/assigned bookings + OPEN requests visible to me
        (pending_dispatch, unassigned, eligible for me, not rejected by me).
@@ -1940,16 +2067,7 @@
     const advanceOf = b => b.status==='pending_dispatch' && !b.immediate && String(b.datetime) > nowISO();
     const incomingNear = incoming.filter(b=>!advanceOf(b));
     const incomingAdvance = incoming.filter(advanceOf).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
-    const myTrips = state.trips.filter(t=>t.driverId===u.id);
     const myComm = driverCommissionsTotal(u.id);
-    /* Payment handshake (v23): my completed passenger bookings split into
-       SETTLED fares (I approved receipt — cash or CliQ) vs fares still
-       AWAITING my confirmation. Only the settled ones count as settled money;
-       the awaiting list below is where I approve them. */
-    const myCompleted = state.bookings.filter(b=>b.driverId===u.id && b.status==='completed' && b.price_snapshot);
-    const settledSum = P.round2(myCompleted.filter(paymentSettled).reduce((a,b)=>a+b.price_snapshot.total,0));
-    const awaitingConfirm = myCompleted.filter(b=>!paymentSettled(b));
-    const pendingSum = P.round2(awaitingConfirm.reduce((a,b)=>a+b.price_snapshot.total,0));
     const hasActiveTrip = state.bookings.some(b=>b.driverId===u.id && ['assigned','accepted'].includes(b.status));
     return `<div class="card"><h2>واجهة السائق — ${esc(u.name)}</h2>
     <div class="grid g4">
@@ -1966,6 +2084,55 @@
     <p class="row"><span class="badge ${d.sharingLocation?'ok':'warn'}">${d.sharingLocation?'المشاركة مفعّلة 🟢':'المشاركة متوقفة 🔴'}</span>
     <button class="btn-sm ${d.sharingLocation?'btn-bad':'btn-ok'}" onclick="A.toggleLocationShare()">${d.sharingLocation?'إيقاف مشاركة موقعي':'📡 مشاركة موقعي أثناء الرحلة'}</button>
     ${d.liveLocation?`<span class="muted">آخر موقع مسجل: ${Number(d.liveLocation.lat).toFixed(5)}، ${Number(d.liveLocation.lng).toFixed(5)} — ${esc(String(d.liveLocation.at||'').replace('T',' '))}</span>`:'<span class="muted">لا موقع مسجل بعد</span>'}</p></div>` : ''}
+    <div class="tiles">
+    <div class="tile" role="button" tabindex="0" onclick="A.setTab('book')"><span class="tile-visual">🚗</span><b>🎫 احجز مقعداً</b><span>احجز رحلتك كراكب بنفس حسابك</span></div>
+    <div class="tile" role="button" tabindex="0" onclick="A.setTab('parcels')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
+    </div>
+    <div class="card"><h2>طلبات جديدة</h2>
+    <p class="muted">الأجرة ظاهرة قبل القبول — أول سائق يقبل يأخذ الطلب، ورفضك يبقيه متاحاً للسائقين الآخرين.</p>
+    ${incomingNear.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${incomingNear.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا طلبات فورية أو قريبة حالياً</p>'}</div>
+    ${incomingAdvance.length?`<div class="card"><h2>📅 طلبات الحجز المسبق القادمة</h2>
+    <p class="muted">حجوزات مجدولة لمواعيد قادمة (مرتبة حسب الموعد) — خطط يومك واقبل من الآن ما يناسبك؛ القبول يثبّت الحجز لك فوراً كأي طلب آخر.</p>
+    <table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}`;
+  }
+
+  /* Driver dues (v24): tab 'dues', reached from «القائمة» → «مستحقاتي» — the
+     platform-dues card plus the v23 awaiting-confirmation payment list,
+     extracted verbatim from the old single-page driver console. */
+  function driverDuesView(u){
+    const d=u.driver;
+    /* Payment handshake (v23): my completed passenger bookings split into
+       SETTLED fares (I approved receipt — cash or CliQ) vs fares still
+       AWAITING my confirmation. Only the settled ones count as settled money;
+       the awaiting list below is where I approve them. */
+    const myCompleted = state.bookings.filter(b=>b.driverId===u.id && b.status==='completed' && b.price_snapshot);
+    const settledSum = P.round2(myCompleted.filter(paymentSettled).reduce((a,b)=>a+b.price_snapshot.total,0));
+    const awaitingConfirm = myCompleted.filter(b=>!paymentSettled(b));
+    const pendingSum = P.round2(awaitingConfirm.reduce((a,b)=>a+b.price_snapshot.total,0));
+    return `    <div class="card"><h2>🧾 مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)</h2>
+    <p>💰 إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
+    <p>تسوية دفعات الرحلات المكتملة: مُسوّاة (أكّدتَ استلامها): <b>${settledSum.toFixed(2)} د.أ</b> — بانتظار تأكيد استلامك: <b>${pendingSum.toFixed(2)} د.أ</b> <span class="muted">(لا تُحتسب الدفعة مُسوّاة إلا بعد موافقتك على الاستلام)</span></p>
+    <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — أعلنتَ تحويل: ${driverDuesDeclared(u.id).toFixed(2)} د.أ — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
+    <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'} (الاشتراك ${state.settings.subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
+    <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
+    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${driverDuesOwed(u.id)}" value="${driverDuesOwed(u.id).toFixed(2)}" style="width:130px" ${driverDuesOwed(u.id)<=0?'disabled':''}><button class="btn-accent" onclick="A.declareDuesPaid()" ${driverDuesOwed(u.id)<=0?'disabled':''}>أعلن أني حوّلت</button></div>
+    ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
+    ${awaitingConfirm.length?`<div class="card"><h2>💵 دفعات رحلات بانتظار تأكيد استلامك</h2>
+    <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
+    <table><tr><th>المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th><th>إجراء</th></tr>
+    ${awaitingConfirm.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${esc(String(b.datetime).replace('T',' '))}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div>`:''}`;
+  }
+
+  /* Driver profile & vehicle (v24): tab 'driverprofile', reached from
+     «القائمة» → «ملف السائق وسيارتي» — a summary card over the existing
+     driver data, then the CliQ card and the work-settings card, verbatim. */
+  function driverProfileView(u){
+    const d=u.driver, days=subDaysLeft(d.subscription);
+    return `    <div class="card"><h2>🚗 ملف السائق وسيارتي</h2>
+    <p class="muted">${d.photo?parcelThumb({photo:d.photo})+' ':''}المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سنة ${esc(d.vehicle.year||'—')} — سعة ${d.vehicle.capacity} | المركز الأساسي: ${centerName(d.baseCenterId)}</p>
+    <p>التقييم: ${d.rating?`★ ${d.rating} (من ${d.ratingCount||0} تقييم)`:'لا تقييمات بعد'} — حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'}</p></div>
     <div class="card"><h2>📲 CliQ الخاص بي</h2>
     <form onsubmit="A.saveDriverCliq(event)"><label>اسم CliQ المستعار الخاص بك — يظهر لركّابك بعد قبول طلبهم ليحوّلوا لك الأجرة مباشرة (المنصة لا تستلم أجرتك)</label>
     <div class="row"><input name="driverCliq" value="${esc(d.driverCliqAlias||'')}" placeholder="مثال: DRIVER1"><button class="btn-sm btn">حفظ اسم CliQ</button></div></form>
@@ -1986,35 +2153,28 @@
     <p class="row">نقل الأمانات: <span class="badge ${d.acceptsParcels!==false?'ok':'bad'}">${d.acceptsParcels!==false?'أقبل نقل الأمانات ✔':'لا أقبل الأمانات'}</span>
     <button class="btn-sm btn-ghost" onclick="A.toggleParcels()">${d.acceptsParcels!==false?'إيقاف استقبال الأمانات':'تفعيل استقبال الأمانات'}</button>
     <span class="muted">عند الإيقاف تختفي مهام الأمانات من قوائمك ولا يمكنك تولّي مهام جديدة (الحجوزات لا تتأثر).</span></p>
-    <p class="muted">وجهاتك المتاحة: تختارها لكل رحلة تنشرها بنفسك من نموذج «نشر رحلة جديدة» بالأسفل (من ← إلى)، وتظهر للركاب في «الرحلات المنشورة».</p></div>
-    <div class="card"><h2>🧾 مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)</h2>
-    <p>💰 إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
-    <p>تسوية دفعات الرحلات المكتملة: مُسوّاة (أكّدتَ استلامها): <b>${settledSum.toFixed(2)} د.أ</b> — بانتظار تأكيد استلامك: <b>${pendingSum.toFixed(2)} د.أ</b> <span class="muted">(لا تُحتسب الدفعة مُسوّاة إلا بعد موافقتك على الاستلام)</span></p>
-    <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — أعلنتَ تحويل: ${driverDuesDeclared(u.id).toFixed(2)} د.أ — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
-    <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'} (الاشتراك ${state.settings.subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
-    <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
-    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${driverDuesOwed(u.id)}" value="${driverDuesOwed(u.id).toFixed(2)}" style="width:130px" ${driverDuesOwed(u.id)<=0?'disabled':''}><button class="btn-accent" onclick="A.declareDuesPaid()" ${driverDuesOwed(u.id)<=0?'disabled':''}>أعلن أني حوّلت</button></div>
-    ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
-    ${awaitingConfirm.length?`<div class="card"><h2>💵 دفعات رحلات بانتظار تأكيد استلامك</h2>
-    <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
-    <table><tr><th>المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th><th>إجراء</th></tr>
-    ${awaitingConfirm.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${esc(String(b.datetime).replace('T',' '))}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div>`:''}
-    <div class="card"><h2>طلبات جديدة</h2>
-    <p class="muted">الأجرة ظاهرة قبل القبول — أول سائق يقبل يأخذ الطلب، ورفضك يبقيه متاحاً للسائقين الآخرين.</p>
-    ${incomingNear.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${incomingNear.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا طلبات فورية أو قريبة حالياً</p>'}</div>
-    ${incomingAdvance.length?`<div class="card"><h2>📅 طلبات الحجز المسبق القادمة</h2>
-    <p class="muted">حجوزات مجدولة لمواعيد قادمة (مرتبة حسب الموعد) — خطط يومك واقبل من الآن ما يناسبك؛ القبول يثبّت الحجز لك فوراً كأي طلب آخر.</p>
-    <table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}
-    <div class="card"><h2>نشر رحلة جديدة</h2><form onsubmit="A.publishTrip(event)"><div class="grid g2">
+    <p class="muted">وجهاتك المتاحة: تختارها لكل رحلة تنشرها بنفسك من نموذج «نشر رحلة جديدة» في تبويب «رحلاتي» (من ← إلى)، وتظهر للركاب في «الرحلات المنشورة».</p></div>`;
+  }
+
+  /* Driver trips (v24): tab 'mytrips', the «رحلاتي» bar tab — the publish
+     form + his published trips (verbatim from the old console) plus the
+     bookings he took on, rendered with the same incoming-row renderer. */
+  function driverTripsView(u){
+    const d=u.driver;
+    const myTrips = state.trips.filter(t=>t.driverId===u.id);
+    const myBookings = state.bookings.filter(b=>b.driverId===u.id && ['assigned','accepted','completed'].includes(b.status))
+      .sort((a,b)=>String(b.datetime).localeCompare(String(a.datetime)));
+    return `    <div class="card"><h2>نشر رحلة جديدة</h2><form onsubmit="A.publishTrip(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId">${centerOptions(d.baseCenterId)}</select></div>
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(4,d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(4,d.vehicle.capacity)}" value="4"></div>
     <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
-    <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>`;
+    <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>
+    <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
+    ${myBookings.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>`;
   }
 
   function supportView(u){
