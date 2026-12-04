@@ -15,9 +15,13 @@
     commissionPerParcel: 0.5,    // JOD per completed parcel
     commissionCollection: 'subscription_deduction', // 'subscription_deduction'|'cash_settlement'|'per_trip'
     subscriptionPrice: 10,       // JOD / month
-    cliqAlias: 'ALQUMANI',       // BARQ's primary CliQ alias (Jordan) — provided by owner 2026-12-04; NOT the association alias
-    cliqAliasAlt: 'ALQUMANI1',   // BARQ's alternative CliQ alias — provided by owner 2026-12-04; either alias can receive transfers
-    cliqAccountName: '',         // Account name shown alongside the CliQ aliases — set by admin; EMPTY by default
+    // PLATFORM DUES CliQ (owner model, corrected 2026-12-04): these are the ADMIN/PLATFORM aliases.
+    // Drivers transfer their DUES (commissions + subscriptions) TO the platform here.
+    // They appear ONLY on the driver's dues screen and in admin — NEVER on any passenger screen.
+    // Passengers pay their own driver directly (cash, or CliQ to the DRIVER's own alias — driver.driverCliqAlias).
+    cliqAlias: 'ALQUMANI',       // Platform dues CliQ alias (primary) — provided by owner 2026-12-04; NOT the association alias
+    cliqAliasAlt: 'ALQUMANI1',   // Platform dues CliQ alias (alternative) — provided by owner 2026-12-04; either alias can receive drivers' dues transfers
+    cliqAccountName: '',         // Platform account name shown to DRIVERS alongside the dues aliases — set by admin; EMPTY by default
     parcelSizeFactors: { small: 1, medium: 1.5, large: 2.25 },
     routeOverrides: {},          // { "fromId|toId": fare } — direction-insensitive
     // Distance-based geographic tiers (owner policy, 2026-12-04) — distance from the relevant center:
@@ -211,8 +215,38 @@
     return Object.freeze(copy);
   }
 
+  // Normalise a Jordanian phone number to international format for wa.me / tel: links.
+  // 077xxxxxxx -> 96277xxxxxxx ; 00962... -> 962... ; +962 7x xxx xxxx -> 9627xxxxxxxx ; 7xxxxxxxx (9 digits) -> 9627xxxxxxxx
+  function waNumber(phone) {
+    let n = String(phone == null ? '' : phone).replace(/\D/g, '');
+    if (n.startsWith('00')) n = n.slice(2);
+    if (n.startsWith('962')) return n;
+    if (n.startsWith('0')) return '962' + n.slice(1);
+    if (n.length === 9 && n.startsWith('7')) return '962' + n;
+    return n;
+  }
+
+  // Login identifier lookup (owner request 2026-12-04): the login form accepts EITHER
+  // the account email OR its phone number, with the same password.
+  // - Email: trimmed, case-insensitive exact match.
+  // - Phone: both sides normalised through waNumber(), so the local Jordanian form
+  //   (077xxxxxxx, with spaces/dashes) and the international form (96277xxxxxxx,
+  //   +962 77 xxxx xxx, 00962...) are equivalent.
+  // Returns the matching user object or null. Password checking stays with the caller.
+  function findUserByIdentifier(users, identifier) {
+    const raw = String(identifier == null ? '' : identifier).trim();
+    if (!raw || !Array.isArray(users)) return null;
+    const byEmail = users.find(u => String((u && u.email) || '').trim().toLowerCase() === raw.toLowerCase());
+    if (byEmail) return byEmail;
+    if (raw.indexOf('@') !== -1) return null; // looks like an email but matched none — never fall through to phone matching
+    const target = waNumber(raw);
+    if (!target) return null;
+    return users.find(u => u && u.phone && waNumber(u.phone) === target) || null;
+  }
+
   return { DEFAULT_SETTINGS, PROHIBITED_KEYWORDS, round2, getRouteFare, zoneSurcharge, zoneCharge,
            getDistanceTiers, tierForDistance, surchargeForDistance,
            computeGeoCharge, computeTripPrice, computeParcelPrice, weightSurcharge,
-           commissionFor, validateParcelDescription, canBookSeats, createPriceSnapshot };
+           commissionFor, validateParcelDescription, canBookSeats, createPriceSnapshot, waNumber,
+           findUserByIdentifier };
 });
