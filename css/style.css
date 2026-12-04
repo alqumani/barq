@@ -131,6 +131,28 @@ h2{margin:4px 0 12px;font-size:20px;font-weight:800} h3{margin:10px 0 8px;font-s
 .bnav-btn.active::before{content:'';position:absolute;top:-7px;left:50%;transform:translateX(-50%);width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--royal)}
 body:has(.bottom-nav) main{padding-bottom:100px}
 body:has(.bottom-nav) footer{padding-bottom:100px}
+/* ----- Passenger home v23 (owner references: Uber / Petra Ride / Careem) -----
+   Royal-blue hero with the big pill destination search «إلى أين؟», two large
+   service tiles, the slim «أنا سائق» row, info chips (points / last trip) and
+   the last-trip card. Solid royal blue only — the no-gradient brand rule and
+   the royal/white identity are unchanged. */
+.hero{background:var(--royal);color:#fff;border-radius:var(--r-lg);padding:22px 20px;margin-bottom:14px;box-shadow:0 10px 28px rgba(16,39,94,.22)}
+.hero-greet{font-size:22px;font-weight:800}
+.hero-sub{color:#d3e0fd;margin:2px 0 14px;font-size:14px}
+.hero-search{display:flex;align-items:center;gap:10px;width:100%;background:#fff;color:var(--text);border-radius:999px;padding:14px 20px;font-size:16.5px;font-weight:700;min-height:56px;box-shadow:0 6px 18px rgba(16,39,94,.25);text-align:right}
+.hero-search-ic{font-size:18px}
+.tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.tile{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px 16px;box-shadow:var(--shadow-sm);cursor:pointer;display:flex;flex-direction:column;gap:2px}
+.tile-visual{font-size:40px;line-height:1.2}
+.tile b{font-size:17px;color:var(--royal-deep)}
+.tile span:last-child{color:var(--muted);font-size:12.5px}
+.driver-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;box-shadow:var(--shadow-sm);cursor:pointer;margin-bottom:12px}
+.driver-row-t b{font-size:15.5px;color:var(--royal-deep);display:block}
+.driver-row-t span{color:var(--muted);font-size:12.5px}
+.driver-row-arrow{font-size:26px;color:var(--royal);font-weight:800;line-height:1}
+.chiprow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
+.info-chip{background:var(--royal-soft);border:1px solid var(--royal-line);color:var(--royal-dark);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700}
+.last-trip h3{color:var(--royal-deep)}
 /* ----- Google Maps blocks (pin picker + live driver tracking) -----
    Rendered ONLY when a Maps API key is configured (js/config.js); without a
    key no .barq-map element ever reaches the DOM and the app looks unchanged. */
