@@ -1234,7 +1234,7 @@
       <button class="${ui.mode!=='driver'?'active':''}" onclick="A.setMode('passenger');A.setTab('home')">راكب</button>
       <button class="${ui.mode==='driver'?'active':''}" onclick="A.setMode('driver');A.setTab('driver')">سائق</button></div>
       ${u.driver?`<span class="badge ${u.driver.verification==='approved'?'ok':u.driver.verification==='rejected'?'bad':'warn'}">حالة السائق: ${u.driver.verification==='approved'?'معتمد':u.driver.verification==='pending'?'قيد التحقق':u.driver.verification==='rejected'?'مرفوض':'—'}</span>`:''}</div>
-    <p></p><div class="tabs">${tabs.map(t=>`<button class="${ui.tab===t[0]?'active':''}" onclick="A.setTab('${t[0]}')">${t[1]}</button>`).join('')}</div>${body}`;
+    <p></p><nav class="bottom-nav">${tabs.map(t=>{ const sp=t[1].indexOf(' '); const ic=sp>0?t[1].slice(0,sp):'•'; const lb=sp>0?t[1].slice(sp+1):t[1]; return `<button class="bnav-btn${ui.tab===t[0]?' active':''}" onclick="A.setTab('${t[0]}')"><span class="bnav-ic">${ic}</span><span class="bnav-lb">${lb}</span></button>`; }).join('')}</nav>${body}`;
   }
 
   /* Passenger home entry cards (spec home screen): three large cards at the top
@@ -1275,7 +1275,7 @@
     <div><label>عدد المقاعد</label><input name="seats" id="bk-seats" type="number" min="1" max="4" value="${esc(v.seats||1)}" onchange="A.bookFieldChange()"></div>
     <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod==='cash'?'selected':''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod==='cliq'?'selected':''}>CliQ — تحويل لسائقك</option></select></div>
     </div>${mapPinBlock('book','pickup')}${matchingTripsHtml(u, v.fromId, v.toId)}<p class="row"><button type="button" class="btn-ghost" onclick="A.previewBook()">💰 معاينة السعر</button>
-    <button class="btn-accent">تأكيد الحجز</button></p></form>
+    <button class="btn-accent btn-cta">تأكيد الحجز</button></p></form>
     <div id="bk-pricebox">${priceBox(ui.bookPrice)}</div></div>`;
   }
 
