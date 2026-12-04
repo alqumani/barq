@@ -570,16 +570,31 @@
      (pickupMapKm). refreshMapDistance is the single fetch point — it runs when
      a pin is set and when the origin center changes. Any failure (no key, API
      down) leaves pickupMapKm null and pricing falls back to the zone's stored
-     distanceKm — the admin data stays the authority whenever there is no pin. */
+     distanceKm — the admin data stays the authority whenever there is no pin.
+     v19: the cached measurement is keyed to WHAT it measured (origin center +
+     pin coords — store._mapKmKey). A cached value whose key no longer matches
+     (pin moved, center changed) is NOT a measurement of the current pin and
+     must never price a booking; mapKmReady() is the only readiness test the
+     pricing entry points (previewBook / submitBook) trust. */
+  function mapKmKey(store){ return store.fromId + '@' + Number(store.pickupLat).toFixed(5) + ',' + Number(store.pickupLng).toFixed(5); }
+  function mapKmReady(store){
+    return !!(store && store.pickupLat!=null && store.pickupLng!=null &&
+      store.pickupMapKm!=null && isFinite(Number(store.pickupMapKm)) && store._mapKmKey===mapKmKey(store));
+  }
   function refreshMapDistance(store){
     if (!store) return Promise.resolve(null);
-    if (store.pickupLat==null || store.pickupLng==null || !mapsOn() || !window.BARQ_MAPS){ store.pickupMapKm = null; return Promise.resolve(null); }
+    if (store.pickupLat==null || store.pickupLng==null || !mapsOn() || !window.BARQ_MAPS){ store.pickupMapKm = null; store._mapKmKey = null; return Promise.resolve(null); }
+    if (mapKmReady(store)) return Promise.resolve(store.pickupMapKm); // memo hit — this exact pin+center was already measured
     const c = centerById(store.fromId);
-    if (!c || c.lat==null || c.lng==null){ store.pickupMapKm = null; return Promise.resolve(null); }
+    if (!c || c.lat==null || c.lng==null){ store.pickupMapKm = null; store._mapKmKey = null; return Promise.resolve(null); }
+    const key = mapKmKey(store);
     return window.BARQ_MAPS.load()
       .then(ok => ok ? window.BARQ_MAPS.distanceKm({ lat:c.lat, lng:c.lng }, { lat:store.pickupLat, lng:store.pickupLng }) : null)
-      .then(km => { store.pickupMapKm = (km!=null && isFinite(Number(km))) ? Number(km) : null; return store.pickupMapKm; })
-      .catch(() => { store.pickupMapKm = null; return null; });
+      .then(km => { const valid = km!=null && isFinite(Number(km));
+        store.pickupMapKm = valid ? Number(km) : null;
+        store._mapKmKey = valid ? key : null;
+        return store.pickupMapKm; })
+      .catch(() => { store.pickupMapKm = null; store._mapKmKey = null; return null; });
   }
   /* Booking price with the optional map-distance override: the pickup zone is
      priced from a copy carrying the measured road distance, so the geo tier
@@ -595,9 +610,14 @@
     // the same tier engine — the legacy zone objects are only the fallback.
     if (values && values.pickupPathKey){ zone = localityZone(values.pickupPathKey); usedPathKm = zone ? zone.distanceKm : null; }
     if (values && values.deliveryPathKey){ dzone = localityZone(values.deliveryPathKey); }
-    if (values && values.pickupLat!=null && values.pickupLng!=null && values.pickupMapKm!=null && isFinite(Number(values.pickupMapKm))){
+    if (values && mapKmReady(values)){
       // A map pin + Distance Matrix measurement still wins over BOTH the stored
       // zone distance and the locality estimate (maps integration contract).
+      // v19: only a READY measurement counts (keyed to this pin + origin
+      // center) — a stale value from a moved pin / previous center is ignored,
+      // and previewBook/submitBook await refreshMapDistance before calling
+      // this whenever a pin exists without a ready measurement, so the map
+      // distance is never lost to the measurement's network latency either.
       usedMapKm = Number(values.pickupMapKm);
       zone = Object.assign({}, zone || {}, { distanceKm: usedMapKm });
     }
@@ -714,9 +734,19 @@
       const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
       const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
       cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
-      ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
-        pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
-      render();
+      const show = () => {
+        ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
+          pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
+        render();
+      };
+      // v19: with a pin placed but its road-distance measurement still in
+      // flight (real Distance Matrix latency), WAIT for it before pricing —
+      // otherwise the preview silently falls back to the zone/locality
+      // distance and the pin override never fires (the live v18 finding).
+      // No pin / maps off / measurement already cached -> synchronous, as before.
+      if (cur.pickupLat!=null && cur.pickupLng!=null && mapsOn() && !mapKmReady(cur))
+        refreshMapDistance(cur).then(show, show);
+      else show();
     },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create bookings
@@ -735,6 +765,14 @@
       const bv = bookFormValues();
       bv.pickupPathKey = pickPath ? pickPath.key : null;
       bv.deliveryPathKey = delPath ? delPath.key : null;
+      // v19: the final price is computed inside finish() so that a pin whose
+      // Distance Matrix measurement is still in flight is AWAITED first (same
+      // gate as previewBook) — a booking must never be priced from the
+      // zone/locality fallback, or from a stale measurement of a moved pin,
+      // just because the passenger submitted quickly. No pin / maps off /
+      // measurement ready -> finish() runs synchronously, exactly as before.
+      const finish = () => {
+      bv._submitInFlight = false;
       const price = priceForBooking(bv, { fromId:from, toId:to, seats:parseInt(f.seats.value,10) }, pz, dz);
       ui.bookPrice=null;
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
@@ -747,7 +785,7 @@
         pickupAddress:f.pickupAddress.value.trim(), pickupLat:(bv.pickupLat!=null?bv.pickupLat:null), pickupLng:(bv.pickupLng!=null?bv.pickupLng:null), datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
-      bv.pickupLat=null; bv.pickupLng=null; bv.pickupMapKm=null; // the pin belongs to THIS booking only — never leak into the next booking (or the next user)
+      bv.pickupLat=null; bv.pickupLng=null; bv.pickupMapKm=null; bv._mapKmKey=null; // the pin belongs to THIS booking only — never leak into the next booking (or the next user)
       if (price.requiresQuote){
         // Custom tier (>30 km): NO automatic total and NO dispatch until admin approves a quote.
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
@@ -764,6 +802,13 @@
       save(); ui.tab='mybookings'; render();
       if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
       if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
+      };
+      if (bv.pickupLat!=null && bv.pickupLng!=null && mapsOn() && !mapKmReady(bv)){
+        if (bv._submitInFlight) return; // a deferred submit is already waiting on the measurement — ignore double taps
+        bv._submitInFlight = true;
+        refreshMapDistance(bv).then(finish, finish);
+      }
+      else finish();
     },
     /* Admin: approve a manual estimate quote for a pending_quote (>30 km) booking.
        Sets the frozen price_snapshot, then moves the booking to pending_dispatch (and runs dispatch). */
@@ -1060,6 +1105,7 @@
       }
       store.pickupLat = lat; store.pickupLng = lng;
       if (isParcel) return Promise.resolve(true);
+      const hadPreview = ui.bookPrice != null;
       ui.bookPrice = null; // the pin can change the geo tier — the old preview is stale
       const jobs = [ refreshMapDistance(store) ];
       if (mapsOn() && window.BARQ_MAPS){
@@ -1068,7 +1114,14 @@
           .then(addr => { if (addr){ store.pickupAddress = addr; const el = document.getElementById('bk-addr'); if (el) el.value = addr; } })
           .catch(() => {}));
       }
-      return Promise.all(jobs).then(() => true).catch(() => true);
+      // v19: when the measurement lands, a preview that was on screen is
+      // RE-PRICED with the map distance (the memo is ready by then, so this is
+      // synchronous) — before v19 the stale zone/locality-priced box simply
+      // stayed visible and the pin looked ignored.
+      return Promise.all(jobs).then(() => {
+        if (hadPreview && document.getElementById('bk-pricebox')) A.previewBook();
+        return true;
+      }).catch(() => true);
     },
     /* «📍 موقعي الحالي»: browser geolocation -> the same pin-storage path. */
     mapUseMyLocation(kind, which){
