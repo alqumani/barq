@@ -94,9 +94,14 @@ h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-s
 .switch button{background:transparent;color:var(--royal-dark);padding:7px 16px;border-radius:999px;min-height:40px}
 .switch button.active{background:var(--royal);color:#fff}
 /* ----- Status timeline / stepper (trip-status tracking — Uber/Careem pattern) ----- */
-.steps{list-style:none;display:flex;gap:0;margin:12px 0 4px;padding:0}
-.steps li{flex:1;text-align:center;position:relative;font-size:11.5px;color:var(--muted);padding-top:2px}
-.steps li::before{content:'';position:absolute;top:11px;right:50%;width:100%;height:3px;background:var(--line);border-radius:2px}
+.steps{list-style:none;display:flex;gap:0;margin:12px 0 4px;padding:0;max-width:100%}
+.steps li{flex:1;min-width:0;text-align:center;position:relative;font-size:11.5px;color:var(--muted);padding-top:2px}
+/* v28 overflow fix (owner's screenshot): the track segment used to be anchored
+   right:50%, so in RTL the LAST step's segment extended physically LEFT past
+   the card's edge. Anchored left:50% instead, each segment runs from a step's
+   centre toward the PREVIOUS step's centre (physically right in RTL) and the
+   whole stepper stays inside the card's inner width — no horizontal overflow. */
+.steps li::before{content:'';position:absolute;top:11px;left:50%;width:100%;height:3px;background:var(--line);border-radius:2px}
 .steps li:first-child::before{display:none}
 .steps li i{display:flex;align-items:center;justify-content:center;width:23px;height:23px;margin:0 auto 4px;border-radius:50%;background:#eef2f8;border:2px solid var(--line);font-style:normal;font-size:11px;font-weight:700;color:var(--muted);position:relative;z-index:1}
 .steps li.done{color:var(--ok)}
@@ -255,3 +260,34 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .sheet-item{display:flex;align-items:center;justify-content:space-between;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);padding:12px 4px;min-height:48px;font-size:15px;color:var(--text);text-align:right;cursor:pointer}
 .sheet-item:active{background:var(--royal-softer)}
 .res-group{margin:14px 0 8px;color:var(--royal-deep)}
+
+/* ---------- v28: circular back button, booking confirmation screen,
+   admin warning highlight, report header ----------
+   The back button is ONE component: a white circle with the arrow icon and
+   a soft shadow. Floating over the confirmation map it is positioned at the
+   map's TOP-RIGHT (the owner's screenshots); in-flow it heads sub-screens
+   via .view-head (RTL: the first flex child sits at the right). */
+.back-btn{width:44px;height:44px;min-height:44px;border-radius:50%;background:#fff;color:var(--royal-deep);border:1px solid var(--line);box-shadow:var(--shadow-sm);display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none}
+.back-btn .ic{width:21px;height:21px}
+.back-btn:active{transform:scale(.96)}
+.back-btn.map-back{position:absolute;top:12px;right:12px;z-index:5}
+.view-head{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.view-head h2{margin:0}
+/* Confirmation screen: map on top (~55% of the viewport), white sheet with a
+   rounded top overlapping it below. Without a Maps key the map area is a
+   plain royal band carrying the route text — the sheet is unchanged. */
+.confirm-wrap{margin:-16px -16px 0}
+.confirm-mapwrap{position:relative}
+.confirm-map{height:52vh;min-height:300px;border:none;border-radius:0;background:var(--royal-soft)}
+.confirm-map-plain{background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;padding:20px;text-align:center}
+.confirm-sheet{border-radius:24px 24px 0 0;margin-top:-22px;position:relative;z-index:2;padding:20px}
+.confirm-route{font-size:15.5px;line-height:1.8;margin:6px 0}
+.confirm-cta{width:100%}
+/* Admin users table: a row at 3+ warnings is highlighted (decision pending —
+   highlight ONLY, suspension stays an explicit admin action). */
+tr.warn-limit td{background:var(--warn-bg)}
+/* Report header (admin revenue report + the exports' first page mirror it) */
+.report-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:8px}
+.report-logo{width:52px;height:52px;border-radius:14px}
+.report-head-t{flex:1;min-width:200px}
+.report-title{font-size:19px;font-weight:800;color:var(--royal-deep)}
