@@ -1,16 +1,20 @@
-/* BARQ – برق | Supabase connection config (stage 1 sync bridge)
+/* BARQ – برق | Supabase connection config (sync bridge + Auth)
    Loaded BEFORE js/app.js (see index.html).
 
    The anon key below is the PUBLIC anon key of the live project — it is
-   designed to ship in client code and is safe to publish ONLY because Row
-   Level Security is enabled on every table (backend/schema.sql).
-   NEVER put the service_role key (or the database password) in this file
-   or anywhere in the frontend.
+   designed to ship in client code. NEVER put the service_role key (or the
+   database password) in this file or anywhere in the frontend.
 
-   NOTE: the demo RLS policies are PERMISSIVE (anon can read/write) so the
-   demo/pilot app can run on this key. Before production go-live, replace
-   them with per-role policies and Supabase Auth — see the hardening path
-   in the header of backend/schema.sql. */
+   FOUNDATION STAGE 1 (v33, 2026-12-05 — backend/stage1-auth-rls.sql):
+   sign-in is Supabase Auth (this file's URL + anon key reach the Auth API
+   and the email_for_phone RPC only), and the app_state blob is read/written
+   exclusively through the pull_state/push_state RPCs with the signed-in
+   user's JWT — the SQL drops the app_state demo policy and revokes its
+   direct table privileges. Until that SQL is applied the live project
+   still has the old PERMISSIVE demo policies (anon can read/write), and
+   the other 17 tables keep their demo policies until their own migration
+   stages (audit §14). Do not mistake "RLS enabled" for "RLS enforced"
+   on those tables yet. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted

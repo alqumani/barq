@@ -4,11 +4,33 @@
   'use strict';
   const P = window.BARQ_PRICING, D = window.BARQ_DISPATCH, AI = window.BARQ_AI;
   const LS = 'barq_state_v1', SES = 'barq_session_v1';
+  /* v33 (Foundation Stage 1 — audit §14): Supabase Auth is the ONLY
+     authority for sign-in. The Auth session (access/refresh tokens + expiry
+     + the Auth user) lives under its OWN key, separate from the UI session
+     pointer (SES, which merely names the blob user whose shell is shown).
+     AUTH_FALLBACK_LOCAL is an emergency kill-switch and MUST stay false:
+     while false, the blob-era in-app password comparison is never used —
+     a correct blob password with a rejected Auth sign-in does NOT log in.
+     (Flipping it to true would restore the v32 blob check in A.login's
+     catch path — an outage escape hatch, not a silent fallback.) */
+  const AUTH_LS = 'barq_auth_v1';
+  const AUTH_FALLBACK_LOCAL = false;
   let state, session = JSON.parse(localStorage.getItem(SES) || 'null');
+  let authSession = loadAuthSession();
+  function loadAuthSession(){
+    try { const s = JSON.parse(localStorage.getItem(AUTH_LS) || 'null');
+      return (s && s.access_token && s.user && s.user.id) ? s : null;
+    } catch(e){ return null; }
+  }
+  function storeAuthSession(s){
+    authSession = s || null;
+    try { if (authSession) localStorage.setItem(AUTH_LS, JSON.stringify(authSession)); else localStorage.removeItem(AUTH_LS); } catch(e){}
+  }
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
              bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null, rejectParcelId:null,
              revDriver:'', revPeriod:'all', revFrom:'', revTo:'', // revenue report filters (v23; v28 adds week/custom range)
              sheet:null, chat:null, profileEdit:null,
+             resetOpen:false, resetMsg:null, // v33: «نسيت كلمة المرور؟» inline recovery form on the login card (session-only)
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
              warnFor:null }; // v28: admin warning inline-dialog target user id (session-only)
@@ -240,52 +262,121 @@
   function persistLocal(){ try { localStorage.setItem(LS, JSON.stringify(state)); } catch(e){} }
   function save(){ persistLocal(); scheduleSyncPush(); }
 
-  /* ----- Supabase live sync (stage 1: app_state bridge — backend/INTEGRATION.md) -----
-     localStorage remains the offline cache; the same state blob also syncs to the
-     app_state row (js/config.js) so all devices share one world. Plain fetch only
-     (no supabase-js).
+  /* ----- Supabase live sync (app_state blob behind Auth + RPCs) -----
+     localStorage remains the offline cache; the same state blob also syncs
+     to the app_state row (js/config.js) so all devices share one world.
+     Plain fetch only (no supabase-js).
 
-     v29 SYNC INTEGRITY (critical fix — proven live on v28): the old bridge let
-     ANY client that had booted with a stale local state PATCH it over the
-     server row, wiping newer data (the E2E acceptance accounts vanished this
-     way; two test browsers then showed two different stale snapshots). The
-     bridge is now REVISION-GUARDED:
-       - The blob carries a monotonically increasing `rev` (state.rev, +1 on
-         every successful write, adopted verbatim on every load).
-       - Every PATCH is CONDITIONAL on the row revision this client based its
-         state on: the filter pins the row's `updated_at` (a real column the
-         DB trigger bumps on EVERY update — the row's effective revision) to
-         the value this client loaded/last wrote. If another client wrote
-         first, the filter matches 0 rows and NOTHING is overwritten.
-       - On a 0-row conflict the client re-GETs and ADOPTS the newer remote
-         (never retries blind, never merges), with a console warning and a
-         subtle toast. The just-made local change is NOT re-applied blindly.
-       - BOOT GATE: no save/PATCH can fire before the initial GET resolves
-         (syncMode 'booting'). If the GET FAILS, the session is LOCAL-ONLY
-         ('local'): it never PATCHes. A clean tainted session (no local
-         change yet) may recover only by re-GETting and ADOPTING the remote;
-         once it has changed anything locally it stays local-only all session.
-       - SEED PROTECTION: the local state is written up ONLY when the remote
-         row's state is genuinely NULL (fresh DB) — and even then the write
-         is revision-guarded on the row's current updated_at, so a second
-         client seeding in the same moment wins and this client adopts his.
-       - Poll/focus refresh never echoes a save: applying a remote state goes
-         through persistLocal() only (never save()), and the applyingRemote
-         guard blocks any push while an adoption is in flight. */
+     v29 SYNC INTEGRITY (kept verbatim in v33): the bridge is REVISION-
+     GUARDED — the blob carries a monotonic `rev`; every write is based on
+     the (rev, updated_at) pair this client loaded/last wrote; a write based
+     on a stale base is rejected and the client ADOPTS the newer remote
+     (never retries blind, never merges) with a subtle toast; no push can
+     fire before the boot pull resolves (boot gate); a session whose boot
+     pull fails is LOCAL-ONLY and never pushes (a clean one may recover by
+     re-pulling and adopting; a locally-dirty one stays local all session);
+     the local state is written up ONLY when the remote row's state is
+     genuinely NULL (seed protection); poll/focus refresh never echoes a
+     save (applying a remote state goes through persistLocal() only, and
+     the applyingRemote guard blocks pushes during adoption).
+
+     v33 (Foundation Stage 1 — audit §14): the bridge no longer touches the
+     app_state TABLE directly. Reads are the pull_state() RPC and writes
+     are the push_state(p_state, p_rev, p_updated_at) RPC (backend/
+     stage1-auth-rls.sql), which enforces the SAME revision contract
+     server-side, archives the previous state into app_state_history, and
+     stamps rev = p_rev + 1 itself. Both RPCs are granted to the
+     `authenticated` role ONLY, and the app_state table's direct privileges
+     are revoked — so this bridge runs exclusively on the signed-in user's
+     JWT: with NO Auth session it does not pull or push at all (syncMode
+     stays 'local'), and sign-in starts it (startSync/syncAdoptRemote). */
   const CFG = window.BARQ_CONFIG || null;
   let syncMode = 'booting';       // 'booting' | 'live' | 'local' (see above)
   let applyingRemote = false;     // echo guard while applying a remote state
   let lastRemoteUpdatedAt = null; // updated_at of the newest remote row we wrote/loaded
   let syncRev = 0;                // state.rev of the remote blob this client is based on
-  let syncBaseUpdatedAt = null;   // updated_at of that same remote revision — the PATCH guard
+  let syncBaseUpdatedAt = null;   // updated_at of that same remote revision — the push guard
   let syncDirtyOffline = false;   // a save() happened while not 'live' (taint latch in 'local')
   let syncTimer = null, syncInFlight = false, syncDirty = false;
-  function sbHeaders(extra){ return Object.assign({ apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + CFG.supabaseAnonKey, 'Content-Type': 'application/json' }, extra || {}); }
-  function sbStateUrl(){ return CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1) + '&select=state,updated_at'; }
-  function sbGetState(){
-    return fetch(sbStateUrl(), { headers: sbHeaders() })
-      .then(r => { if (!r.ok) throw new Error('GET app_state ' + r.status); return r.json(); })
-      .then(rows => (rows && rows[0]) ? rows[0] : null);
+
+  /* ----- Supabase Auth (Stage 1) — plain fetch against the Auth REST API.
+     The Auth session is the sign-in authority AND the sync credential:
+     every RPC below carries the user's access token, refreshed via the
+     refresh token when it nears expiry. ----- */
+  function sbHeaders(extra){ return Object.assign({ apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + (authSession ? authSession.access_token : CFG.supabaseAnonKey), 'Content-Type': 'application/json' }, extra || {}); }
+  function sbAnonHeaders(extra){ return Object.assign({ apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + CFG.supabaseAnonKey, 'Content-Type': 'application/json' }, extra || {}); }
+  function authUrl(path){ return CFG.supabaseUrl + '/auth/v1' + path; }
+  function sessionFromAuthResponse(j){
+    if (!j || !j.access_token || !j.user) return null;
+    return { access_token: j.access_token, refresh_token: j.refresh_token || '',
+             expires_at: Date.now() + (Number(j.expires_in) || 3600) * 1000,
+             user: { id: j.user.id, email: j.user.email || '', user_metadata: j.user.user_metadata || {} } };
+  }
+  function authSignIn(email, password){
+    return fetch(authUrl('/token?grant_type=password'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ email, password }) })
+      .then(async r => { const j = await r.json().catch(() => null);
+        if (!r.ok) throw new Error((j && (j.error_description || j.msg || j.error)) || ('Auth sign-in ' + r.status));
+        const s = sessionFromAuthResponse(j); if (!s) throw new Error('Auth sign-in: malformed response'); return s; });
+  }
+  /* Signup returns { session, user }: session is null when the project
+     requires email confirmation (the runbook for the closed test sets
+     confirmations OFF, so a session is returned and sign-in is immediate). */
+  function authSignUp(email, password, data){
+    return fetch(authUrl('/signup'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ email, password, data: data || {} }) })
+      .then(async r => { const j = await r.json().catch(() => null);
+        if (!r.ok) throw new Error((j && (j.error_description || j.msg || j.error)) || ('Auth signup ' + r.status));
+        /* Confirmations OFF: the response is a session object (user nested
+           under .user). Confirmations ON: the response is the bare user. */
+        const usr = j && (j.user || j);
+        if (!usr || !usr.id) throw new Error('Auth signup: malformed response');
+        return { session: sessionFromAuthResponse(j), user: { id: usr.id, email: usr.email || email, user_metadata: usr.user_metadata || data || {} } };
+      });
+  }
+  function authRecover(email){
+    return fetch(authUrl('/recover'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ email }) })
+      .then(r => { if (!r.ok) throw new Error('Auth recover ' + r.status); return true; });
+  }
+  /* Refresh the access token. A server rejection (revoked/expired refresh
+     token) clears the stored session; a network failure keeps it (the
+     device may simply be offline — the cached session is retried later). */
+  function authRefresh(){
+    if (!authSession || !authSession.refresh_token) return Promise.resolve(false);
+    return fetch(authUrl('/token?grant_type=refresh_token'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ refresh_token: authSession.refresh_token }) })
+      .then(async r => { if (!r.ok){ storeAuthSession(null); return false; }
+        const s = sessionFromAuthResponse(await r.json().catch(() => null));
+        if (!s){ storeAuthSession(null); return false; }
+        storeAuthSession(s); return true; })
+      .catch(() => false);
+  }
+  function authEnsureFresh(){
+    if (!authSession) return Promise.resolve(false);
+    if (authSession.expires_at && authSession.expires_at - Date.now() > 60000) return Promise.resolve(true);
+    return authRefresh();
+  }
+  function authSignOutRemote(){
+    if (!CFG || !authSession) return;
+    const token = authSession.access_token;
+    try { fetch(authUrl('/logout'), { method: 'POST', headers: { apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }).catch(() => {}); } catch(e){}
+  }
+  /* Phone -> email resolution for the login form (email_for_phone RPC —
+     granted to anon because it must run BEFORE sign-in; it returns only
+     the email for an exact phone match). */
+  function rpcEmailForPhone(phone){
+    if (!CFG) return Promise.resolve(null);
+    return fetch(CFG.supabaseUrl + '/rest/v1/rpc/email_for_phone', { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ p_phone: String(phone || '') }) })
+      .then(async r => { if (!r.ok) throw new Error('email_for_phone ' + r.status); const j = await r.json().catch(() => null); return (typeof j === 'string' && j) ? j : null; });
+  }
+  /* One RPC round-trip with the user's JWT; on a 401 (token rejected
+     despite the freshness check) refresh once and retry once. */
+  function sbRpc(name, body){
+    if (!CFG || !authSession) return Promise.reject(new Error('no auth session'));
+    const call = () => fetch(CFG.supabaseUrl + '/rest/v1/rpc/' + name, { method: 'POST', headers: sbHeaders(), body: JSON.stringify(body || {}) });
+    return authEnsureFresh().then(ok => { if (!ok && !authSession) throw new Error('no auth session'); return call(); })
+      .then(r => { if (r.status === 401) return authRefresh().then(ok2 => { if (!ok2) throw new Error('RPC ' + name + ' 401'); return call(); }); return r; })
+      .then(r => { if (!r.ok) throw new Error('RPC ' + name + ' ' + r.status); return r.json(); });
+  }
+  function sbPullState(){
+    return sbRpc('pull_state', {}).then(rows => (rows && rows[0]) ? rows[0] : null);
   }
   /* Record the remote revision an adopted/written row represents, so the next
      PATCH is based on exactly it. */
@@ -304,43 +395,34 @@
   }
   /* A write conflict: our base revision is stale — someone else wrote first.
      Adopt the newer remote wholesale (no blind retry, no merge) and say so. */
-  function handleSyncConflict(){
+  function handleSyncConflict(conflictRow){
     try { console.warn('[BARQ sync] write conflict: a newer remote state exists — adopting it; the local change was NOT pushed.'); } catch(e){}
     syncDirty = false;
-    return sbGetState().then(row => {
+    /* The push_state RPC already returns the CURRENT row on a conflict —
+       adopt it directly; fall back to a fresh pull when it is not given. */
+    if (conflictRow && conflictRow.state){ applyRemoteState(conflictRow.state, conflictRow.updated_at); showSyncToast('تمت مزامنة بيانات أحدث'); return Promise.resolve(); }
+    return sbPullState().then(row => {
       if (row && row.state){ applyRemoteState(row.state, row.updated_at); showSyncToast('تمت مزامنة بيانات أحدث'); }
     }).catch(() => {});
   }
   function sbPushState(){
-    if (!CFG || applyingRemote || syncMode !== 'live') return Promise.resolve();
+    if (!CFG || applyingRemote || syncMode !== 'live' || !authSession) return Promise.resolve();
     syncInFlight = true;
-    state.rev = syncRev + 1; // the revision this write WILL create if the guard passes
     persistLocal();
-    const body = JSON.stringify({ state: state, updated_at: new Date().toISOString() });
-    const guard = syncBaseUpdatedAt ? '&updated_at=eq.' + encodeURIComponent(syncBaseUpdatedAt) : '';
-    return fetch(CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1) + guard,
-      { method: 'PATCH', headers: sbHeaders({ Prefer: 'return=representation' }), body })
-      .then(r => { if (!r.ok) throw new Error('PATCH app_state ' + r.status); return r.json(); })
+    /* The RPC stamps rev = p_rev + 1 server-side; we send our BASE revision
+       and adopt the returned (rev, updated_at) as the new base. */
+    return sbRpc('push_state', { p_state: state, p_rev: syncRev, p_updated_at: syncBaseUpdatedAt })
       .then(rows => {
-        if (rows && rows.length){ noteRemoteRevision(state, rows[0].updated_at); return null; }
-        return handleSyncConflict(); // 0 rows: the guard rejected us — the row moved first
+        const row = rows && rows[0];
+        if (!row) throw new Error('push_state: empty result');
+        if (row.conflict) return handleSyncConflict(row); // the row moved first — adopt the returned current row
+        state.rev = row.rev; // the blob as stored (identical except the server-stamped rev)
+        persistLocal();
+        noteRemoteRevision(state, row.updated_at);
+        return null;
       })
       .catch(() => { /* offline / transient — stay local; the next save retries against the SAME base revision */ })
       .then(() => { syncInFlight = false; if (syncDirty) { syncDirty = false; scheduleSyncPush(); } });
-  }
-  /* First write ever when the app_state ROW itself is missing (the schema
-     pre-creates it, so this is a belt-and-braces path): insert guarded by the
-     primary key — a conflict means another client created it first, and we
-     adopt his state instead of overwriting. */
-  function sbInsertState(){
-    state.rev = syncRev + 1;
-    persistLocal();
-    const body = JSON.stringify({ id: CFG.appStateId || 1, state: state, updated_at: new Date().toISOString() });
-    return fetch(CFG.supabaseUrl + '/rest/v1/app_state',
-      { method: 'POST', headers: sbHeaders({ Prefer: 'return=representation' }), body })
-      .then(r => { if (!r.ok) throw new Error('POST app_state ' + r.status); return r.json(); })
-      .then(rows => { if (rows && rows[0]) noteRemoteRevision(state, rows[0].updated_at); })
-      .catch(() => sbGetState().then(row => { if (row && row.state) applyRemoteState(row.state, row.updated_at); }).catch(() => {}));
   }
   function scheduleSyncPush(){
     if (!CFG || applyingRemote) return;
@@ -364,20 +446,20 @@
     render();
   }
   function pollRemote(){
-    if (!CFG || syncInFlight || syncTimer) return;
+    if (!CFG || !authSession || syncInFlight || syncTimer) return; // v33: no Auth session — no pull, ever
     if (syncMode === 'local'){
       /* Tainted session: recovery is READ-ONLY and only while the session has
-         made NO local change — re-GET and ADOPT the remote, after which the
+         made NO local change — re-pull and ADOPT the remote, after which the
          session is based on it and may push again. A locally-dirty tainted
-         session stays local-only for the whole session (never PATCHes). */
+         session stays local-only for the whole session (never pushes). */
       if (syncDirtyOffline) return;
-      sbGetState().then(row => {
+      sbPullState().then(row => {
         if (row && row.state){ syncMode = 'live'; applyRemoteState(row.state, row.updated_at); }
       }).catch(() => {});
       return;
     }
-    if (syncMode !== 'live') return; // still booting — the boot GET decides
-    sbGetState().then(row => {
+    if (syncMode !== 'live') return; // still booting — the boot pull decides
+    sbPullState().then(row => {
       if (!row || !row.state) return;
       const rRev = (typeof row.state.rev === 'number') ? row.state.rev : 0;
       if (rRev <= syncRev && (!row.updated_at || (lastRemoteUpdatedAt && row.updated_at <= lastRemoteUpdatedAt))) return; // nothing newer
@@ -385,31 +467,54 @@
       applyRemoteState(row.state, row.updated_at);
     }).catch(() => {});
   }
-  function initSync(){
+  /* Boot-time sync start (also re-run by sign-in): with no Auth session the
+     bridge stays local — the RPCs are authenticated-only, so a logged-out
+     client must not even attempt a pull. With a session, the boot pull
+     decides: adopt the remote (it always wins), seed-push only over a
+     genuinely NULL state, or push-insert when the row is missing — the
+     push_state RPC re-checks all of this server-side. */
+  function startSync(){
     if (!CFG) { syncMode = 'live'; return; }
-    sbGetState().then(row => {
+    if (!authSession) { syncMode = 'local'; return; }
+    syncMode = 'booting';
+    sbPullState().then(row => {
+      syncMode = 'live';
       if (row && row.state) {
-        syncMode = 'live';
         applyRemoteState(row.state, row.updated_at); // remote wins at boot — a stale local NEVER overwrites it
       } else if (row) {
         /* Row exists but state is NULL — the ONLY case where this client may
-           write its local state up (seed / first connect), and even then the
-           PATCH is revision-guarded on the row's current updated_at: if
-           another client seeds first, our write matches 0 rows and we adopt
-           his state through the conflict path instead of clobbering it. */
+           write its local state up (seed / first connect); the RPC applies
+           the same rule server-side. */
         syncRev = 0; syncBaseUpdatedAt = row.updated_at || null; lastRemoteUpdatedAt = syncBaseUpdatedAt;
-        syncMode = 'live';
         sbPushState();
       } else {
-        syncRev = 0; syncBaseUpdatedAt = null; syncMode = 'live';
-        sbInsertState(); // no row at all — insert, PK-guarded
+        syncRev = 0; syncBaseUpdatedAt = null;
+        sbPushState(); // no row at all — the RPC inserts it
       }
-    }).catch(() => { syncMode = 'local'; /* offline at boot — LOCAL-ONLY session: no PATCH ever fires from it (see syncMode notes) */ });
-    const pollMs = Math.max(5, (CFG.pollSeconds || 25)) * 1000;
+    }).catch(() => { syncMode = 'local'; /* offline at boot — LOCAL-ONLY session: no push ever fires from it (see syncMode notes) */ });
+  }
+  /* Pull + adopt the remote NOW (sign-in / registration): the caller's
+     local state may be arbitrarily stale (a logged-out client never
+     pulls), so a fresh sign-in always re-bases on the remote before any
+     local record is created or linked. A NULL-state row / missing row is
+     seed-pushed from the local state instead. */
+  function syncAdoptRemote(){
+    syncMode = 'booting';
+    return sbPullState().then(row => {
+      syncMode = 'live';
+      if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
+      if (row) { syncRev = 0; syncBaseUpdatedAt = row.updated_at || null; lastRemoteUpdatedAt = syncBaseUpdatedAt; }
+      else { syncRev = 0; syncBaseUpdatedAt = null; }
+      return sbPushState();
+    });
+  }
+  function initSync(){
+    startSync();
+    const pollMs = Math.max(5, ((CFG && CFG.pollSeconds) || 25)) * 1000;
     const pollTimer = setInterval(() => { if (document.visibilityState === 'visible') pollRemote(); }, pollMs);
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref(); // Node test harness only — browsers return a number
-    window.addEventListener('focus', pollRemote);
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollRemote(); });
+    if (typeof window !== 'undefined' && window.addEventListener){ try { window.addEventListener('focus', pollRemote); } catch(e){} }
+    if (typeof document !== 'undefined' && document.addEventListener){ try { document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollRemote(); }); } catch(e){} }
   }
   function uid(p){ state.seq[p]=(state.seq[p]||100)+1; return p[0]+state.seq[p]; }
   function nowISO(){ return new Date().toISOString().slice(0,16); }
@@ -946,22 +1051,77 @@
     else if (u.driver && u.driver.verification==='approved'){ ui.mode='driver'; ui.tab='driver'; }
     else { ui.mode='passenger'; ui.tab='home'; }
   }
+  /* v33 (Stage 1): the blob user an Auth identity maps to — by the stamped
+     authId first (the durable link), else by email (first sign-in of a
+     dashboard-created account), else null (the caller creates the record). */
+  function blobUserForAuth(sess){
+    if (!sess || !sess.user) return null;
+    const byAuth = state.users.find(u => u.authId && u.authId === sess.user.id);
+    if (byAuth) return byAuth;
+    const em = String(sess.user.email || '').trim().toLowerCase();
+    if (!em) return null;
+    return state.users.find(u => u.email && u.email.trim().toLowerCase() === em) || null;
+  }
+  /* A signed-in Auth identity with no blob record yet (e.g. an account the
+     admin created in the Supabase dashboard only) gains its blob record
+     here, from the Auth user metadata — with NO password: the blob is no
+     longer a credential store. */
+  function createBlobUserFromAuth(sess){
+    const md = (sess.user && sess.user.user_metadata) || {};
+    const u = { id:uid('user'), name: String(md.name || '').trim() || String(sess.user.email || '').split('@')[0] || 'مستخدم',
+      email: sess.user.email || '', password: '', phone: String(md.phone || ''), role:'user', status:'active',
+      driver:null, pointsBalance:0, favorites:[], photo:'', dob:'', gender:'', authId: sess.user.id };
+    state.users.push(u);
+    return u;
+  }
   window.A = {
-    login(ev){ ev.preventDefault(); const f=ev.target;
-      // Identifier may be the email OR the phone number (normalised via P.findUserByIdentifier).
-      // One generic error for unknown identifier and wrong password alike — no account enumeration.
-      // The error is INLINE on the form (alert() does not surface in the PWA/webview):
-      // it is stored in ui.loginError, painted into #login-error without a re-render
-      // (so what the user typed survives), and cleared on edit or successful login.
-      const u = P.findUserByIdentifier(state.users, f.identifier.value);
-      if(!u || u.password!==f.password.value){
+    /* v33 (Stage 1): sign-in is decided by SUPABASE AUTH alone. The
+       identifier may be the email OR the phone number (a phone is first
+       resolved to its account email via the email_for_phone RPC, then the
+       password is checked by Auth). One generic error for unknown
+       identifier and wrong password alike — no account enumeration. The
+       error is INLINE on the form (alert() does not surface in the
+       PWA/webview): stored in ui.loginError, painted into #login-error
+       without a re-render (so what the user typed survives), and cleared
+       on edit or successful login.
+       On success the client FIRST re-bases on the remote blob
+       (syncAdoptRemote — a logged-out client never pulled, so its local
+       state may be stale), then links the blob user (authId stamp) and
+       only then opens the shell. */
+    async login(ev){ ev.preventDefault(); const f=ev.target;
+      const ident = String(f.identifier.value || '').trim();
+      const pw = f.password.value;
+      const fail = () => {
         ui.loginError = LOGIN_ERROR_MSG;
         const e = document.getElementById('login-error');
         if (e){ e.textContent = LOGIN_ERROR_MSG; e.style.display=''; } else render();
-        return;
+      };
+      try {
+        let email = ident;
+        if (!/@/.test(ident)) { email = await rpcEmailForPhone(ident); if (!email) { fail(); return; } }
+        const sess = await authSignIn(email, pw);
+        storeAuthSession(sess);
+        try { await syncAdoptRemote(); } catch(e){ syncMode = 'local'; /* signed in, sync offline — cached shell, local-only sync */ }
+        let u = blobUserForAuth(sess);
+        if (!u) u = createBlobUserFromAuth(sess);
+        if (u.authId !== sess.user.id) u.authId = sess.user.id; // the durable link (Stage 3 joins on it)
+        session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
+        save();
+        landOnDefaultTab(u); navSeed(); render();
+      } catch(e){
+        /* AUTH_FALLBACK_LOCAL is false (see its definition): this legacy
+           blob-check branch is an outage escape hatch that ships DISABLED —
+           with the flag off, a rejected Auth sign-in NEVER falls through
+           to a local password comparison. */
+        if (AUTH_FALLBACK_LOCAL) {
+          const u = P.findUserByIdentifier(state.users, ident);
+          if (u && u.password === pw) {
+            session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
+            landOnDefaultTab(u); navSeed(); render(); return;
+          }
+        }
+        fail();
       }
-      session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
-      landOnDefaultTab(u); navSeed(); render();
     },
     /* Typing in either login field dismisses the inline error. */
     loginFieldEdit(){
@@ -970,18 +1130,64 @@
       const e = document.getElementById('login-error');
       if (e){ e.textContent=''; e.style.display='none'; }
     },
-    register(ev){ ev.preventDefault(); const f=ev.target;
-      if (state.users.some(x=>x.email===f.email.value.trim())) { alert('هذا البريد مسجل مسبقاً'); return; }
-      const u = { id:uid('user'), name:f.name.value.trim(), email:f.email.value.trim(), password:f.password.value, phone:f.phone.value.trim(), role:'user', status:'active', driver:null, pointsBalance:0, favorites:[], photo:'', dob:'', gender:'' };
-      state.users.push(u);
-      // Loyalty (v23): the welcome award happens ONLY here — the register flow.
-      // Seed/demo/pre-existing accounts never receive it retroactively.
-      const wp = Number(state.settings.welcomePoints)||0;
-      if (wp>0) awardPoints(u.id, wp, 'نقاط ترحيبية', null);
-      audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:'')); save();
+    /* v33 (Stage 1): «نسيت كلمة المرور؟» — asks Supabase Auth to email a
+       recovery link (POST /auth/v1/recover). The reset itself lands on
+       Supabase's hosted recovery flow (the email link opens the project's
+       hosted page, where the user sets a new password) — the app only
+       confirms that the request was sent. Auth answers identically for
+       unknown emails, so the note never reveals whether an account
+       exists. */
+    forgotPassword(ev){ if (ev) ev.preventDefault(); ui.resetOpen = true; ui.resetMsg = null; render(); },
+    closeReset(){ ui.resetOpen = false; ui.resetMsg = null; render(); },
+    async resetPassword(ev){ ev.preventDefault(); const f=ev.target;
+      const email = String(f.email.value || '').trim();
+      try { await authRecover(email); ui.resetMsg = 'تم إرسال رابط إعادة تعيين كلمة المرور إلى بريدك الإلكتروني — افتح الرابط من الرسالة لتعيين كلمة مرور جديدة.'; }
+      catch(e){ ui.resetMsg = 'تعذّر إرسال رابط إعادة التعيين — تحقق من الاتصال وحاول مجدداً.'; }
+      render();
+    },
+    /* v33 (Stage 1): registration creates the SUPABASE AUTH account first
+       (name + phone ride in the Auth user metadata); only with an Auth
+       session in hand does the app re-base on the remote blob and create
+       (or link) the in-blob user record, stamped with the Auth user id as
+       `authId`. The blob record carries NO password any more.
+       If the project still requires email confirmation, signup returns no
+       session: the user is told to confirm via the email link and sign in
+       (his blob record is then created at first sign-in). The closed-test
+       runbook sets confirmations OFF, so the normal path is immediate. */
+    async register(ev){ ev.preventDefault(); const f=ev.target;
+      const name = f.name.value.trim(), phone = f.phone.value.trim(), email = f.email.value.trim(), pw = f.password.value;
+      if (state.users.some(x=>x.email===email)) { alert('هذا البريد مسجل مسبقاً'); return; }
+      let res;
+      try { res = await authSignUp(email, pw, { name, phone }); }
+      catch(e){ alert('تعذّر إنشاء الحساب — تحقق من البريد وكلمة المرور وحاول مجدداً'); return; }
+      if (!res.session) {
+        alert('تم إنشاء الحساب. إذا وصلتك رسالة تأكيد البريد الإلكتروني، فعّله منها ثم سجّل الدخول.');
+        render(); return;
+      }
+      storeAuthSession(res.session);
+      try { await syncAdoptRemote(); } catch(e){ syncMode = 'local'; }
+      let u = blobUserForAuth(res.session) || state.users.find(x => x.email === email);
+      const isNew = !u;
+      if (!u) u = createBlobUserFromAuth(res.session);
+      if (u.authId !== res.session.user.id) u.authId = res.session.user.id;
+      if (isNew) {
+        // Loyalty (v23): the welcome award happens ONLY here — the register flow.
+        // Seed/demo/pre-existing accounts never receive it retroactively.
+        const wp = Number(state.settings.welcomePoints)||0;
+        if (wp>0) awardPoints(u.id, wp, 'نقاط ترحيبية', null);
+        audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:''));
+      }
+      save();
       session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); navSeed(); render();
     },
-    logout(){ stopLocationWatch(); session=null; localStorage.removeItem(SES);
+    logout(){ stopLocationWatch();
+      /* v33: sign out of Supabase Auth too (best-effort remote call), clear
+         the stored Auth session, and stop the sync bridge — a logged-out
+         client must not pull or push. */
+      authSignOutRemote(); storeAuthSession(null);
+      syncMode = 'local'; syncDirtyOffline = false;
+      if (syncTimer){ clearTimeout(syncTimer); syncTimer = null; }
+      session=null; localStorage.removeItem(SES);
       // v25 history: logout clears the view stack and flags it reset — the
       // browser entry is replaced with a login marker and popstate is inert
       // until the next login seeds a fresh stack.
@@ -2223,6 +2429,10 @@
     dirtyOffline: () => syncDirtyOffline,
     flush: () => { if (syncTimer){ clearTimeout(syncTimer); syncTimer = null; } return sbPushState(); },
     pollNow: () => pollRemote(),
+    /* v33: the Auth half of the bridge — who the sync credential belongs
+       to (null when signed out), and a manual start for tests. */
+    auth: () => authSession ? { userId: authSession.user.id, email: authSession.user.email, expires_at: authSession.expires_at } : null,
+    start: () => startSync(),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
@@ -2476,6 +2686,11 @@
     <label>كلمة المرور</label><input name="password" type="password" required oninput="A.loginFieldEdit()">
     <div id="login-error" class="notice err" role="alert" style="${ui.loginError?'':'display:none'}">${ui.loginError?esc(ui.loginError):''}</div>
     <p><button class="btn" style="width:100%">دخول</button></p></form>
+    <p style="margin:2px 0 0"><a href="#" onclick="A.forgotPassword(event)">نسيت كلمة المرور؟</a></p>
+    ${ui.resetOpen?`<form onsubmit="A.resetPassword(event)"><label>البريد الإلكتروني</label><input name="email" type="email" required>
+    ${ui.resetMsg?`<div class="notice ok" role="status">${esc(ui.resetMsg)}</div>`:''}
+    <p><button class="btn-sm btn" style="width:100%">إرسال رابط إعادة التعيين</button></p>
+    <p style="margin:0"><a href="#" onclick="A.closeReset();return false">إلغاء</a></p></form>`:''}
     <h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
     <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" required>
     <label>الهاتف</label><input name="phone" required><label>البريد</label><input name="email" type="email" required>
