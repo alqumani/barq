@@ -239,14 +239,61 @@
   function awardPoints(userId, delta, reason, refId){
     const u = state.users.find(x=>x.id===userId); if (!u) return 0;
     delta = Number(delta)||0; if (!delta) return u.pointsBalance||0;
-    if (refId && (state.pointsLog||[]).some(e=>e.refId===refId && e.reason===reason)) return u.pointsBalance||0; // already awarded for this ref
+    if (refId && (state.pointsLog||[]).some(e=>e.refId===refId && e.reason===reason)) return u.pointsBalance||0; // already awarded for this ref (blob mirror)
+    const refType = reason==='نقاط ترحيبية' ? 'welcome' : 'trip';
+    const ref = refId || ('welcome:'+userId);
+    /* v35 (Stage 3): the award_points RPC is the ledger authority — it
+       inserts the points_log row (its unique index makes a duplicate
+       award impossible even across devices) and bumps
+       users.points_balance in one transaction, returning
+       {balance, awarded}. The blob award below is the mirror: applied
+       optimistically so the UI shows the award at once; the RPC result
+       then replaces the balance with the table value (a duplicate RPC
+       answer aligns the blob instead of double-awarding it). When the
+       identity tables are unreachable (pre-cutover / offline) the RPC
+       is skipped entirely and the blob award is the whole award, exactly
+       as v34 behaved. */
+    if (REF.identity && REF.identity.loaded){
+      const payload = { p_app_user_id:userId, p_delta:delta, p_reason:reason, p_ref_type:refType, p_ref_id:ref };
+      const applyResult = res => {
+        if (!res || typeof res.balance !== 'number') return;
+        u.pointsBalance = res.balance;
+        if (!res.awarded){
+          // Duplicate: the table already holds this award (another device
+          // awarded it) — drop the optimistic blob log entry so history
+          // does not show it twice; the balance is already the table's.
+          // (The blob welcome entry stores refId null, the RPC ref is
+          // 'welcome:<id>' — match that case by user + reason.)
+          const i = (state.pointsLog||[]).findIndex(e=>e.reason===reason && e.userId===userId && (e.refId===ref || (refType==='welcome' && e.refId==null)));
+          if (i>=0) state.pointsLog.splice(i,1);
+        }
+        save(); try { render(); } catch(e){}
+      };
+      sbRest('POST', 'rpc/award_points', payload).then(applyResult).catch(() => {
+        /* No table row yet (a new registration racing the ensure call)?
+           Create the row, then retry the award once. The retry only helps
+           self-awards — a driver cannot create his passenger's row (the
+           ensure RPC refuses a blob email that differs from the caller's
+           Auth email), so a failed trip-award retry simply leaves the
+           blob award standing until the passenger's own next login. */
+        sbRest('POST', 'rpc/ensure_my_identity_row', { p_app_user_id: userId, p_name: u.name || '', p_phone: u.phone || '' })
+          .then(() => sbRest('POST', 'rpc/award_points', payload)).then(applyResult).catch(()=>{});
+      });
+    }
     u.pointsBalance = (u.pointsBalance||0) + delta;
     state.pointsLog.unshift({ id:uid('points'), userId, delta, reason, at:nowISO(), refId:refId||null });
     return u.pointsBalance;
   }
   const FAVORITES_MAX = 10; // favourite addresses per user (v24 cap)
-  function pointsOf(u){ return u ? (u.pointsBalance||0) : 0; }
-  function pointsHistory(userId){ return (state.pointsLog||[]).filter(e=>e.userId===userId); }
+  /* v35 (Stage 3): points read from the identity tables when loaded
+     (users.points_balance / points_log via REF.identity), else the blob
+     mirror — the same fallback contract as S(). */
+  function pointsOf(u){ if (!u) return 0;
+    if (REF.identity && REF.identity.loaded){ const row = REF.identity.byAppId[u.id]; if (row && row.points_balance != null) return row.points_balance; }
+    return u.pointsBalance||0; }
+  function pointsHistory(userId){
+    if (REF.identity && REF.identity.loaded){ const rows = (REF.identity.pointsLog||[]).filter(e=>e.userId===userId); if (rows.length) return rows; }
+    return (state.pointsLog||[]).filter(e=>e.userId===userId); }
   /* ---------- Payment handshake (owner v23 package, 2026-12-05) ----------
      ONE state machine on the booking for BOTH methods (cash + CliQ):
        paymentStatus: null → 'pending_driver_confirmation' → 'confirmed'
@@ -424,7 +471,15 @@
      and the app falls back to the bundled BARQ_GEO + blob settings EXACTLY
      as v33 behaved — never a crash, never a half load; the admin editors
      then keep their legacy blob write as a pre-cutover fallback. */
-  let REF = { loaded:false, settings:null, geo:null, routeOverrides:{}, adminSettings:null, adminLoaded:false, _promise:null, _adminPromise:null };
+  let REF = { loaded:false, settings:null, geo:null, routeOverrides:{}, adminSettings:null, adminLoaded:false, _promise:null, _adminPromise:null,
+    /* v35 (Stage 3): identity tables (users / driver_profiles / vehicles /
+       documents / subscriptions / points_log + the public_identity view).
+       Same load-or-fallback contract as REF itself: on ANY failure
+       identity stays unloaded and the app behaves exactly as v34 (blob
+       identity). byAppId/byTableId map the table rows to the blob user
+       ids (users.app_user_id) — the table PKs are seed-era surrogates,
+       NOT the Auth UUIDs (see backend/stage3-identity.sql §1). */
+    identity:{ loaded:false, users:[], byAppId:{}, byTableId:{}, driverProfiles:{}, vehicles:{}, documents:{}, subscriptions:{}, pointsLog:[], publicIdentity:[], _promise:null } };
   /* Public settings accessor — every pricing/display read goes through S(),
      never through state.settings directly (except the pre-cutover fallback
      inside S() itself and the legacy admin-editor fallback). */
@@ -545,6 +600,176 @@
     }).catch(() => { REF._adminPromise = null; return null; });
     return REF._adminPromise;
   }
+  /* ---------- Identity tables (v35, Stage 3) ----------
+     loadIdentityData() fetches users / driver_profiles / vehicles /
+     documents / subscriptions / points_log / public_identity with the
+     signed-in user's JWT. RLS shapes each response: a passenger sees
+     only his own users row (+ the public view); an admin sees all eight.
+     applyIdentityOverlay() then merges the table fields onto the blob
+     user records IN MEMORY ONLY — the blob is never rewritten by the
+     overlay (it stays the offline fallback and the rollback path), and
+     blob-only fields (warnings, favorites, liveLocation, ratingCount,
+     sharingLocation, the structured suspended record) are NEVER touched
+     by it. On ANY failure the promise resolves false and REF.identity
+     stays unloaded — the app behaves exactly as v34. */
+  function loadIdentityData(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF.identity._promise) return REF.identity._promise;
+    REF.identity._promise = Promise.all([
+      sbRest('GET', 'users?select=*'),
+      sbRest('GET', 'driver_profiles?select=*'),
+      sbRest('GET', 'vehicles?select=*'),
+      sbRest('GET', 'documents?select=*'),
+      sbRest('GET', 'subscriptions?select=*'),
+      sbRest('GET', 'points_log?select=*&order=created_at.desc&limit=500'),
+      sbRest('GET', 'public_identity?select=*')
+    ]).then(([users, profiles, vehicles, documents, subs, points, pub]) => {
+      if (!Array.isArray(users)) throw new Error('identity empty');
+      REF.identity.users = users || [];
+      REF.identity.byAppId = {}; REF.identity.byTableId = {};
+      REF.identity.users.forEach(r => { if (r.app_user_id) REF.identity.byAppId[r.app_user_id] = r; if (r.id) REF.identity.byTableId[r.id] = r; });
+      REF.identity.driverProfiles = {}; (profiles||[]).forEach(r => { REF.identity.driverProfiles[r.user_id] = r; });
+      REF.identity.vehicles = {}; (vehicles||[]).forEach(r => { REF.identity.vehicles[r.id] = r; });
+      REF.identity.documents = {}; (documents||[]).forEach(r => { (REF.identity.documents[r.driver_id] = REF.identity.documents[r.driver_id] || []).push(r); });
+      REF.identity.subscriptions = {}; (subs||[]).forEach(r => { REF.identity.subscriptions[r.driver_id] = r; });
+      REF.identity.pointsLog = (points||[]).map(r => ({ id:r.id, userId:(REF.identity.byTableId[r.user_id]||{}).app_user_id || null, delta:r.delta, reason:r.reason, refType:r.ref_type, refId:r.ref_id, at:r.created_at }));
+      REF.identity.publicIdentity = pub || [];
+      REF.identity.loaded = true;
+      applyIdentityOverlay();
+      ensureIdentityRowForMe(); // a signed-in user with no table row yet gains one (see below)
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF.identity._promise = null; return false; });
+    return REF.identity._promise;
+  }
+  /* A signed-in user whose blob record has no users-table row yet (he
+     registered through the app — Stage 1 left him without a profiles
+     row) gains both rows via the ensure RPC, then the load repeats so
+     the overlay sees them. Fire-and-forget and idempotent: the blob is
+     the fallback until the rows exist. */
+  function ensureIdentityRowForMe(){
+    const mine = (typeof me === 'function') ? me() : null;
+    if (!mine || !REF.identity.loaded || REF.identity.byAppId[mine.id]) return;
+    sbRest('POST', 'rpc/ensure_my_identity_row', { p_app_user_id: mine.id, p_name: mine.name || '', p_phone: mine.phone || '' })
+      .then(() => { REF.identity._promise = null; return loadIdentityData(); }).catch(()=>{});
+  }
+  function applyIdentityOverlay(){
+    if (!REF.identity.loaded) return;
+    state.users.forEach(u => {
+      const row = REF.identity.byAppId[u.id];
+      if (!row) return; // no table row (new registration, or a limited RLS view) — blob values stand
+      if (row.name != null) u.name = row.name;
+      if (row.phone != null) u.phone = row.phone;
+      if (row.dob !== undefined) u.dob = row.dob || '';
+      if (row.gender !== undefined) u.gender = row.gender || '';
+      if (row.status) u.status = row.status;
+      /* Points merge as MAX, not overwrite: an award can land in the blob
+         first (optimistic award / offline) and reach the table a moment
+         later — overwriting with the table value would silently eat it.
+         Balances only grow (no redemption exists yet), so MAX loses
+         nothing either way; Stage 4 revisits this when spending lands. */
+      if (row.points_balance != null) u.pointsBalance = Math.max(row.points_balance, u.pointsBalance||0);
+      if (row.photo_path) u.photo = 'storage:barq-identity/' + row.photo_path;
+      const prof = REF.identity.driverProfiles[row.id];
+      if (prof && u.driver){
+        const d = u.driver;
+        d.verification = prof.verification || d.verification;
+        if (prof.rating != null) d.rating = prof.rating;
+        d.accepting = !!prof.accepting;
+        if (prof.base_center_id) d.baseCenterId = prof.base_center_id;
+        if (Array.isArray(prof.zones_served)) d.zonesServed = prof.zones_served;
+        if (Array.isArray(prof.localities_served)) d.localitiesServed = prof.localities_served;
+        if (prof.accepts_parcels != null) d.acceptsParcels = prof.accepts_parcels;
+        if (prof.max_parcel_size) d.maxParcelSize = prof.max_parcel_size;
+        if (prof.max_parcel_weight_kg != null) d.maxParcelWeightKg = prof.max_parcel_weight_kg;
+        if (prof.cliq_alias !== undefined) d.driverCliqAlias = prof.cliq_alias || '';
+        if (prof.photo_path) d.photo = 'storage:barq-identity/' + prof.photo_path;
+        const veh = prof.vehicle_id ? REF.identity.vehicles[prof.vehicle_id] : null;
+        if (veh) d.vehicle = { make: veh.make, plate: veh.plate, year: veh.year, capacity: veh.capacity };
+        const byKind = {};
+        (REF.identity.documents[row.id] || []).forEach(x => { byKind[x.kind] = x; });
+        if (!d.docs) d.docs = {};
+        if (byKind.national_id && byKind.national_id.number != null) d.docs.idNumber = byKind.national_id.number || '';
+        if (byKind.driver_license){ if (byKind.driver_license.number != null) d.docs.licenseNo = byKind.driver_license.number || ''; if (byKind.driver_license.expiry_date) d.docs.licenseExpiry = byKind.driver_license.expiry_date; }
+        if (byKind.vehicle_license && byKind.vehicle_license.expiry_date) d.docs.vehicleLicenseExpiry = byKind.vehicle_license.expiry_date;
+        const sub = REF.identity.subscriptions[row.id];
+        d.subscription = sub ? { start: sub.start_date, end: sub.end_date, price: Number(sub.price), founding: !!sub.founding_free, adminGrant: sub.plan === 'admin_grant', status: sub.status } : null;
+      }
+    });
+  }
+  /* ---------- Supabase Storage for identity images (v35, Stage 3) ----------
+     Uploads go to the PRIVATE barq-identity bucket under
+     <auth-uuid>/<kind>-<ts>.jpg; the table stores the object name
+     (photo_path / file_ref) and the blob stores only the marker
+     'storage:barq-identity/<name>' — base64 NEVER enters the blob for
+     identity images again. Display resolves the marker through a signed
+     URL (cached ~55 min, lazy like loadAdminSettings). */
+  const STORAGE_BUCKET = 'barq-identity';
+  let signedUrlCache = {}; // 'barq-identity/<object>' -> { url, exp }
+  function storagePathFor(kind){
+    const au = authSession && authSession.user ? authSession.user.id : 'anon';
+    return au + '/' + kind + '-' + Date.now() + '.jpg';
+  }
+  function uploadIdentityImage(kind, dataUrl){
+    if (!CFG || !authSession || !validImageData(dataUrl)) return Promise.reject(new Error('bad image'));
+    const m = String(dataUrl).match(/^data:image\/(\w+);base64,(.*)$/);
+    if (!m) return Promise.reject(new Error('bad image'));
+    const bin = atob(m[2]); const bytes = new Uint8Array(bin.length);
+    for (let i=0;i<bin.length;i++) bytes[i] = bin.charCodeAt(i);
+    const blob = new Blob([bytes], { type:'image/' + m[1] });
+    const path = storagePathFor(kind);
+    return authEnsureFresh().then(() => fetch(CFG.supabaseUrl + '/storage/v1/object/' + STORAGE_BUCKET + '/' + path, {
+      method:'POST', headers: { apikey: CFG.supabaseAnonKey, Authorization:'Bearer ' + authSession.access_token, 'Content-Type': blob.type, 'x-upsert':'true' }, body: blob
+    })).then(r => { if (!r.ok) throw new Error('storage upload ' + r.status); return path; });
+  }
+  function signedUrlFor(marker){
+    const m = String(marker||'').match(/^storage:barq-identity\/(.+)$/);
+    if (!m) return Promise.resolve('');
+    const key = 'barq-identity/' + m[1];
+    const hit = signedUrlCache[key];
+    if (hit && hit.exp > Date.now()) return Promise.resolve(hit.url);
+    if (!CFG || !authSession) return Promise.resolve('');
+    return authEnsureFresh().then(() => fetch(CFG.supabaseUrl + '/storage/v1/object/sign/' + STORAGE_BUCKET + '/' + m[1], {
+      method:'POST', headers: sbHeaders(), body: JSON.stringify({ expiresIn: 3600 })
+    })).then(r => { if (!r.ok) throw new Error('sign ' + r.status); return r.json(); })
+      .then(j => { const url = j && j.signedURL ? (CFG.supabaseUrl + j.signedURL) : ''; if (url) signedUrlCache[key] = { url, exp: Date.now() + 3300*1000 }; return url; })
+      .catch(() => '');
+  }
+  /* ---------- Identity dual-writes (v35, Stage 3) ----------
+     The blob mirror is ALWAYS written first (the existing code paths do
+     that); these helpers fire the table write after it, fire-and-forget
+     — a table failure never blocks the UI and the blob keeps the value
+     until the next successful load. The users PATCH body is WHITELISTED:
+     role/status/points_balance/app_user_id/email and the password
+     hash column are admin-only per the users_protect_privileged_columns
+     trigger, so the
+     app never sends them (email edits keep the blob mirror only until
+     the Auth-email flow lands in Stage 4/6). */
+  const USER_PATCH_FIELDS = ['name','phone','dob','gender','photo_path','favorites','warnings'];
+  function identityRowFor(appUserId){ return (REF.identity && REF.identity.loaded) ? (REF.identity.byAppId[appUserId] || null) : null; }
+  function idPatchUserFields(appUserId, patch){
+    const row = identityRowFor(appUserId); if (!row) return;
+    const body = {};
+    USER_PATCH_FIELDS.forEach(f => { if (patch[f] !== undefined) body[f] = patch[f]; });
+    if (!Object.keys(body).length) return;
+    sbRest('PATCH', 'users?id=eq.' + row.id, body).catch(()=>{});
+  }
+  function idPatchDriverProfile(appUserId, patch){
+    const row = identityRowFor(appUserId); if (!row) return;
+    sbRest('PATCH', 'driver_profiles?user_id=eq.' + row.id, patch).catch(()=>{});
+  }
+  /* One current subscription row per driver (the app model holds a single
+     subscription object): delete the old row, then insert the new one.
+     Admin-only RLS allows both; NOT atomic — if the insert fails the blob
+     still holds the subscription and the next load re-syncs it. Stage 4's
+     subscription RPC makes this atomic. */
+  function idUpsertSubscription(appUserId, sub){
+    const row = identityRowFor(appUserId); if (!row) return;
+    if (!sub){ sbRest('DELETE', 'subscriptions?driver_id=eq.' + row.id).catch(()=>{}); return; }
+    const body = { driver_id: row.id, plan: sub.adminGrant ? 'admin_grant' : 'monthly', price: Number(sub.price)||0, start_date: sub.start, end_date: sub.end, founding_free: !!sub.founding, status: sub.status || 'active' };
+    sbRest('DELETE', 'subscriptions?driver_id=eq.' + row.id)
+      .then(() => sbRest('POST', 'subscriptions', body)).catch(()=>{});
+  }
   /* Record the remote revision an adopted/written row represents, so the next
      PATCH is based on exactly it. */
   function noteRemoteRevision(remoteState, updatedAt){
@@ -606,6 +831,7 @@
     applyingRemote = true;
     state = remoteState;
     migrateState();
+    applyIdentityOverlay(); // v35: the adopted blob is re-merged with the identity tables (in memory only)
     persistLocal();
     noteRemoteRevision(state, updatedAt);
     syncDirtyOffline = false; // this session is now based on the remote — no stale local change is pending
@@ -645,6 +871,7 @@
     if (!authSession) { syncMode = 'local'; return; }
     syncMode = 'booting';
     loadReferenceData(); // v34: reference tables load alongside the boot pull (same JWT; failure = v33 fallback)
+    loadIdentityData(); // v35: identity tables load alongside (failure = v34 blob fallback)
     sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) {
@@ -669,6 +896,7 @@
   function syncAdoptRemote(){
     syncMode = 'booting';
     loadReferenceData(); // v34: re-base the reference tables on the new session too
+    loadIdentityData(); // v35: re-base the identity tables too (and re-apply the overlay after adoption below)
     return sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
@@ -716,6 +944,19 @@
   function imgSrc(url){ const s = String(url==null?'':url).trim();
     if (/^data:image\/(png|jpe?g|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(s)) return esc(s);
     if (/^https?:\/\/[^\s"'<>]+$/i.test(s)) return esc(s);
+    /* v35 (Stage 3): a Storage marker — 'storage:barq-identity/<object>'.
+       The object name is validated (uuid path + jpg name only) and the
+       display URL comes from the signed-URL cache, filled lazily by
+       signedUrlFor (same lazy pattern as loadAdminSettings: the render
+       re-runs when the URL arrives). Until then the image renders as
+       nothing — never a raw marker in an attribute. */
+    if (/^storage:barq-identity\/[A-Za-z0-9\-]+\/[A-Za-z0-9\-]+\.jpg$/.test(s)){
+      const key = s.slice('storage:'.length);
+      const hit = signedUrlCache[key];
+      if (hit && hit.exp > Date.now()) return esc(hit.url);
+      signedUrlFor(s).then(u => { if (u) { try { render(); } catch(e){} } });
+      return '';
+    }
     return ''; }
   function me(){ return session ? state.users.find(u=>u.id===session.userId) : null; }
   /* v32 (audit A5/D7): in-handler role gates. Until the relational rebuild
@@ -1135,6 +1376,7 @@
     const base = cur ? new Date(Math.max(new Date(cur.end), new Date())) : new Date();
     const end = new Date(base); end.setMonth(end.getMonth()+1);
     u.driver.subscription = { start: cur ? cur.start : new Date().toISOString().slice(0,10), end: end.toISOString().slice(0,10), price: S().subscriptionPrice, founding: false, status: 'active' };
+    idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (admin-only RLS; the caller is always the admin here)
   }
   /* ---------- Form-state preservation (bugfix: price preview must never lose typed values) ----------
      render() rebuilds the whole view from scratch, so the booking/parcel forms keep
@@ -1294,6 +1536,7 @@
         if (u.authId !== sess.user.id) u.authId = sess.user.id; // the durable link (Stage 3 joins on it)
         session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
         save();
+        ensureIdentityRowForMe(); // v35: a first-time sign-in gains his identity-table rows
         landOnDefaultTab(u); navSeed(); render();
       } catch(e){
         /* AUTH_FALLBACK_LOCAL is false (see its definition): this legacy
@@ -1353,10 +1596,23 @@
       }
       storeAuthSession(res.session);
       try { await syncAdoptRemote(); } catch(e){ syncMode = 'local'; }
+      /* v35: wait for the identity tables before the welcome award below —
+         awardPoints only calls the award RPC when they are loaded, and its
+         ensure-and-retry then creates the new account's row first. Without
+         this await the award would be blob-only and the table would stay
+         behind. A failed load resolves false and the blob award stands. */
+      try { await loadIdentityData(); } catch(e){}
       let u = blobUserForAuth(res.session) || state.users.find(x => x.email === email);
       const isNew = !u;
       if (!u) u = createBlobUserFromAuth(res.session);
       if (u.authId !== res.session.user.id) u.authId = res.session.user.id;
+      save();
+      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session));
+      /* v35: the new account gains his identity-table rows — the ensure
+         RPC needs no server push first (it falls back to the passed
+         name/phone + the Auth email when the blob record has not landed
+         yet), so registration stays a single push (v29 contract). */
+      ensureIdentityRowForMe();
       if (isNew) {
         // Loyalty (v23): the welcome award happens ONLY here — the register flow.
         // Seed/demo/pre-existing accounts never receive it retroactively.
@@ -1365,7 +1621,7 @@
         audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:''));
       }
       save();
-      session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session)); landOnDefaultTab(u); navSeed(); render();
+      landOnDefaultTab(u); navSeed(); render();
     },
     logout(){ stopLocationWatch();
       /* v33: sign out of Supabase Auth too (best-effort remote call), clear
@@ -1391,10 +1647,12 @@
       if (!Array.isArray(u.favorites)) u.favorites=[];
       if (u.favorites.length>=FAVORITES_MAX){ alert(`وصلت للحد الأقصى (${FAVORITES_MAX} عناوين مفضلة)`); return; }
       u.favorites.push({ id:uid('fav'), label, address });
+      idPatchUserFields(u.id, { favorites: u.favorites }); // v35: dual-write
       audit(u.name, `إضافة عنوان مفضل «${label}»`); save(); render(); },
     deleteFavorite(id){ const u=me(); if(!u || !Array.isArray(u.favorites)) return;
       const i=u.favorites.findIndex(x=>x.id===id); if (i<0) return;
       const gone=u.favorites.splice(i,1)[0];
+      idPatchUserFields(u.id, { favorites: u.favorites }); // v35: dual-write
       audit(u.name, `حذف عنوان مفضل «${gone.label}»`); save(); render(); },
     useFavorite(id){ const u=me(); if(!u) return;
       const fav=(u.favorites||[]).find(x=>x.id===id); if(!fav) return;
@@ -1426,15 +1684,32 @@
       else if (field==='dob'){ u.dob = v; }
       else if (field==='gender'){ if (v && v!=='ذكر' && v!=='أنثى'){ alert('اختر الجنس من القائمة'); return; } u.gender = v; }
       else return;
+      /* v35 (Stage 3): dual-write the whitelisted fields to the users
+         table. Email is NOT dual-written — the trigger makes it
+         admin-only (the Auth email is the identity; changing it needs
+         the Auth flow) — so an email edit keeps its blob mirror only. */
+      if (field!=='email') idPatchUserFields(u.id, { [field]: field==='dob' ? (v || null) : v });
       ui.profileEdit = null;
       audit(u.name, `تعديل المعلومات الشخصية (${field}) من شاشة الملف الشخصي`);
       save(); render(); },
     /* Profile photo (v25): same storage pattern as the driver photo — an
        image data URL validated for type and size — but on the USER record
        (u.photo) and capped at ~200KB; the file input downscales to 256px on
-       a canvas first (readImageFile's maxDim), so real photos land small. */
+       a canvas first (readImageFile's maxDim), so real photos land small.
+       v35 (Stage 3): the photo is uploaded to the private barq-identity
+       Storage bucket; the blob stores only the 'storage:' marker and the
+       users table stores the object path (photo_path). Base64 in the blob
+       survives ONLY as the pre-cutover fallback (identity not loaded). */
     attachProfilePhoto(url){ const u=me(); if(!u) return false;
       if (!validImageData(url) || String(url).length>PROFILE_PHOTO_MAX_LEN){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم صغير (حتى ~200KB تقريباً)'); return false; }
+      if (REF.identity && REF.identity.loaded){
+        uploadIdentityImage('profile', url).then(path => {
+          u.photo = 'storage:barq-identity/' + path;
+          idPatchUserFields(u.id, { photo_path: path });
+          audit(u.name, 'تحديث الصورة الشخصية'); save(); render();
+        }).catch(() => { alert('تعذّر رفع الصورة إلى التخزين — تحقق من الاتصال وحاول مجدداً'); });
+        return true;
+      }
       u.photo = url; audit(u.name, 'تحديث الصورة الشخصية'); save(); render(); return true; },
     profilePhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url) => { A.attachProfilePhoto(url); }, 256); },
@@ -1969,9 +2244,42 @@
         subscription:null };
       // Uploaded images (final spec batch): personal photo + document scans, attached
       // beforehand via A.attachDriverDoc / the form's file inputs (pendingUploads).
-      if (pendingUploads.photo) u.driver.photo = pendingUploads.photo;
-      u.driver.docs.images = { license: pendingUploads.license||'', vehicleLicense: pendingUploads.vehicleLicense||'', insurance: pendingUploads.insurance||'' };
-      pendingUploads = {};
+      const uploads = pendingUploads; pendingUploads = {};
+      /* v35 (Stage 3): driver images go to the private Storage bucket —
+         the blob keeps only 'storage:' markers and the tables keep the
+         object paths (driver_profiles.photo_path / documents.file_ref);
+         the vehicle + profile + 4 document rows are inserted alongside
+         (the blob application is the fallback when the identity tables
+         are not loaded, in which case images stay base64 in the blob). */
+      if (REF.identity && REF.identity.loaded){
+        const paths = {};
+        const jobs = ['photo','license','vehicleLicense','insurance'].map(k => {
+          if (!uploads[k]) return Promise.resolve();
+          return uploadIdentityImage(k==='photo' ? 'driver-photo' : 'doc-' + k, uploads[k]).then(p => { paths[k] = p; }).catch(()=>{});
+        });
+        Promise.all(jobs).then(() => {
+          if (paths.photo) u.driver.photo = 'storage:barq-identity/' + paths.photo;
+          u.driver.docs.images = { license: paths.license ? 'storage:barq-identity/' + paths.license : '', vehicleLicense: paths.vehicleLicense ? 'storage:barq-identity/' + paths.vehicleLicense : '', insurance: paths.insurance ? 'storage:barq-identity/' + paths.insurance : '' };
+          const row = identityRowFor(u.id);
+          if (row){
+            sbRest('POST', 'vehicles', { owner_user_id: row.id, make: u.driver.vehicle.make, plate: u.driver.vehicle.plate, year: u.driver.vehicle.year, capacity: u.driver.vehicle.capacity }, { Prefer: 'return=representation' })
+              .then(vRows => {
+                const veh = Array.isArray(vRows) ? vRows[0] : null;
+                return sbRest('POST', 'driver_profiles', { user_id: row.id, verification: 'pending', base_center_id: u.driver.baseCenterId, vehicle_id: veh ? veh.id : null, zones_served: [], accepting: false, rating: null, cliq_alias: '', photo_path: paths.photo || null, accepts_parcels: true, max_parcel_size: 'large', max_parcel_weight_kg: null, localities_served: [] });
+              })
+              .then(() => Promise.all([
+                { driver_id: row.id, kind: 'national_id', number: u.driver.docs.idNumber || null, expiry_date: null, file_ref: null, status: 'pending' },
+                { driver_id: row.id, kind: 'driver_license', number: u.driver.docs.licenseNo || null, expiry_date: u.driver.docs.licenseExpiry || null, file_ref: paths.license || null, status: 'pending' },
+                { driver_id: row.id, kind: 'vehicle_license', number: null, expiry_date: u.driver.docs.vehicleLicenseExpiry || null, file_ref: paths.vehicleLicense || null, status: 'pending' },
+                { driver_id: row.id, kind: 'other', number: null, expiry_date: null, file_ref: paths.insurance || null, status: 'pending' }
+              ].map(d => sbRest('POST', 'documents', d).catch(()=>null)))).catch(()=>{});
+          }
+          audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
+        });
+        return;
+      }
+      if (uploads.photo) u.driver.photo = uploads.photo;
+      u.driver.docs.images = { license: uploads.license||'', vehicleLicense: uploads.vehicleLicense||'', insurance: uploads.insurance||'' };
       audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
     },
     publishTrip(ev){ ev.preventDefault(); const f=ev.target, u=me();
@@ -2065,7 +2373,9 @@
     confirmDriverCliq(id){ A.confirmPaymentReceived(id); },
     /* Driver enters/edits HIS OWN CliQ alias — this is what his passengers see after assignment */
     saveDriverCliq(ev){ ev.preventDefault(); const u=me(); const v=ev.target.driverCliq.value.trim();
-      u.driver.driverCliqAlias=v; audit(u.name, `تحديث اسم CliQ الخاص بالسائق ${u.name}: ${v||'(حُذف)'}`); save(); render();
+      u.driver.driverCliqAlias=v;
+      idPatchDriverProfile(u.id, { cliq_alias: v }); // v35: dual-write (the driver's own row; passenger reads keep the blob mirror until Stage 4)
+      audit(u.name, `تحديث اسم CliQ الخاص بالسائق ${u.name}: ${v||'(حُذف)'}`); save(); render();
       alert('تم حفظ اسم CliQ الخاص بك — سيظهر لركّابك بعد قبول طلباتهم ليحوّلوا لك الأجرة مباشرة.'); },
     /* Driver declares he transferred his platform dues (commissions) to the platform CliQ.
        INLINE amount entry on the dues card (the old version used native prompt(),
@@ -2084,7 +2394,7 @@
       addPayment('dues', u.id, P.round2(amount), 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
       audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); save(); render();
       alert('تم تسجيل إعلان التحويل — سيظهر «مؤكداً» بعد أن تؤكد الإدارة استلامه.'); },
-    toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; save(); render(); },
+    toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; idPatchDriverProfile(u.id, { accepting: u.driver.accepting }); save(); render(); },
     /* v32 (audit F2/D14): renewal is a DECLARATION, not a self-grant.
        Pre-v32 one click recorded a paid month as 'received' — no money, no
        proof, no admin step — and it also SHORTENED an active subscription
@@ -2283,6 +2593,7 @@
       // Parcel limits (final spec batch): read only when the fields are present in the submitted form
       if (f.maxParcelSize) u.driver.maxParcelSize = f.maxParcelSize.value;
       if (f.maxParcelWeight) { const w = parseFloat(f.maxParcelWeight.value); u.driver.maxParcelWeightKg = (isNaN(w) || w<=0) ? null : w; }
+      idPatchDriverProfile(u.id, { base_center_id: u.driver.baseCenterId, zones_served: u.driver.zonesServed, localities_served: u.driver.localitiesServed, max_parcel_size: u.driver.maxParcelSize, max_parcel_weight_kg: u.driver.maxParcelWeightKg }); // v35: dual-write
       audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'}${locsNote} — حدود الأمانات: حتى حجم ${PARCEL_SIZE_AR[u.driver.maxParcelSize]||'كبير'}${u.driver.maxParcelWeightKg?(' ووزن '+u.driver.maxParcelWeightKg+'كغ'):''}`);
       save(); render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
     },
@@ -2290,6 +2601,7 @@
        driver's lists and parcelClaim refuses — bookings are unaffected. */
     toggleParcels(){ const u=me(); if(!u.driver) return;
       u.driver.acceptsParcels = u.driver.acceptsParcels===false ? true : false;
+      idPatchDriverProfile(u.id, { accepts_parcels: u.driver.acceptsParcels }); // v35: dual-write
       audit(u.name, `السائق ${u.name} ${u.driver.acceptsParcels?'فعّل':'أوقف'} استقبال الأمانات`);
       save(); render(); },
 
@@ -2311,6 +2623,7 @@
          Founder periods granted BEFORE this change (seed/test data) are
          historical records and are never rewritten. */
       if (ok) u.driver.accepting = true;
+      idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); // v35: dual-write
       notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
       audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
     },
@@ -2330,6 +2643,7 @@
       const end=new Date(base); end.setDate(end.getDate()+30);
       const endStr=end.toISOString().slice(0,10);
       u.driver.subscription={ start:cur?cur.start:now.toISOString().slice(0,10), end:endStr, price:0, founding:false, adminGrant:true, status:'active' };
+      idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (plan 'admin_grant' preserves the grant flag in the table)
       addPayment('subscription', userId, 0, 'admin_grant', 'granted', 'driver_to_platform');
       notify(userId, `🎁 منحتك إدارة برق شهراً مجانياً (منحة إدارة) — اشتراكك مغطّى حتى ${endStr} دون أي مبلغ مستحق عن هذه الفترة`);
       audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${endStr}`); save(); render();
@@ -2583,6 +2897,11 @@
         notify(id, '⛔ '+SUSP_MSG); }
       else { x.suspended = null;
         notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
+      /* v35 (Stage 3): status/suspended_* are admin-only columns (the
+         privileged-columns trigger) — written here by the admin directly,
+         not through the whitelisted idPatchUserFields. */
+      const sRow = identityRowFor(id);
+      if (sRow) sbRest('PATCH', 'users?id=eq.' + sRow.id, { status: x.status, suspended_at: suspend ? nowISO() : null, suspended_reason: suspend ? ((x.suspended&&x.suspended.reason)||'') : null }).catch(()=>{});
       audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
       save(); render(); },
     /* ---------- Warnings (v28, owner order) ----------
@@ -2602,6 +2921,7 @@
       if (!reason){ alert('اكتب سبب الإنذار أولاً — السبب إلزامي ويصل إلى المستخدم'); return; }
       if (!Array.isArray(x.warnings)) x.warnings=[];
       x.warnings.push({ id:uid('warning'), reason, at:nowISO(), byAdmin:me().name });
+      idPatchUserFields(id, { warnings: x.warnings }); // v35: dual-write
       ui.warnFor = null;
       notify(id, `⚠️ أنذرتك إدارة برق (إنذار رقم ${x.warnings.length}): ${reason}`);
       audit(me().name, `⚠️ إضافة إنذار رقم ${x.warnings.length} للمستخدم ${x.name} (${x.email}): ${reason}${x.warnings.length>=3?' — وصل للحد (3 إنذارات) — بانتظار قرار الإدارة، لا إيقاف تلقائياً':''}`);
@@ -2622,6 +2942,18 @@
       state.trips.forEach(t=>{ if (t.driverId===id && !t.driverName) t.driverName = x.name; });
       state.bookings.forEach(b=>{ if (b.driverId===id && !b.driverName) b.driverName = x.name; });
       state.commissions.forEach(c=>{ if (c.driverId===id && !c.driverName) c.driverName = x.name; });
+      /* v35 (Stage 3): delete the identity rows too — children first
+         (subscriptions → documents → profile → vehicles), because the
+         FKs are RESTRICT; the users row goes last (points_log cascades). */
+      const dRow = identityRowFor(id);
+      if (dRow){
+        const tid = dRow.id;
+        sbRest('DELETE', 'subscriptions?driver_id=eq.' + tid)
+          .then(() => sbRest('DELETE', 'documents?driver_id=eq.' + tid))
+          .then(() => sbRest('DELETE', 'driver_profiles?user_id=eq.' + tid))
+          .then(() => sbRest('DELETE', 'vehicles?owner_user_id=eq.' + tid))
+          .then(() => sbRest('DELETE', 'users?id=eq.' + tid)).catch(()=>{});
+      }
       state.users = state.users.filter(u=>u.id!==id);
       audit(me().name, `🗑 حذف حساب المستخدم ${x.name} (${x.email}) نهائياً — تبقى سجلاته التاريخية (رحلات/حجوزات/أمانات/عمولات) منسوبة لاسمه كما هي`);
       save(); render(); },
@@ -2723,6 +3055,26 @@
     }),
     loadRef: () => loadReferenceData(),
     loadAdmin: () => loadAdminSettings(),
+    /* v35 (Stage 3): identity seam for tests — a deep copy of the loaded
+       identity tables (counts + maps), and the loader. */
+    identity: () => ({
+      loaded: REF.identity.loaded,
+      counts: { users: REF.identity.users.length,
+        driverProfiles: Object.keys(REF.identity.driverProfiles).length,
+        vehicles: Object.keys(REF.identity.vehicles).length,
+        documents: Object.values(REF.identity.documents).reduce((a,v)=>a+v.length,0),
+        subscriptions: Object.keys(REF.identity.subscriptions).length,
+        pointsLog: REF.identity.pointsLog.length,
+        publicIdentity: REF.identity.publicIdentity.length },
+      byAppId: JSON.parse(JSON.stringify(REF.identity.byAppId)),
+      driverProfiles: JSON.parse(JSON.stringify(REF.identity.driverProfiles)),
+      vehicles: JSON.parse(JSON.stringify(REF.identity.vehicles)),
+      documents: JSON.parse(JSON.stringify(REF.identity.documents)),
+      subscriptions: JSON.parse(JSON.stringify(REF.identity.subscriptions)),
+      pointsLog: JSON.parse(JSON.stringify(REF.identity.pointsLog)),
+      publicIdentity: JSON.parse(JSON.stringify(REF.identity.publicIdentity))
+    }),
+    loadIdentity: () => loadIdentityData(),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs

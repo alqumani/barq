@@ -22,7 +22,19 @@
    same JWT (public_config view for the non-CliQ knobs, settings table
    admin-only for the CliQ aliases). The blob's geo/settings sections are
    read- and write-ignored after cutover. Nothing in this file changes:
-   the same URL + anon key reach the new tables through PostgREST. */
+   the same URL + anon key reach the new tables through PostgREST.
+
+   FOUNDATION STAGE 3 (v35, 2026-12-05 — backend/stage3-identity.sql):
+   identity (users / driver_profiles / vehicles / documents /
+   subscriptions / points_log) moves to relational tables with per-role
+   RLS, and driver documents/photos move to the PRIVATE 'barq-identity'
+   Storage bucket (signed URLs; the blob keeps only 'storage:' markers).
+   Points are awarded only through the award_points RPC and new accounts
+   gain their rows through ensure_my_identity_row. The blob's users
+   array stays as a read-ignored fallback mirror until Stage 6, and
+   trips/bookings/parcels remain in the blob until Stage 4. Nothing in
+   this file changes: the same URL + anon key reach the new tables, the
+   RPCs and the bucket through PostgREST/Storage with the user's JWT. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted
