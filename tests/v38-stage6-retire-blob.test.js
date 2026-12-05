@@ -1680,6 +1680,7 @@ test('R10: version + SQL pins — v38 stamps, sections, drops, archive, seeds', 
   assert.ok(s6('s6-pool-visibility.sql').includes("bookings.status = 'pending_dispatch'"), 's6 grants drivers the pending_dispatch pool');
   assert.ok(s6('s6-pool-visibility.sql').includes('public.is_driver()'), 's6 pool is approved-driver only');
   assert.ok(s6('s6-pool-visibility.sql').includes('public.is_staff()'), 's6 widens staff reads via is_staff');
+  assert.ok(s6('s6-pool-visibility.sql').includes('public.is_admin() or public.is_staff()'), 's6 keeps admin reads (live is_staff is staff-only — cutover correction)');
   for (const fn of ['accept_booking', 'reject_booking', 'confirm_fare_payment', 'confirm_dues', 'reject_dues', 'submit_complaint'])
     assert.ok(s6('s7-rpc-notifications.sql').includes('create or replace function public.' + fn), 's7 redefines ' + fn);
   assert.ok(s6('s4-notify-audit-rpcs.sql').includes('create or replace function public.notify_user'), 's4 adds notify_user');
