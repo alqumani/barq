@@ -1969,9 +1969,9 @@
       const x=state.users.find(u=>u.id===id); if(!x || x.id===me().id || x.role==='admin') return;
       ui.warnFor = id; render(); },
     cancelWarn(){ ui.warnFor = null; render(); },
-    confirmWarn(id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إدارة الإنذارات للمدير فقط'); return; }
+    confirmWarn(id, scope){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إدارة الإنذارات للمدير فقط'); return; }
       const x=state.users.find(u=>u.id===id); if(!x) return;
-      const input=document.getElementById('warn-'+id);
+      const input=warnInputEl(id, scope);
       const reason=(input?String(input.value):'').trim();
       if (!reason){ alert('اكتب سبب الإنذار أولاً — السبب إلزامي ويصل إلى المستخدم'); return; }
       if (!Array.isArray(x.warnings)) x.warnings=[];
@@ -3325,13 +3325,29 @@
     ${x.driver.verification==='approved'?`<button class="btn-sm btn" onclick="A.grantFreeMonth('${x.id}')">🎁 منح شهر مجاني</button>`:''}
     ${x.driver.verification!=='rejected'?`<button class="btn-sm btn-bad" onclick="A.approveDriver('${x.id}',false)">رفض</button>`:''}</td></tr>`).join('')}</table></div>`;
   }
+  /* v30 fix — the SAME user row renders in BOTH admin tables on one page
+     («المستخدمون» and «العملاء»), so the inline warning input MUST carry a
+     per-table scoped id: with the v28 bare `warn-<id>` the page held two
+     elements with one id, getElementById always returned the FIRST table's
+     input, and a reason typed into the «العملاء» copy was never read (the
+     form silently stayed open). confirmWarn(id, scope) reads only its own
+     table's input, falling back to the other table's copy only when its
+     own is absent from the DOM. Suspend/reactivate and delete need no
+     scoping: they are state-driven (ui.armed / direct action), never read
+     a DOM input, and already worked from both tables. */
+  function warnInputId(id, scope){ return 'warn-' + (scope || 'users') + '-' + id; }
+  function warnInputEl(id, scope){
+    const own = document.getElementById(warnInputId(id, scope));
+    if (own) return own;
+    return document.getElementById(warnInputId(id, scope === 'clients' ? 'users' : 'clients'));
+  }
   /* One user row for the admin user-management tables (v28): warnings count
      with numbered إنذار badges, the 3-warnings highlight («وصل للحد —
      بانتظار قرارك» — a HIGHLIGHT ONLY, never an automatic suspension), and
      the four actions: إضافة إنذار (inline reason dialog) / إيقاف الحساب /
      إعادة تفعيل / حذف الحساب (inline two-step). Admin accounts and the
      viewer's own account are protected from every action. */
-  function adminUserRow(x, viewer){
+  function adminUserRow(x, viewer, scope){
     const warns = Array.isArray(x.warnings) ? x.warnings : [];
     const canAct = viewer.role==='admin' && x.role!=='admin' && x.id!==viewer.id;
     const atLimit = warns.length>=3 && x.status!=='suspended';
@@ -3341,7 +3357,7 @@
     <td><span class="badge ${x.status==='suspended'?'bad':'ok'}">${x.status==='suspended'?'⛔ موقوف':'فعّال'}</span>${x.status==='suspended'&&x.suspended&&x.suspended.reason?`<br><span class="muted">${esc(x.suspended.reason)}</span>`:''}</td>
     <td>${canAct ? `<span class="row">
       ${ui.warnFor===x.id
-        ? `<input id="warn-${x.id}" placeholder="سبب الإنذار (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmWarn('${x.id}')">تأكيد الإنذار</button><button class="btn-sm btn-ghost" onclick="A.cancelWarn()">تراجع</button>`
+        ? `<input id="${warnInputId(x.id, scope)}" placeholder="سبب الإنذار (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmWarn('${x.id}','${scope || 'users'}')">تأكيد الإنذار</button><button class="btn-sm btn-ghost" onclick="A.cancelWarn()">تراجع</button>`
         : `<button class="btn-sm btn-ghost" onclick="A.warnUser('${x.id}')">⚠️ إضافة إنذار</button>`}
       ${x.status==='suspended'
         ? `<button class="btn-sm btn-ok" onclick="A.setUserStatus('${x.id}',false)">✔️ إعادة تفعيل</button>`
@@ -3353,10 +3369,10 @@
     const viewer = me();
     const customers = state.users.filter(x=>x.role==='user');
     return `<div class="card"><h2>المستخدمون والركاب والصلاحيات — وإدارة المخالفات (إنذارات / إيقاف / حذف)</h2><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
-    ${state.users.map(x=>adminUserRow(x, viewer)).join('')}</table>
+    ${state.users.map(x=>adminUserRow(x, viewer, 'users')).join('')}</table>
     <div class="notice info">نموذج الصلاحيات: المدير = كل شيء بما فيه الأسعار والإنذارات وإيقاف الحسابات وحذفها؛ الموظف = تشغيل ودعم فقط (يُمنع من تعديل الأسعار — جرّب من حساب staff@barq.jo)؛ المستخدم = راكب/سائق حسب الاعتماد. الإنذارات لا توقف أحداً تلقائياً: عند الإنذار الثالث يُظلَّل الصف «وصل للحد — بانتظار قرارك» وقرار الإيقاف لك وحدك بزر «إيقاف الحساب». الحساب الموقوف: لا يستقبل طلبات جديدة ولا يقبل/ينشر/يتولّى مهام (سائق) ورحلاته المنشورة تتوقف عن قبول حجوزات جديدة، ولا ينشئ حجوزات أو أمانات (راكب) — وتظهر له رسالة واضحة بحالة حسابه. الحذف نهائي ويزيل الحساب، وتبقى سجلاته التاريخية منسوبة لاسمه.</div></div>
     <div class="card"><h2>العملاء (حسابات الركاب والسائقين)</h2><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
-    ${customers.map(x=>adminUserRow(x, viewer)).join('')}</table></div>`;
+    ${customers.map(x=>adminUserRow(x, viewer, 'clients')).join('')}</table></div>`;
   }
   function bookingRows(list){
     return `<table><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
