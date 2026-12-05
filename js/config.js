@@ -34,7 +34,22 @@
    array stays as a read-ignored fallback mirror until Stage 6, and
    trips/bookings/parcels remain in the blob until Stage 4. Nothing in
    this file changes: the same URL + anon key reach the new tables, the
-   RPCs and the bucket through PostgREST/Storage with the user's JWT. */
+   RPCs and the bucket through PostgREST/Storage with the user's JWT.
+
+   FOUNDATION STAGE 4 (v36, 2026-12-05 — backend/stage4/stage4-trips-money.sql):
+   trips/bookings/parcels/commissions/payments move to relational tables
+   with per-role RLS, and every money effect goes through a server RPC
+   (book_trip_seats / request_booking / submit_parcel / claim_parcel /
+   pickup_parcel / deliver_parcel — the delivery code is verified
+   server-side against the parcel_codes table, which the app never reads —
+   complete_booking / confirm_fare_payment / declare_dues / confirm_dues /
+   reject_dues / admin_set_quote / admin_approve_driver / admin_suspend_user
+   / publish_trip / accept_booking / reject_booking). The server price is
+   authoritative (there is no standalone pricing RPC — the mutation RPCs
+   return it); the blob's trips/bookings/parcels/commissions/payments stay
+   as the offline fallback mirror until Stage 6. Nothing in this file
+   changes: the same URL + anon key reach the new tables and RPCs through
+   PostgREST with the user's JWT. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted

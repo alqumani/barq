@@ -1,6 +1,10 @@
 /* BARQ app — unified Passenger/Driver PWA + Admin. State: localStorage 'barq_state_v1' (offline cache)
    + live sync to Supabase via the app_state bridge (js/config.js + backend/INTEGRATION.md stage 1)
-   + reference data (geo / route_pricing / settings) from relational tables (stage 2, v34). */
+   + reference data (geo / route_pricing / settings) from relational tables (stage 2, v34).
+   + trips/bookings/parcels + the money ledgers from relational tables
+   through the Stage 4 RPCs (stage 4, v36): the server price is
+   authoritative, proof codes are verified server-side, and the blob
+   stays as the offline fallback mirror until Stage 6. */
 (function () {
   'use strict';
   const P = window.BARQ_PRICING, D = window.BARQ_DISPATCH, AI = window.BARQ_AI;
@@ -34,7 +38,7 @@
              resetOpen:false, resetMsg:null, // v33: «نسيت كلمة المرور؟» inline recovery form on the login card (session-only)
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
-             warnFor:null }; // v28: admin warning inline-dialog target user id (session-only)
+             warnFor:null, duesMode:null }; // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
 
   function load() {
     try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
@@ -236,7 +240,7 @@
      رحلة). NO redemption/spending exists yet by design. awardPoints is the
      single award path; the per-booking award is guarded by refId in the log so
      a booking can never earn twice, however completion is reached. */
-  function awardPoints(userId, delta, reason, refId){
+  function awardPoints(userId, delta, reason, refId, opts){
     const u = state.users.find(x=>x.id===userId); if (!u) return 0;
     delta = Number(delta)||0; if (!delta) return u.pointsBalance||0;
     if (refId && (state.pointsLog||[]).some(e=>e.refId===refId && e.reason===reason)) return u.pointsBalance||0; // already awarded for this ref (blob mirror)
@@ -253,7 +257,13 @@
        identity tables are unreachable (pre-cutover / offline) the RPC
        is skipped entirely and the blob award is the whole award, exactly
        as v34 behaved. */
-    if (REF.identity && REF.identity.loaded){
+    /* v36 (Stage 4): complete_booking awards the trip points itself in the
+       same server transaction — its caller passes {skipRpc:true} so the award
+       is NOT sent through award_points a second time (that RPC authorises a
+       driver only by looking the booking up in the BLOB and cannot authorise
+       table bookings; see CONTRACT.md §4 note). The blob award below is then
+       the mirror only. */
+    if (REF.identity && REF.identity.loaded && !(opts && opts.skipRpc)){
       const payload = { p_app_user_id:userId, p_delta:delta, p_reason:reason, p_ref_type:refType, p_ref_id:ref };
       const applyResult = res => {
         if (!res || typeof res.balance !== 'number') return;
@@ -479,7 +489,13 @@
        identity). byAppId/byTableId map the table rows to the blob user
        ids (users.app_user_id) — the table PKs are seed-era surrogates,
        NOT the Auth UUIDs (see backend/stage3-identity.sql §1). */
-    identity:{ loaded:false, users:[], byAppId:{}, byTableId:{}, driverProfiles:{}, vehicles:{}, documents:{}, subscriptions:{}, pointsLog:[], publicIdentity:[], _promise:null } };
+    identity:{ loaded:false, users:[], byAppId:{}, byTableId:{}, driverProfiles:{}, vehicles:{}, documents:{}, subscriptions:{}, pointsLog:[], publicIdentity:[], _promise:null },
+    /* v36 (Stage 4): trips / bookings / parcels / commissions / payments
+       + the published_trips view. Same load-or-fallback contract as REF
+       itself: on ANY failure tripsMoney stays unloaded and the app behaves
+       exactly as v35 (blob trips/money). byUuid maps the table PKs to rows
+       so the overlay can resolve server-side references. */
+    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, _promise:null } };
   /* Public settings accessor — every pricing/display read goes through S(),
      never through state.settings directly (except the pre-cutover fallback
      inside S() itself and the legacy admin-editor fallback). */
@@ -697,6 +713,263 @@
       }
     });
   }
+  /* ---------- Trips / bookings / parcels / money (v36, Stage 4) ----------
+     Trips, bookings, parcels, commissions and payments move to relational
+     tables (backend/stage4-trips-money.sql) with per-role RLS and NO
+     direct writes for authenticated users — every mutation goes through
+     one of the 17 SECURITY DEFINER RPCs (sbRpc, the user's JWT), and the
+     server price is authoritative: the mutation RPCs re-price server-side
+     and return the total; the client's pricing.js math stays only as the
+     display hint (and as the provisional snapshot for request_booking,
+     whose RPC returns no total — the next table read corrects it).
+     There is NO standalone pricing RPC to call: barq_price_trip /
+     barq_price_parcel are internal helpers (no grant), so the server
+     price reaches the client only through the mutation RPCs' returns
+     and the table rows themselves.
+     loadTripsMoney() reads the five tables + the published_trips view in
+     parallel (RLS shapes each response: a passenger sees only his own
+     bookings, a driver his own trips/bookings/parcels/commissions, an
+     admin everything) and applyTripsMoneyOverlay() merges the rows over
+     the blob records IN MEMORY ONLY — the blob is never rewritten by the
+     overlay (it stays the offline fallback and the rollback path), and
+     blob-only fields (proof codes, dispatch hints, warnings/favorites)
+     are NEVER touched by it. Rows are matched by app_id first, then by
+     client_key (the RPC idempotency key the app stamps on every create);
+     a table row with no blob match is CREATED in the blob so work done
+     on another device appears. On ANY load failure tripsMoney stays
+     unloaded and the app behaves exactly as v35 (blob-only handlers).
+     tmCall() is the mutation seam: table-first via the RPC, blob mirror
+     only on success; a server rejection (400/403/409/422) changes
+     NOTHING in the blob and shows an alert, while a network/404 failure
+     falls back to the v35 blob write (offline discipline). Staff screens
+     keep working off the blob mirror — Stage 4 gives staff no dedicated
+     table read policy (CONTRACT.md known limit 10). Proof codes: the app
+     NEVER reads the proof-code table (no fetch of it anywhere in this
+     file) — the driver types the code the customer gives him and the
+     pickup/deliver RPCs verify it server-side; the codes reach the
+     SENDER only as the submit_parcel RPC return. Cancel / suspicious-
+     reject / rating / transit-step / free-month grant / cash subscription
+     receipt have NO Stage 4 RPC and stay blob-only (see TEST_RESULTS
+     §42); the overlay therefore never overwrites a blob 'cancelled'
+     booking or a blob 'rejected_suspicious' parcel with a live table
+     status, and never clears a blob rating the table does not carry. */
+  function tmLoaded(){ return !!(REF.tripsMoney && REF.tripsMoney.loaded); }
+  function tmUserAppId(tableUuid){ if (!tableUuid) return null; const row = (REF.identity && REF.identity.loaded) ? REF.identity.byTableId[tableUuid] : null; return row ? row.app_user_id : null; }
+  function isServerPayment(p){ return !!p && (!!p.tableAppId || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(p.id||''))); }
+  /* timestamptz (ISO, UTC/Z or offset) -> the blob's naive Asia/Amman
+     'YYYY-MM-DDTHH:MM' wall-clock shape. */
+  function tzNaive(iso){
+    if (!iso) return iso;
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return iso;
+    try {
+      const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Amman', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).formatToParts(d);
+      const g = k => { const f = parts.find(x=>x.type===k); return f ? f.value : ''; };
+      return g('year')+'-'+g('month')+'-'+g('day')+'T'+g('hour')+':'+g('minute');
+    } catch(e){ return String(iso).slice(0,16); }
+  }
+  /* One Stage 4 RPC round-trip. handlers: { ok(res), reject(err), fallback() }.
+     A server rejection (400/403/409/422) changes NOTHING in the blob — the
+     caller shows an alert; any other failure (endpoint missing pre-cutover,
+     offline, token trouble) runs the caller's v35 blob fallback instead. */
+  function tmCall(name, body, handlers){
+    if (!tmLoaded()) return Promise.resolve('skipped');
+    return sbRpc(name, body).then(res => { if (handlers && handlers.ok) handlers.ok(res); return true; })
+      .catch(e => { const m = String((e && e.message) || '');
+        if (/\b(400|403|409|422)\b/.test(m)){ if (handlers && handlers.reject) handlers.reject(e); return false; }
+        if (handlers && handlers.fallback) handlers.fallback(); return 'fallback'; });
+  }
+  /* Re-read the tables after a successful money RPC, so server-created rows
+     (commissions, fare records, settled statuses, server snapshots) land in
+     the blob mirror instead of waiting for the next poll. */
+  function tmRefresh(){ if (!tmLoaded()) return; REF.tripsMoney._promise = null; loadTripsMoney(); }
+  /* v36: the idempotency clientKey must stay readable for table matching
+     but must NOT change the blob record shape (Z1 pins the booking keys
+     exactly) and must NOT persist into the saved blob — so it lives as a
+     non-enumerable property, invisible to Object.keys and JSON.stringify.
+     The durable link after a successful RPC is tableAppId, which IS saved. */
+  function hideClientKey(o, v){ if (v==null) return; Object.defineProperty(o, 'clientKey', { value:v, enumerable:false, configurable:true, writable:true }); }
+  function tmTripAppId(uuid){ const r = uuid && REF.tripsMoney.byUuid.trips[uuid]; return r ? r.app_id : null; }
+  function tmBookingAppId(uuid){ const r = uuid && REF.tripsMoney.byUuid.bookings[uuid]; return r ? r.app_id : null; }
+  function tmParcelAppId(uuid){ const r = uuid && REF.tripsMoney.byUuid.parcels[uuid]; return r ? r.app_id : null; }
+  function tmBlobBookingId(appId){ const b = state.bookings.find(x=>x.id===appId||x.tableAppId===appId); return b ? b.id : appId; }
+  function tmBlobParcelId(appId){ const p = state.parcels.find(x=>x.id===appId||x.tableAppId===appId); return p ? p.id : appId; }
+  /* ----- Table row -> blob record (converters; overlay + creation share them) ----- */
+  function tmRowToTrip(row){
+    const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
+      driverId:tmUserAppId(row.driver_id), fromId:row.from_center, toId:row.to_center,
+      datetime:tzNaive(row.trip_at), vehicleCapacity:row.vehicle_capacity, bookedSeats:row.seats_taken||0,
+      availableSeats:Math.max(0,(row.seats_total||0)-(row.seats_taken||0)), status:row.status,
+      acceptsParcels:row.accepts_parcels!==false, driverName:row.driver_name||null }; hideClientKey(o, row.client_key); return o;
+  }
+  function tmRowToBooking(row){
+    const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
+      passengerId:tmUserAppId(row.passenger_id), driverId:tmUserAppId(row.driver_id),
+      tripId:row.trip_id ? (tmTripAppId(row.trip_id) || row.trip_id) : null,
+      fromId:row.from_center, toId:row.to_center, pickupZoneId:row.pickup_zone_id||null, dropoffZoneId:row.dropoff_zone_id||null,
+      pickupPath:row.pickup_path||null, deliveryPath:row.delivery_path||null,
+      pickupLocality:row.pickup_locality||null, deliveryLocality:row.delivery_locality||null,
+      pickupAddress:row.pickup_address||'', pickupType:row.pickup_type||'center',
+      datetime:tzNaive(row.trip_at), seats:row.seats, status:row.status,
+      paymentMethod:row.payment_method, paymentStatus:row.payment_status||null,
+      price_snapshot:row.price_snapshot||null,
+      triedDriverIds:(row.tried_driver_ids||[]).map(tmUserAppId).filter(Boolean),
+      passengerName:row.passenger_name||null, passengerPhone:row.passenger_phone||null,
+      driverName:row.driver_name||null, rating:(row.rating==null?null:row.rating),
+      immediate:!!row.immediate, requiresQuote:!!row.requires_quote,
+      paymentPassengerMarkedAt:row.payment_passenger_marked_at||null, paymentDriverConfirmedAt:row.payment_driver_confirmed_at||null }; hideClientKey(o, row.client_key); return o;
+  }
+  function tmRowToParcel(row){
+    const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
+      senderId:tmUserAppId(row.sender_id), driverId:tmUserAppId(row.driver_id),
+      fromId:row.from_center, toId:row.to_center, pickupZoneId:row.pickup_zone_id||null, deliveryZoneId:row.delivery_zone_id||null,
+      pickupPath:row.pickup_path||null, deliveryPath:row.delivery_path||null,
+      pickupLocality:row.pickup_locality||null, deliveryLocality:row.delivery_locality||null,
+      size:row.size, weightKg:row.weight_kg, description:row.description, category:row.category||'طرد عام',
+      recipientName:row.recipient_name, recipientPhone:row.recipient_phone, status:row.status,
+      deliveryCode:row.delivery_code||null, pickupProof:row.pickup_proof||null, deliveryProof:row.delivery_proof||null,
+      price_snapshot:row.price_snapshot||null, senderName:row.sender_name||null,
+      rejectReason:row.reject_reason||null, rejectedBy:row.rejected_by||null, rejectedAt:row.rejected_at||null,
+      photoName:row.photo_name||'' }; hideClientKey(o, row.client_key); return o;
+  }
+  function tmRowToCommission(row){
+    const refAppId = row.booking_id ? tmBookingAppId(row.booking_id) : row.parcel_id ? tmParcelAppId(row.parcel_id) : null;
+    const refId = refAppId ? (row.booking_id ? tmBlobBookingId(refAppId) : tmBlobParcelId(refAppId)) : null;
+    return { id:row.app_id, tableId:row.id, tableAppId:row.app_id, refCode:row.ref_code||null, kind:row.kind,
+      refId, driverId:tmUserAppId(row.driver_id), amount:Number(row.amount)||0, status:row.status||'owed',
+      collection:row.collection||null, driverName:row.driver_name||null, at:row.created_at||null };
+  }
+  function tmRowToPayment(row){
+    let refId = row.ref_id || null;
+    if (row.kind==='booking' || row.kind==='parcel'){
+      const ent = row.kind==='booking'
+        ? state.bookings.find(b=>b.id===refId||b.tableAppId===refId)
+        : state.parcels.find(p=>p.id===refId||p.tableAppId===refId);
+      refId = ent ? ent.id : refId;
+    } else if (row.kind==='dues' || row.kind==='subscription'){
+      refId = row.ref_id || tmUserAppId(row.payer_id);
+    }
+    return { id:row.app_id, tableId:row.id, tableAppId:row.app_id, refCode:row.ref_code||null, kind:row.kind,
+      refId, amount:Number(row.amount)||0, method:row.method, status:row.status, direction:row.direction,
+      providerRef:row.provider_ref||null, at:row.created_at||null,
+      confirmedAt:row.confirmed_at||null, confirmedBy:tmUserAppId(row.confirmed_by)||row.confirmed_by||null,
+      rejectedAt:row.rejected_at||null, rejectedBy:tmUserAppId(row.rejected_by)||row.rejected_by||null };
+  }
+  /* Merge the loaded table rows over the blob records, in memory only.
+     Order matters: trips -> bookings -> parcels -> commissions -> payments,
+     so the ledger converters can resolve their references to blob ids. */
+  function applyTripsMoneyOverlay(){
+    if (!tmLoaded()) return;
+    const TM = REF.tripsMoney;
+    (TM.trips||[]).forEach(row => {
+      const conv = tmRowToTrip(row);
+      let t = state.trips.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
+      if (!t){ state.trips.unshift(conv); return; }
+      t.tableId = row.id; t.tableAppId = row.app_id; hideClientKey(t, row.client_key);
+      if (conv.driverId) t.driverId = conv.driverId;
+      t.fromId = conv.fromId; t.toId = conv.toId; t.datetime = conv.datetime;
+      t.vehicleCapacity = conv.vehicleCapacity; t.bookedSeats = conv.bookedSeats; t.availableSeats = conv.availableSeats;
+      t.status = conv.status; t.acceptsParcels = conv.acceptsParcels; if (conv.driverName) t.driverName = conv.driverName;
+    });
+    (TM.bookings||[]).forEach(row => {
+      const conv = tmRowToBooking(row);
+      let b = state.bookings.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
+      if (!b){ state.bookings.unshift(conv); return; }
+      b.tableId = row.id; b.tableAppId = row.app_id; hideClientKey(b, row.client_key);
+      if (conv.passengerId) b.passengerId = conv.passengerId;
+      if (conv.driverId) b.driverId = conv.driverId;
+      if (conv.tripId) b.tripId = conv.tripId;
+      b.fromId = conv.fromId; b.toId = conv.toId; b.pickupZoneId = conv.pickupZoneId; b.dropoffZoneId = conv.dropoffZoneId;
+      b.pickupPath = conv.pickupPath; b.deliveryPath = conv.deliveryPath; b.pickupLocality = conv.pickupLocality; b.deliveryLocality = conv.deliveryLocality;
+      b.pickupAddress = conv.pickupAddress; b.pickupType = conv.pickupType; b.datetime = conv.datetime; b.seats = conv.seats;
+      /* No Stage 4 cancel RPC exists: a blob 'cancelled' booking is the
+         only record of the cancel — never resurrect it from the table. */
+      if (b.status!=='cancelled') b.status = conv.status;
+      b.paymentMethod = conv.paymentMethod; b.paymentStatus = conv.paymentStatus;
+      if (conv.price_snapshot) b.price_snapshot = conv.price_snapshot;
+      if (!(row.tried_driver_ids||[]).length || conv.triedDriverIds.length) b.triedDriverIds = conv.triedDriverIds;
+      if (conv.passengerName) b.passengerName = conv.passengerName;
+      if (conv.passengerPhone) b.passengerPhone = conv.passengerPhone;
+      if (conv.driverName) b.driverName = conv.driverName;
+      if (conv.rating!=null) b.rating = conv.rating;
+      b.immediate = conv.immediate; b.requiresQuote = conv.requiresQuote;
+      b.paymentPassengerMarkedAt = conv.paymentPassengerMarkedAt; b.paymentDriverConfirmedAt = conv.paymentDriverConfirmedAt;
+    });
+    (TM.parcels||[]).forEach(row => {
+      const conv = tmRowToParcel(row);
+      let p = state.parcels.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
+      if (!p){ state.parcels.unshift(conv); return; }
+      p.tableId = row.id; p.tableAppId = row.app_id; hideClientKey(p, row.client_key);
+      if (conv.senderId) p.senderId = conv.senderId;
+      if (conv.driverId) p.driverId = conv.driverId;
+      p.fromId = conv.fromId; p.toId = conv.toId; p.pickupZoneId = conv.pickupZoneId; p.deliveryZoneId = conv.deliveryZoneId;
+      p.pickupPath = conv.pickupPath; p.deliveryPath = conv.deliveryPath; p.pickupLocality = conv.pickupLocality; p.deliveryLocality = conv.deliveryLocality;
+      p.size = conv.size; p.weightKg = conv.weightKg; p.description = conv.description; p.category = conv.category;
+      p.recipientName = conv.recipientName; p.recipientPhone = conv.recipientPhone;
+      /* No Stage 4 suspicious-reject RPC exists: a blob
+         'rejected_suspicious' parcel is the only record of the rejection —
+         never revive it from the table. */
+      if (p.status!=='rejected_suspicious'){ p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt; }
+      /* The delivery-code mirror is display-only for the sender; the
+         pickup code is NEVER copied from a table row (it lives in the
+         proof-code table the app never reads) and the blob proofCode is
+         never overwritten by the overlay. */
+      if (conv.deliveryCode && !p.deliveryCode) p.deliveryCode = conv.deliveryCode;
+      if (conv.pickupProof) p.pickupProof = conv.pickupProof;
+      if (conv.deliveryProof) p.deliveryProof = conv.deliveryProof;
+      if (conv.price_snapshot) p.price_snapshot = conv.price_snapshot;
+      if (conv.senderName) p.senderName = conv.senderName;
+      p.photoName = conv.photoName;
+    });
+    (TM.commissions||[]).forEach(row => {
+      const conv = tmRowToCommission(row);
+      let c = state.commissions.find(x=>x.id===row.app_id || (x.kind===row.kind && conv.refId && x.refId===conv.refId));
+      if (!c){ if (conv.refId) state.commissions.unshift(conv); return; }
+      c.tableId = row.id; c.tableAppId = row.app_id; c.refCode = conv.refCode; c.amount = conv.amount; c.status = conv.status;
+      if (conv.driverId) c.driverId = conv.driverId; if (conv.driverName) c.driverName = conv.driverName;
+    });
+    (TM.payments||[]).forEach(row => {
+      const conv = tmRowToPayment(row);
+      let p = state.payments.find(x=>x.id===row.app_id || (x.kind===row.kind && conv.refId && x.refId===conv.refId && Number(x.amount)===Number(conv.amount)));
+      if (!p){ state.payments.unshift(conv); return; }
+      p.tableId = row.id; p.tableAppId = row.app_id; p.refCode = conv.refCode; p.amount = conv.amount; p.method = conv.method;
+      p.status = conv.status; p.direction = conv.direction; p.providerRef = conv.providerRef; p.at = conv.at;
+      p.confirmedAt = conv.confirmedAt; p.confirmedBy = conv.confirmedBy; p.rejectedAt = conv.rejectedAt; p.rejectedBy = conv.rejectedBy;
+      if (conv.refId) p.refId = conv.refId;
+    });
+  }
+  /* Load the Stage 4 tables + the departure-board view with the signed-in
+     user's JWT. On success the overlay merges them over the blob; on ANY
+     failure the promise resolves false and tripsMoney stays unloaded — the
+     caller never awaits a rejection (same contract as loadReferenceData /
+     loadIdentityData). */
+  function loadTripsMoney(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF.tripsMoney._promise) return REF.tripsMoney._promise;
+    REF.tripsMoney._promise = Promise.all([
+      sbRest('GET', 'trips?select=*'),
+      sbRest('GET', 'bookings?select=*'),
+      sbRest('GET', 'parcels?select=*'),
+      sbRest('GET', 'commissions?select=*'),
+      sbRest('GET', 'payments?select=*'),
+      sbRest('GET', 'published_trips?select=*')
+    ]).then(([trips, bookings, parcels, commissions, payments, board]) => {
+      if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
+        throw new Error('trips-money empty');
+      REF.tripsMoney.trips = trips || []; REF.tripsMoney.bookings = bookings || [];
+      REF.tripsMoney.parcels = parcels || []; REF.tripsMoney.commissions = commissions || [];
+      REF.tripsMoney.payments = payments || []; REF.tripsMoney.board = board || [];
+      REF.tripsMoney.byUuid = { trips:{}, bookings:{}, parcels:{} };
+      trips.forEach(r => { if (r.id) REF.tripsMoney.byUuid.trips[r.id] = r; });
+      bookings.forEach(r => { if (r.id) REF.tripsMoney.byUuid.bookings[r.id] = r; });
+      parcels.forEach(r => { if (r.id) REF.tripsMoney.byUuid.parcels[r.id] = r; });
+      REF.tripsMoney.loaded = true;
+      applyTripsMoneyOverlay();
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF.tripsMoney._promise = null; return false; });
+    return REF.tripsMoney._promise;
+  }
   /* ---------- Supabase Storage for identity images (v35, Stage 3) ----------
      Uploads go to the PRIVATE barq-identity bucket under
      <auth-uuid>/<kind>-<ts>.jpg; the table stores the object name
@@ -832,6 +1105,7 @@
     state = remoteState;
     migrateState();
     applyIdentityOverlay(); // v35: the adopted blob is re-merged with the identity tables (in memory only)
+    applyTripsMoneyOverlay(); // v36: the adopted blob is re-merged with the trips/money tables too (in memory only)
     persistLocal();
     noteRemoteRevision(state, updatedAt);
     syncDirtyOffline = false; // this session is now based on the remote — no stale local change is pending
@@ -872,6 +1146,7 @@
     syncMode = 'booting';
     loadReferenceData(); // v34: reference tables load alongside the boot pull (same JWT; failure = v33 fallback)
     loadIdentityData(); // v35: identity tables load alongside (failure = v34 blob fallback)
+    loadTripsMoney(); // v36: trips/money tables load alongside (failure = v35 blob fallback)
     sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) {
@@ -897,6 +1172,7 @@
     syncMode = 'booting';
     loadReferenceData(); // v34: re-base the reference tables on the new session too
     loadIdentityData(); // v35: re-base the identity tables too (and re-apply the overlay after adoption below)
+    loadTripsMoney(); // v36: re-base the trips/money tables too
     return sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
@@ -1164,7 +1440,7 @@
   /* Unclaimed pending parcels this driver may take right now. */
   function claimableParcels(u){ return (state.parcels||[]).filter(p=>driverCanClaimParcel(u, p)); }
   /* Parcels this driver already claimed and has not finished (his lifecycle queue). */
-  function myActiveParcels(u){ return (state.parcels||[]).filter(p=>p.driverId===u.id && ['pending','picked_up','in_transit'].includes(p.status)); }
+  function myActiveParcels(u){ return (state.parcels||[]).filter(p=>p.driverId===u.id && ['pending','assigned','picked_up','in_transit'].includes(p.status)); } // v36: 'assigned' is the table status of a claimed parcel (claim_parcel)
   function parcelThumb(p){ const src = p && p.photo ? imgSrc(p.photo) : ''; return src ? `<img src="${src}" alt="صورة" style="max-width:72px;max-height:72px;border-radius:8px;vertical-align:middle">` : (p && p.photoName ? '📷 '+esc(p.photoName) : ''); }
   /* Image uploads (parcel photo + driver personal photo / document scans): the browser
      path reads the file, downscales it on a canvas to max ~800px JPEG and hands the data
@@ -1979,30 +2255,46 @@
       if (!c.fromId || !c.toId || c.fromId===c.toId){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
       const price = chatPrice(c);
       const pp = c.pickupPath;
-      const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
+      const b = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
         fromId:c.fromId, toId:c.toId, pickupZoneId: pp ? null : baseZoneId(c.fromId), dropoffZoneId: baseZoneId(c.toId),
         pickupPath: pp || null, deliveryPath:null, pickupLocality: pp ? pp.locality : null, deliveryLocality:null,
         pickupType:'center', pickupAddress:'', pickupLat:null, pickupLng:null,
         datetime:c.datetime, immediate:!!c.immediate, seats:c.seats,
         status:'pending_dispatch', paymentMethod:c.paymentMethod, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
-      if (price.requiresQuote){
+      hideClientKey(b, b.clientKey);
+      /* v36 (Stage 4): same request_booking contract as submitBook — the
+         server prices from the geo path key and returns the status; the
+         blob keeps the client price provisionally until the table read. */
+      const finishQuote = () => {
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
         state.bookings.unshift(b);
         audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — منطقة أبعد من 30 كم — الحالة pending_quote (تسعيرة تقديرية بانتظار اعتماد الإدارة)`);
         c.step='done'; c.doneBookingId=b.id;
         chatPush(c,'bot','تم استلام طلبك ✔ منطقتك أبعد من 30 كم — ستتواصل معك الإدارة بسعر معتمد قبل التأكيد. تجد حجزك في «حجوزاتي».');
-        save(); render(); alert(QUOTE_MSG); return;
+        save(); render(); alert(QUOTE_MSG);
+      };
+      const finishNormal = (serverRes) => {
+        if (serverRes && serverRes.booking_app_id) b.tableAppId = serverRes.booking_app_id;
+        if (b.paymentMethod==='cliq') b.paymentStatus='pending_driver_confirmation';
+        runDispatch(b); state.bookings.unshift(b);
+        if (b.paymentMethod==='cliq') addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
+        audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — ${price.total} د.أ — الحالة ${b.status}${b.immediate?' — ⚡ طلب فوري (الآن)':''}`);
+        c.step='done'; c.doneBookingId=b.id;
+        chatPush(c,'bot', b.status==='no_driver'
+          ? 'تم استلام طلبك ✔ لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في «حجوزاتي».'
+          : 'تم تأكيد حجزك ✔ تجد تفاصيله في «حجوزاتي» — سنعلمك فور قبول سائق لطلبك.');
+        save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('request_booking', { p_from:c.fromId, p_to:c.toId, p_pz: pp ? null : baseZoneId(c.fromId), p_dz: baseZoneId(c.toId), p_pk: pp ? pp.key : null, p_dk: null, p_addr: '', p_seats: c.seats, p_pay: c.paymentMethod, p_dt: c.datetime, p_now: !!c.immediate, p_key: b.clientKey }, {
+          ok: res => { if (res && res.status==='pending_quote') finishQuote(); else finishNormal(res); tmRefresh(); },
+          reject: () => alert('تعذّر إرسال الطلب — تحقق من البيانات وحاول مجدداً'),
+          fallback: () => { if (price.requiresQuote) finishQuote(); else finishNormal(null); } });
+        return;
       }
-      if (b.paymentMethod==='cliq') b.paymentStatus='pending_driver_confirmation';
-      runDispatch(b); state.bookings.unshift(b);
-      if (b.paymentMethod==='cliq') addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
-      audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — ${price.total} د.أ — الحالة ${b.status}${b.immediate?' — ⚡ طلب فوري (الآن)':''}`);
-      c.step='done'; c.doneBookingId=b.id;
-      chatPush(c,'bot', b.status==='no_driver'
-        ? 'تم استلام طلبك ✔ لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في «حجوزاتي».'
-        : 'تم تأكيد حجزك ✔ تجد تفاصيله في «حجوزاتي» — سنعلمك فور قبول سائق لطلبك.');
-      save(); render(); },
+      if (price.requiresQuote){ finishQuote(); return; }
+      finishNormal(null); },
     /* v26: the price preview IS the search — it computes the request fare
        (division distance, the only booking method now) and opens the ranked
        results view, whose request card carries the price box. */
@@ -2040,29 +2332,46 @@
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
       // request is stamped immediate (trip time = right now, immediate:true).
       const isNow = bookFormValues().when==='now';
-      const b = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
+      const b = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
         fromId:from, toId:to, pickupZoneId:pz?pz.id:null, dropoffZoneId:dz?dz.id:null,
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
         pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
         pickupAddress:f.pickupAddress.value.trim(), pickupLat:null, pickupLng:null, datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
-      if (price.requiresQuote){
+      hideClientKey(b, b.clientKey);
+      /* v36 (Stage 4): request_booking prices server-side from the geo path
+         keys. >30 km → pending_quote with NO snapshot and NO dispatch (the
+         server returns that status); otherwise the server snapshot is the
+         truth — but this RPC returns no total, so the blob keeps the client
+         price provisionally and tmRefresh() pulls the server snapshot. */
+      const finishQuote = () => {
         // Custom tier (>30 km): NO automatic total and NO dispatch until admin approves a quote.
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
         state.bookings.unshift(b);
         audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — منطقة أبعد من 30 كم — الحالة pending_quote (تسعيرة تقديرية بانتظار اعتماد الإدارة — لا سعر تلقائي، لا توزيع بعد)`);
         save(); ui.tab='mybookings'; render();
         alert(QUOTE_MSG);
+      };
+      const finishNormal = (serverRes) => {
+        if (serverRes && serverRes.booking_app_id) b.tableAppId = serverRes.booking_app_id;
+        if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; }
+        runDispatch(b); state.bookings.unshift(b);
+        if (b.paymentMethod==='cliq'){ addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
+        audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — ${price.total} د.أ — الحالة ${b.status}${isNow?' — ⚡ طلب فوري (الآن)':''}${b.paymentMethod==='cliq'?' — دفع CliQ إلى السائق مباشرة: pending_driver_confirmation (بانتظار تأكيد السائق)':''}`);
+        save(); ui.tab='mybookings'; render();
+        if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
+        if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
+      };
+      if (tmLoaded()){
+        tmCall('request_booking', { p_from:from, p_to:to, p_pz:pz?pz.id:null, p_dz:dz?dz.id:null, p_pk:bv.pickupPathKey, p_dk:bv.deliveryPathKey, p_addr:b.pickupAddress, p_seats:b.seats, p_pay:b.paymentMethod, p_dt:b.datetime, p_now:isNow, p_key:b.clientKey }, {
+          ok: res => { if (res && res.status==='pending_quote') finishQuote(); else finishNormal(res); tmRefresh(); },
+          reject: () => alert('تعذّر إرسال الطلب — تحقق من البيانات (المسار/المقاعد/الدفع) وحاول مجدداً'),
+          fallback: () => { if (price.requiresQuote) finishQuote(); else finishNormal(null); } });
         return;
       }
-      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; }
-      runDispatch(b); state.bookings.unshift(b);
-      if (b.paymentMethod==='cliq'){ addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
-      audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — ${price.total} د.أ — الحالة ${b.status}${isNow?' — ⚡ طلب فوري (الآن)':''}${b.paymentMethod==='cliq'?' — دفع CliQ إلى السائق مباشرة: pending_driver_confirmation (بانتظار تأكيد السائق)':''}`);
-      save(); ui.tab='mybookings'; render();
-      if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
-      if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
+      if (price.requiresQuote){ finishQuote(); return; }
+      finishNormal(null);
     },
     /* Admin: approve a manual estimate quote for a pending_quote (>30 km) booking.
        Sets the frozen price_snapshot, then moves the booking to pending_dispatch (and runs dispatch). */
@@ -2081,14 +2390,28 @@
       const input=document.getElementById('q-'+id);
       const amount=parseFloat(input?input.value:'');
       if (isNaN(amount) || amount<=0){ alert('أدخل مبلغاً صحيحاً أكبر من صفر'); return; }
-      ui.quoteEdit=null;
-      b.price_snapshot=P.createPriceSnapshot({ kind:'trip', total:P.round2(amount), currency:'JOD', quotedByAdmin:true,
-        breakdown:[`تسعيرة تقديرية معتمدة من الإدارة (منطقة أبعد من 30 كم): ${P.round2(amount)} د.أ`] });
-      b.requiresQuote=false; b.status='pending_dispatch';
-      if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; addPayment('booking', b.id, P.round2(amount), 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
-      runDispatch(b);
-      audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${b.status}`); save(); render();
-    },
+      /* v36 (Stage 4): admin_set_quote freezes the server snapshot
+         (geoCharge = max(total − routeFare, 0)) and moves the booking to
+         pending_dispatch. The snapshot below mirrors that server shape. */
+      const prevStatus = b.status;
+      const finish = () => {
+        ui.quoteEdit=null;
+        const routeFare = P.getRouteFare(b.fromId, b.toId, S());
+        b.price_snapshot=P.createPriceSnapshot({ kind:'trip', routeFare, seats:b.seats, fareTotal:P.round2(routeFare*(b.seats||1)), geoCharge:Math.max(0, P.round2(amount)-routeFare), total:P.round2(amount), requiresQuote:false, currency:'JOD', quotedByAdmin:true,
+          breakdown:[`تسعيرة تقديرية معتمدة من الإدارة (منطقة أبعد من 30 كم): ${P.round2(amount)} د.أ`] });
+        b.requiresQuote=false; b.status='pending_dispatch';
+        if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; addPayment('booking', b.id, P.round2(amount), 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
+        runDispatch(b);
+        audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${prevStatus}`); save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('admin_set_quote', { p_booking: b.tableAppId || b.id, p_total: P.round2(amount) }, {
+          ok: () => { finish(); tmRefresh(); },
+          reject: () => alert('تعذّر اعتماد التسعيرة — تحقق من حالة الحجز'),
+          fallback: finish });
+        return;
+      }
+      finish(); },
     /* Post-trip driver rating (feature audit item 6): the passenger rates a COMPLETED
        booking 1–5 stars, inline on the booking card. ONE rating per booking (b.rating
        is set once and the stars are replaced by the given rating). The driver's stored
@@ -2188,22 +2511,45 @@
       const check=P.canBookSeats(t, conf.seats); // re-validate: seats may have been taken since step 1
       if (!check.ok){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: '+check.reason); render(); return; }
       const seats=conf.seats;
+      const seatsTotal=(t.bookedSeats||0)+(t.availableSeats||0);
       const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() });
       // v28: the payment method chosen on the confirmation screen. كاش (the
       // default) creates EXACTLY the historical record; كليك mirrors the
       // submitBook CliQ handling (pending_driver_confirmation + ONE payment
       // record) — the fare still flows passenger → driver directly.
       const payM = (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId && ui.confirm.paymentMethod==='cliq') ? 'cliq' : 'cash';
-      t.bookedSeats += seats; t.availableSeats -= seats; if (t.availableSeats<=0) t.status='full';
-      const bk = { id:uid('booking'), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
+      const bk = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
         fromId:t.fromId, toId:t.toId, pickupZoneId:baseZoneId(t.fromId), dropoffZoneId:baseZoneId(t.toId), pickupType:'center', pickupAddress:'',
         datetime:t.datetime, seats, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price) };
+      hideClientKey(bk, bk.clientKey);
       if (payM==='cliq') bk.paymentStatus='pending_driver_confirmation';
-      state.bookings.unshift(bk);
-      if (payM==='cliq') addPayment('booking', bk.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
-      delete ui.tripConfirm[tripId];
-      ui.confirm = null;
-      audit(u.name, `حجز ${seats} مقعد في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
+      /* v36 (Stage 4): the server price is authoritative — book_trip_seats
+         re-prices from the centres (geoCharge 0, audit C8 preserved) and
+         returns the total + the atomic seats_taken; the blob snapshot keeps
+         the client price as the provisional hint until the RPC total lands.
+         Two concurrent bookings for the last seat serialise server-side
+         (row lock): the loser is rejected and nothing is mirrored. */
+      const finish = (serverRes) => {
+        if (serverRes){
+          bk.tableAppId = serverRes.booking_app_id;
+          bk.price_snapshot = Object.assign({}, bk.price_snapshot, { total: serverRes.total });
+          t.bookedSeats = serverRes.seats_taken; t.availableSeats = Math.max(0, seatsTotal - serverRes.seats_taken);
+          if (t.availableSeats<=0) t.status='full';
+        } else { t.bookedSeats += seats; t.availableSeats -= seats; if (t.availableSeats<=0) t.status='full'; }
+        state.bookings.unshift(bk);
+        if (payM==='cliq') addPayment('booking', bk.id, bk.price_snapshot.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
+        delete ui.tripConfirm[tripId];
+        ui.confirm = null;
+        audit(u.name, `حجز ${seats} مقعد في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
+      };
+      if (tmLoaded()){
+        tmCall('book_trip_seats', { p_trip: t.tableAppId || t.id, p_seats: seats, p_pay: payM, p_key: bk.clientKey }, {
+          ok: res => { finish(res); tmRefresh(); },
+          reject: () => { delete ui.tripConfirm[tripId]; ui.confirm = null; alert('لا يمكن إتمام الحجز: المقاعد غير متاحة أو الرحلة مغلقة'); render(); },
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     cancelTripBooking(tripId){ delete ui.tripConfirm[tripId]; if (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ui.confirm=null; render(); },
     /* ---------- Booking confirmation screen (v28, owner's Uber/Careem order) ----------
@@ -2288,30 +2634,71 @@
       const seats = parseInt(f.seats.value,10);
       if (seats>cap){ alert(`لا يمكن تجاوز سعة المركبة (${cap}) والحد الأعلى 4`); return; }
       if (f.fromId.value===f.toId.value){ alert('اختر وجهة مختلفة'); return; }
-      state.trips.unshift({ id:uid('trip'), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
+      /* v36 (Stage 4): clientKey is the publish_trip idempotency key — a
+         retried submit returns the existing trip instead of publishing
+         twice. The table row is created first (RPC); the blob trip is the
+         mirror and keeps the server app id for the overlay. */
+      const trip = { id:uid('trip'), clientKey:'ck-trip-'+Date.now()+'-'+Math.floor(Math.random()*1e6), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
         vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
-        acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }); // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
-      audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render();
+        acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
+      hideClientKey(trip, trip.clientKey);
+      const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render(); };
+      if (tmLoaded()){
+        tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey }, {
+          ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
+          reject: () => alert('تعذّر نشر الرحلة — تحقق من البيانات (المسار/المقاعد/الاشتراك) وحاول مجدداً'),
+          fallback: finish });
+        return;
+      }
+      finish();
     },
     /* OPEN dispatch: the first eligible driver to accept wins the request. */
     driverAccept(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers receive/accept NO new requests
       if (b.status==='accepted' && b.driverId===u.id) return; // already mine
-      if (b.status==='assigned' && b.driverId===u.id){ b.status='accepted'; notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`); audit(u.name,`قبول حجز ${id}`); save(); render(); return; } // legacy pre-assigned booking
-      if (b.status!=='pending_dispatch' || b.driverId){ alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'); render(); return; }
-      if (!driverSeesRequest(u, b)){ alert('هذا الطلب غير متاح لك حالياً (غير مطابق لشروط التوزيع أو سبق أن رفضته)'); return; }
-      b.driverId=u.id; b.status='accepted';
-      notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`);
-      audit(u.name, `قبول حجز ${id} — أول قبول في التوزيع المفتوح (أصبح الحجز لهذا السائق واختفى من قوائم البقية)`); save(); render(); },
+      const isAssignedMine = b.status==='assigned' && b.driverId===u.id;
+      if (isAssignedMine && !tmLoaded()){ b.status='accepted'; notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`); audit(u.name,`قبول حجز ${id}`); save(); render(); return; } // legacy pre-assigned booking
+      if (!isAssignedMine){
+        if (b.status!=='pending_dispatch' || b.driverId){ alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'); render(); return; }
+        if (!driverSeesRequest(u, b)){ alert('هذا الطلب غير متاح لك حالياً (غير مطابق لشروط التوزيع أو سبق أن رفضته)'); return; }
+      }
+      /* v36 (Stage 4): accept_booking is the atomic open-dispatch claim —
+         the first eligible driver wins; the loser is rejected server-side
+         and the blob is untouched. */
+      const finish = () => { b.driverId=u.id; b.status='accepted';
+        notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`);
+        audit(u.name, `قبول حجز ${id} — أول قبول في التوزيع المفتوح (أصبح الحجز لهذا السائق واختفى من قوائم البقية)`); save(); render(); };
+      if (tmLoaded()){
+        tmCall('accept_booking', { p_booking: b.tableAppId || b.id }, {
+          ok: finish,
+          reject: () => alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'),
+          fallback: finish });
+        return;
+      }
+      finish(); },
     /* Rejecting excludes ONLY the rejecter (triedDriverIds) — the request stays
        open for every other eligible driver; it becomes no_driver only when no
        eligible driver remains. */
     driverReject(id){ const b=state.bookings.find(x=>x.id===id); if(!b) return;
-      b.triedDriverIds=[...(b.triedDriverIds||[]), me().id];
-      if (b.status==='pending_dispatch' || b.status==='assigned'){ b.driverId=null; runDispatch(b); }
-      // Rejected by ALL eligible drivers -> the passenger is told in-app.
-      if (b.status==='no_driver') notify(b.passengerId, `⚠️ للأسف لا يوجد سائق متاح حالياً لحجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — أعد المحاولة لاحقاً أو عدّل الموعد`);
-      audit(me().name, `رفض حجز ${id} — استُبعد الرافض فقط وبقي الطلب مفتوحاً للبقية: ${b.status}`); save(); render(); },
+      /* v36 (Stage 4): reject_booking appends the caller to tried_driver_ids
+         and clears the driver; p_no_driver is the client's dispatch outcome
+         (no eligible driver remains once the rejecter is excluded). */
+      const finish = (serverStatus) => {
+        b.triedDriverIds=[...(b.triedDriverIds||[]), me().id];
+        if (b.status==='pending_dispatch' || b.status==='assigned'){ b.driverId=null; if (serverStatus) b.status=serverStatus; else runDispatch(b); }
+        // Rejected by ALL eligible drivers -> the passenger is told in-app.
+        if (b.status==='no_driver') notify(b.passengerId, `⚠️ للأسف لا يوجد سائق متاح حالياً لحجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — أعد المحاولة لاحقاً أو عدّل الموعد`);
+        audit(me().name, `رفض حجز ${id} — استُبعد الرافض فقط وبقي الطلب مفتوحاً للبقية: ${b.status}`); save(); render();
+      };
+      if (tmLoaded()){
+        const ranked = D.rankDrivers(dispatchPool(), dispatchRequest(b), [...(b.triedDriverIds||[]), me().id]);
+        tmCall('reject_booking', { p_booking: b.tableAppId || b.id, p_no_driver: !ranked.length }, {
+          ok: res => finish(res && res.status),
+          reject: () => alert('تعذّر تسجيل الرفض — حاول مجدداً'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null); },
     /* v32 (audit C1/D6/F6): actor + status gate. ONLY the assigned driver
        (or an admin) may complete, ONLY from accepted/assigned, and NEVER
        when the actor is the booking's own passenger — pre-v32 a passenger
@@ -2323,21 +2710,40 @@
       if (!['accepted','assigned'].includes(b.status)) return; // no resurrection of cancelled/pending bookings
       if (b.passengerId===u.id) return; // never complete your own passenger trip
       if (!(u.role==='admin' || b.driverId===u.id)) return; // assigned driver or admin only
-      b.status='completed';
-      notify(b.passengerId, `🏁 اكتملت رحلتك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — شكراً لاستخدامك برق. يمكنك تقييم سائقك من «حجوزاتي»`);
-      const commAmt = addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4)
-      // Payment handshake (v23): completion alone does NOT settle the fare. The
-      // booking enters/stays 'pending_driver_confirmation' (unless the driver
-      // already approved receipt) and its ONE payment record mirrors that —
-      // for cash this replaces the old instant 'paid_to_driver' record; for CliQ
-      // it is the same pending record the submit already created (no duplicate).
-      if (b.paymentStatus!=='confirmed') b.paymentStatus='pending_driver_confirmation';
-      syncBookingPaymentRecord(b);
-      // Loyalty (v23): +pointsPerTrip to the PASSENGER, exactly once per booking
-      // (awardPoints guards by refId). Parcels never earn trip points.
-      const tp = Number(S().pointsPerTrip)||0;
-      if (tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id);
-      audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render(); },
+      /* v36 (Stage 4): complete_booking does it all in ONE server
+         transaction — per-seat commission + cash fare record + points +
+         notification. The points are written by the RPC itself (it cannot
+         go through award_points, which authorises a driver only via the
+         BLOB booking), so the client awards them ONLY as the blob mirror,
+         with {skipRpc:true}, and only when the RPC says points_awarded. */
+      const applyMirror = (serverRes) => {
+        b.status='completed';
+        notify(b.passengerId, `🏁 اكتملت رحلتك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — شكراً لاستخدامك برق. يمكنك تقييم سائقك من «حجوزاتي»`);
+        const commAmt = addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4)
+        if (serverRes && serverRes.commission_ref){ const crow = state.commissions.find(c=>c.kind==='passenger'&&c.refId===id); if (crow) crow.refCode = serverRes.commission_ref; }
+        // Payment handshake (v23): completion alone does NOT settle the fare. The
+        // booking enters/stays 'pending_driver_confirmation' (unless the driver
+        // already approved receipt) and its ONE payment record mirrors that —
+        // for cash this replaces the old instant 'paid_to_driver' record; for CliQ
+        // it is the same pending record the submit already created (no duplicate).
+        if (b.paymentStatus!=='confirmed') b.paymentStatus='pending_driver_confirmation';
+        syncBookingPaymentRecord(b);
+        // Loyalty (v23): +pointsPerTrip to the PASSENGER, exactly once per booking
+        // (awardPoints guards by refId). Parcels never earn trip points.
+        const tp = Number(S().pointsPerTrip)||0;
+        if (serverRes){ if (serverRes.points_awarded && tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id, { skipRpc:true }); }
+        else if (tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id);
+        audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('complete_booking', { p_booking: b.tableAppId || b.id }, {
+          ok: res => applyMirror(res),
+          reject: () => alert('تعذّر إكمال الحجز — تحقق من الحالة وحاول مجدداً'),
+          fallback: () => applyMirror(null) });
+        return;
+      }
+      applyMirror(null); },
     /* Payment handshake — PASSENGER side (v23): «تم الدفع». The passenger states
        he handed/transferred the fare (cash in hand, or CliQ to the driver's own
        alias). Sets paymentPassengerMarkedAt and moves the booking to
@@ -2347,11 +2753,23 @@
       if (!b || !u || b.passengerId!==u.id || !b.price_snapshot) return;
       if (!['assigned','accepted','completed'].includes(b.status)) return;
       if (b.paymentStatus==='confirmed' || b.paymentPassengerMarkedAt) return; // already marked/settled — idempotent
-      b.paymentPassengerMarkedAt = nowISO();
-      b.paymentStatus = 'pending_driver_confirmation';
-      notify(b.driverId, `💰 أكّد الراكب ${u.name} دفع أجرة حجز ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)} — ${b.price_snapshot.total} د.أ ${b.paymentMethod==='cliq'?'عبر CliQ':'نقداً'}) — أكّد الاستلام من شاشتك بـ«موافق — استلمت الدفع»`);
-      audit(u.name, `الراكب أكّد دفع أجرة حجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ':'نقداً'}) — الحالة: بانتظار تأكيد السائق`);
-      save(); render(); },
+      /* v36 (Stage 4): confirm_fare_payment 'mark_paid' stamps the passenger
+         mark server-side; the fare settles ONLY when the driver confirms. */
+      const finish = () => {
+        b.paymentPassengerMarkedAt = nowISO();
+        b.paymentStatus = 'pending_driver_confirmation';
+        notify(b.driverId, `💰 أكّد الراكب ${u.name} دفع أجرة حجز ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)} — ${b.price_snapshot.total} د.أ ${b.paymentMethod==='cliq'?'عبر CliQ':'نقداً'}) — أكّد الاستلام من شاشتك بـ«موافق — استلمت الدفع»`);
+        audit(u.name, `الراكب أكّد دفع أجرة حجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ':'نقداً'}) — الحالة: بانتظار تأكيد السائق`);
+        save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'mark_paid' }, {
+          ok: finish,
+          reject: () => alert('تعذّر تأكيد الدفع — تحقق من حالة الحجز وحاول مجدداً'),
+          fallback: finish });
+        return;
+      }
+      finish(); },
     /* Payment handshake — DRIVER side (v23): «موافق — استلمت الدفع». The driver
        approves ONLY what he actually received (cash in hand or the CliQ transfer
        to his own alias). Sets paymentDriverConfirmedAt + paymentStatus
@@ -2361,12 +2779,26 @@
     confirmPaymentReceived(id){ const u=me(); const b=state.bookings.find(x=>x.id===id);
       if (!b || !u || b.driverId!==u.id || !b.price_snapshot) return;
       if (b.paymentStatus==='confirmed') return; // already settled — idempotent
-      b.paymentDriverConfirmedAt = nowISO();
-      b.paymentStatus = 'confirmed';
-      syncBookingPaymentRecord(b);
-      notify(b.passengerId, `✔ أكّد السائق ${u.name} استلام دفعتك لحجز ${id} (${b.price_snapshot.total} د.أ) — الدفع مُسوّى`);
-      audit(u.name, `تأكيد استلام دفع الراكب لحجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ إلى اسم CliQ الخاص بالسائق':'نقداً'}) — دفع راكب ← سائق مُسوّى`);
-      save(); render(); },
+      /* v36 (Stage 4): confirm_fare_payment 'confirm' — the driver approves
+         ONLY what he actually received. The server refuses the confirm when
+         the passenger has not marked paid first, and for cash it confirms
+         against the fare record complete_booking created. */
+      const finish = () => {
+        b.paymentDriverConfirmedAt = nowISO();
+        b.paymentStatus = 'confirmed';
+        syncBookingPaymentRecord(b);
+        notify(b.passengerId, `✔ أكّد السائق ${u.name} استلام دفعتك لحجز ${id} (${b.price_snapshot.total} د.أ) — الدفع مُسوّى`);
+        audit(u.name, `تأكيد استلام دفع الراكب لحجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ إلى اسم CliQ الخاص بالسائق':'نقداً'}) — دفع راكب ← سائق مُسوّى`);
+        save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'confirm' }, {
+          ok: () => { finish(); tmRefresh(); },
+          reject: () => alert('تعذّر تأكيد الاستلام — يجب أن يؤكد الراكب الدفع أولاً'),
+          fallback: finish });
+        return;
+      }
+      finish(); },
     /* Backward-compatible alias: the pre-v23 CliQ-only driver confirmation now
        routes through the unified handshake (identical effect for CliQ, and it
        also covers cash). Kept so older rendered buttons/links keep working. */
@@ -2381,19 +2813,41 @@
        INLINE amount entry on the dues card (the old version used native prompt(),
        which never appears in the live PWA/webview environment — the button looked
        dead). The amount is read from the #dues-amount input rendered on the card. */
-    declareDuesPaid(){ const u=me(); const owed=driverDuesOwed(u.id);
-      if (owed<=0){ alert('لا توجد مستحقات برق عليك حالياً 🎉'); return; }
+    declareDuesPaid(){ const u=me(); const forSubscription = ui.duesMode==='renew';
+      const owed=driverDuesOwed(u.id);
+      if (!forSubscription && owed<=0){ alert('لا توجد مستحقات برق عليك حالياً 🎉'); return; }
       /* v32 (C6): the declaration cap is what remains DECLARABLE — confirmed
          and already-pending amounts are spoken for. The pending declaration
          itself does NOT reduce the owed balance (see driverDuesDeclared). */
       const declarable=driverDuesDeclarable(u.id);
-      if (declarable<=0){ alert('لديك إعلان تحويل سابق بانتظار تأكيد الإدارة — لا يمكنك إعلان مبلغ جديد حتى تُحسم الإعلانات المعلّقة'); return; }
+      if (!forSubscription && declarable<=0){ alert('لديك إعلان تحويل سابق بانتظار تأكيد الإدارة — لا يمكنك إعلان مبلغ جديد حتى تُحسم الإعلانات المعلّقة'); return; }
       const input=document.getElementById('dues-amount');
       const amount=parseFloat(input?input.value:'');
-      if (isNaN(amount)||amount<=0||amount>declarable){ alert('أدخل مبلغاً صحيحاً لا يتجاوز المبلغ المستحق'); return; }
-      addPayment('dues', u.id, P.round2(amount), 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
-      audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); save(); render();
-      alert('تم تسجيل إعلان التحويل — سيظهر «مؤكداً» بعد أن تؤكد الإدارة استلامه.'); },
+      const refEl=document.getElementById('dues-ref');
+      const providerRef=refEl?String(refEl.value||'').trim():'';
+      const cap = forSubscription ? Number(S().subscriptionPrice) : declarable;
+      if (isNaN(amount)||amount<=0||amount>cap){ alert('أدخل مبلغاً صحيحاً لا يتجاوز المبلغ المستحق'); return; }
+      /* v36 (Stage 4): declare_dues REQUIRES the CliQ provider reference —
+         an empty/missing reference is refused server-side, so the client
+         refuses it first. The declaration does NOT reduce what is owed
+         (v32 honest-dues rule); only an admin confirm settles it, FIFO. */
+      if (tmLoaded() && !providerRef){ alert('أدخل مرجع تحويل CliQ (رقم العملية) — الإعلان بلا مرجع يُرفض'); return; }
+      const finish = (serverRes) => {
+        addPayment('dues', u.id, P.round2(amount), 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
+        const p = state.payments[0];
+        if (p){ p.providerRef = providerRef || null; p.forSubscription = forSubscription; if (serverRes){ p.id = serverRes.payment_app_id; p.tableAppId = serverRes.payment_app_id; } }
+        ui.duesMode = null;
+        audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); save(); render();
+        alert('تم تسجيل إعلان التحويل — سيظهر «مؤكداً» بعد أن تؤكد الإدارة استلامه.');
+      };
+      if (tmLoaded()){
+        tmCall('declare_dues', { p_amount: P.round2(amount), p_provider_ref: providerRef }, {
+          ok: res => { finish(res); tmRefresh(); },
+          reject: () => alert('تعذّر تسجيل الإعلان — تحقق من المبلغ ومرجع التحويل'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null); },
     toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; idPatchDriverProfile(u.id, { accepting: u.driver.accepting }); save(); render(); },
     /* v32 (audit F2/D14): renewal is a DECLARATION, not a self-grant.
        Pre-v32 one click recorded a paid month as 'received' — no money, no
@@ -2406,8 +2860,18 @@
     renewSub(){ const u=me(); if(!u || !u.driver) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; }
       const s=S();
-      const pending = state.payments.find(p=>p.kind==='subscription' && p.refId===u.id && p.status==='pending_admin_confirmation');
+      const pending = state.payments.find(p=>((p.kind==='subscription') || (p.kind==='dues' && p.forSubscription)) && p.refId===u.id && p.status==='pending_admin_confirmation');
       if (pending){ alert('لديك إعلان تجديد اشتراك بانتظار تأكيد الإدارة — لن يُفعَّل التجديد حتى تؤكد الإدارة استلام التحويل'); return; }
+      /* v36 (Stage 4): Stage 4 has NO subscription-declare RPC — a renewal
+         is declared through declare_dues, which REQUIRES the CliQ provider
+         reference. There is no reference field on this home-screen button,
+         so the renewal is declared from the dues card instead (it carries
+         the amount + reference inputs and the renewal mode). */
+      if (tmLoaded()){
+        ui.duesMode = 'renew'; ui.tab = 'dues'; render();
+        alert('لتجديد الاشتراك: حوّل '+s.subscriptionPrice+' د.أ عبر CliQ إلى إدارة برق، ثم أعلن التحويل مع مرجع العملية من شاشة «مستحقاتي».');
+        return;
+      }
       addPayment('subscription', u.id, s.subscriptionPrice, 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
       audit(u.name, `إعلان تحويل اشتراك شهري ${s.subscriptionPrice} د.أ عبر CliQ إلى الإدارة — بانتظار تأكيد الإدارة (لا يُفعَّل الاشتراك قبل التأكيد)`);
       save(); render();
@@ -2451,7 +2915,7 @@
       // PRICING itself stays size/weight-based, as before — zones/paths are
       // location data for dispatch and display, not price inputs, for parcels).
       const pickPath = formPath(f, pf, 'pickup'), delPath = formPath(f, pf, 'delivery');
-      const created = { id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
+      const created = { id:uid('parcel'), clientKey:'ck-parcel-'+Date.now()+'-'+Math.floor(Math.random()*1e6), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
         pickupZoneId: pickPath ? null : (f.pickupZoneId ? f.pickupZoneId.value : (pf.pickupZoneId||null)),
         deliveryZoneId: delPath ? null : (f.deliveryZoneId ? f.deliveryZoneId.value : (pf.deliveryZoneId||null)),
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
@@ -2462,16 +2926,40 @@
         recipientName:f.recipientName.value.trim(),
         recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
         price_snapshot:P.createPriceSnapshot(price) };
-      state.parcels.unshift(created);
-      pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
-      // v27 restoration: eligible drivers are notified the moment a parcel is
-      // created (the E2E found NO notification was sent, so no driver ever
-      // learned a parcel existed). Eligibility = the same driverCanClaimParcel
-      // rule the intake lists use; the sender himself is never notified.
-      state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
-        notify(d.id, `📦 طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
-      audit(u.name,'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
-      alert('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)');
+      hideClientKey(created, created.clientKey);
+      /* v36 (Stage 4): submit_parcel prices server-side and generates TWO
+         distinct codes — the pickup code and the delivery code — returned
+         ONLY to the sender (this RPC response). The provisional client code
+         above is never shown when the tables are loaded; the server codes
+         replace it in the mirror, and the server total replaces the client
+         price. Proof-code VALUES are never written to the audit log. */
+      const finish = (serverRes) => {
+        if (serverRes){
+          created.tableAppId = serverRes.parcel_app_id;
+          created.proofCode = serverRes.pickup_code; created.deliveryCode = serverRes.delivery_code;
+          created.price_snapshot = Object.assign({}, created.price_snapshot, { total: serverRes.total });
+        }
+        state.parcels.unshift(created);
+        pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
+        // v27 restoration: eligible drivers are notified the moment a parcel is
+        // created (the E2E found NO notification was sent, so no driver ever
+        // learned a parcel existed). Eligibility = the same driverCanClaimParcel
+        // rule the intake lists use; the sender himself is never notified.
+        state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
+          notify(d.id, `📦 طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
+        audit(u.name, serverRes ? 'طلب أمانة جديد' : 'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
+        alert(serverRes
+          ? ('تم إنشاء طلب الأمانة. رمز الاستلام: '+serverRes.pickup_code+' — سلّمه للسائق عند الاستلام؛ ورمز التسليم: '+serverRes.delivery_code+' — سلّمه للمستلم عند التسليم.')
+          : ('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)'));
+      };
+      if (tmLoaded()){
+        tmCall('submit_parcel', { p_from:created.fromId, p_to:created.toId, p_pz:created.pickupZoneId, p_dz:created.deliveryZoneId, p_pk: pickPath ? pickPath.key : null, p_dk: delPath ? delPath.key : null, p_size:created.size, p_weight:created.weightKg, p_desc:created.description, p_cat:created.category, p_rname:created.recipientName, p_rphone:created.recipientPhone, p_key:created.clientKey }, {
+          ok: res => { finish(res); tmRefresh(); },
+          reject: () => alert('تعذّر إرسال الأمانة — تحقق من البيانات (المسار/الحجم/الوصف/المستلم) وحاول مجدداً'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     /* INLINE proof-code entry (bugfix: the old flow used native prompt(), which
        never appears in the live PWA/webview environment — the buttons looked dead).
@@ -2485,19 +2973,57 @@
       const input=document.getElementById((stage==='pickup'?'pp-':'pd-')+id);
       const errEl=document.getElementById((stage==='pickup'?'ppe-':'pde-')+id);
       const code=input?String(input.value).trim():'';
-      if (!p.proofCode || code!==String(p.proofCode)){
-        if (errEl) errEl.textContent='⚠️ رمز غير صحيح — تحقق من الرمز وحاول مجدداً (لم يتغيّر شيء)';
+      /* Legacy (blob-only) proof check — used ONLY when the Stage 4 tables
+         are not loaded. The single blob proofCode covers both stages there,
+         exactly as v35 behaved. */
+      const legacyProof = () => {
+        if (!p.proofCode || code!==String(p.proofCode)){
+          if (errEl) errEl.textContent='⚠️ رمز غير صحيح — تحقق من الرمز وحاول مجدداً (لم يتغيّر شيء)';
+          return;
+        }
+        if (stage==='pickup'){ if (p.status!=='pending') return;
+          p.status='picked_up'; p.pickupProof={ code, at:nowISO() };
+          notify(p.senderId, `📦 تم استلام أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) من السائق ${u.name} — رمز الإثبات مؤكد، وهي في طريقها`); }
+        else if (stage==='deliver'){ if (p.status!=='in_transit') return;
+          p.status='delivered'; p.deliveryProof={ code, at:nowISO() };
+          addCommission('parcel', id, p.driverId); addPayment('parcel', id, p.price_snapshot.total, 'cash', 'paid_to_driver');
+          notify(p.senderId, `✅ تم تسليم أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) إلى المستلم ${p.recipientName} بنجاح`); }
+        else return;
+        audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render();
+      };
+      /* v36 (Stage 4): the typed code is NEVER compared client-side — it
+         goes straight to the pickup/deliver RPC, which verifies it against
+         the proof-code table server-side. A wrong code returns
+         {ok:false, error:'wrong_code', attempts_left} and changes NOTHING
+         (the attempt counter survives because the RPC returns instead of
+         raising); 5 wrong tries exhaust the stage. The delivery code is a
+         DIFFERENT code from the pickup code, and delivery also lands the
+         0.50 commission + the cash fare record in the same transaction. */
+      if (tmLoaded()){
+        const rpc = stage==='pickup' ? 'pickup_parcel' : stage==='deliver' ? 'deliver_parcel' : null;
+        if (!rpc) return;
+        if (stage==='pickup' && !['pending','assigned'].includes(p.status)) return;
+        if (stage==='deliver' && !['picked_up','in_transit'].includes(p.status)) return;
+        tmCall(rpc, { p_parcel: p.tableAppId || p.id, p_code: code }, {
+          ok: res => {
+            if (!res || res.ok === false){
+              if (errEl) errEl.textContent = '⚠️ رمز غير صحيح — تحقق من الرمز وحاول مجدداً (لم يتغيّر شيء)' + (res && res.attempts_left != null ? ` — المحاولات المتبقية: ${res.attempts_left}` : '');
+              return;
+            }
+            if (stage==='pickup'){ p.status='picked_up'; p.pickupProof={ code_ok:true, at:nowISO() };
+              notify(p.senderId, `📦 تم استلام أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) من السائق ${u.name} — رمز الإثبات مؤكد، وهي في طريقها`); }
+            else { p.status='delivered'; p.deliveryProof={ code_ok:true, at:nowISO() };
+              addCommission('parcel', id, p.driverId);
+              const crow = state.commissions.find(c=>c.kind==='parcel'&&c.refId===id); if (crow && res.commission_ref) crow.refCode = res.commission_ref;
+              addPayment('parcel', id, p.price_snapshot.total, 'cash', 'paid_to_driver');
+              notify(p.senderId, `✅ تم تسليم أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) إلى المستلم ${p.recipientName} بنجاح`); }
+            audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); tmRefresh();
+          },
+          reject: () => { if (errEl) errEl.textContent='⚠️ تعذّر التحقق من الرمز — تحقق من حالة الأمانة وحاول مجدداً'; },
+          fallback: legacyProof });
         return;
       }
-      if (stage==='pickup'){ if (p.status!=='pending') return;
-        p.status='picked_up'; p.pickupProof={ code, at:nowISO() };
-        notify(p.senderId, `📦 تم استلام أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) من السائق ${u.name} — رمز الإثبات مؤكد، وهي في طريقها`); }
-      else if (stage==='deliver'){ if (p.status!=='in_transit') return;
-        p.status='delivered'; p.deliveryProof={ code, at:nowISO() };
-        addCommission('parcel', id, p.driverId); addPayment('parcel', id, p.price_snapshot.total, 'cash', 'paid_to_driver');
-        notify(p.senderId, `✅ تم تسليم أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) إلى المستلم ${p.recipientName} بنجاح`); }
-      else return;
-      audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render();
+      legacyProof();
     },
     parcelAdvance(id, stage){ const p=state.parcels.find(x=>x.id===id); const u=me();
       if (!p || p.driverId!==u.id) return;
@@ -2512,7 +3038,20 @@
       if (p.driverId){ if (p.driverId!==u.id) alert('تولّى سائق آخر هذه الأمانة قبلك'); return; } // first claim wins — never overwrite another driver's task
       if (p.status!=='pending') return; // only a pending (not yet picked up) parcel can be claimed
       if (!parcelPickupInWorkAreas(u, p)){ alert('نقطة استلام هذه الأمانة خارج مناطق عملك (مركزك الأساسي / مناطقك / رحلاتك المنشورة) — وسّع مناطق عملك من «إعدادات عملي» إن أردت تولّيها'); return; } // v27: work-area eligibility enforced at claim time too
-      p.driverId=u.id; notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); },
+      /* v36 (Stage 4): claim_parcel is the atomic first-come claim (the
+         conditional UPDATE … WHERE driver_id IS NULL) — exactly one driver
+         wins; the loser is rejected and the blob is untouched. The table
+         status becomes 'assigned' (the blob-only path keeps 'pending'). */
+      const finish = (serverOk) => { p.driverId=u.id; if (serverOk) p.status='assigned';
+        notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
+      if (tmLoaded()){
+        tmCall('claim_parcel', { p_parcel: p.tableAppId || p.id }, {
+          ok: () => finish(true),
+          reject: () => alert('تولّى سائق آخر هذه الأمانة قبلك أو لم تعد متاحة'),
+          fallback: () => finish(false) });
+        return;
+      }
+      finish(false); },
     /* Image upload attach points (final spec batch) — the testable storage path:
        the file inputs feed readImageFile (canvas downscale to ~800px JPEG) and call
        these with the resulting data URL; anything that is not an image data URL of a
@@ -2614,18 +3153,31 @@
     /* ---------- Admin ---------- */
     approveDriver(id, ok){ if (!isAdmin()){ alert('صلاحية غير كافية: اعتماد السائقين لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===id); if(!u||!u.driver) return;
-      u.driver.verification = ok?'approved':'rejected';
-      /* v28 (owner order): NO automatic free month at approval any more. A
-         newly approved driver's subscription stays exactly as it is — null
-         for a fresh applicant, i.e. unpaid/due under the normal
-         subscriptionPrice/month rule — until he renews it himself or the
-         admin grants him a free month explicitly (A.grantFreeMonth).
-         Founder periods granted BEFORE this change (seed/test data) are
-         historical records and are never rewritten. */
-      if (ok) u.driver.accepting = true;
+      /* v36 (Stage 4): admin_approve_driver flips verification + the role
+         in users AND profiles together server-side (no free month — the
+         v28 rule stands; p_grant_free_month stays false). */
+      const finish = () => {
+        u.driver.verification = ok?'approved':'rejected';
+        /* v28 (owner order): NO automatic free month at approval any more. A
+           newly approved driver's subscription stays exactly as it is — null
+           for a fresh applicant, i.e. unpaid/due under the normal
+           subscriptionPrice/month rule — until he renews it himself or the
+           admin grants him a free month explicitly (A.grantFreeMonth).
+           Founder periods granted BEFORE this change (seed/test data) are
+           historical records and are never rewritten. */
+        if (ok) u.driver.accepting = true;
+        notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
+        audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('admin_approve_driver', { p_app_user_id: id, p_approve: !!ok, p_grant_free_month: false }, {
+          ok: finish,
+          reject: () => alert('تعذّر اعتماد/رفض السائق — حاول مجدداً'),
+          fallback: () => { finish(); idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); } });
+        return;
+      }
+      finish();
       idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); // v35: dual-write
-      notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
-      audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
     },
     /* Admin-granted free month (v28, owner order): the ONLY way a free month
        exists now. Grants 30 free days starting today — or extending the
@@ -2863,22 +3415,53 @@
     confirmCliqPayment(paymentId){ if (!isAdmin()){ alert('صلاحية غير كافية: تأكيد مدفوعات المنصة لمدير النظام فقط'); return; }
       const p=state.payments.find(x=>x.id===paymentId); if(!p || p.status!=='pending_admin_confirmation' || p.direction!=='driver_to_platform') return;
       if (p.refId===me().id) return; // the declarer can never confirm his own declaration
-      p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name;
-      if (p.kind==='subscription'){ applyPaidSubscription(p.refId);
-        notify(p.refId, `✔ أكدت إدارة برق استلام تحويل اشتراكك (${p.amount} د.أ) عبر CliQ — تم تفعيل/تمديد اشتراكك`);
-        audit(me().name, `تأكيد استلام اشتراك CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) وتفعيل اشتراكه`); }
-      else { notify(p.refId, `✔ أكدت إدارة برق استلام تحويل مستحقاتك (${p.amount} د.أ) عبر CliQ — تمت تسويته في حسابك`);
-        audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); }
-      save(); render(); },
+      /* v36 (Stage 4): a server dues declaration is confirmed through
+         confirm_dues, which settles the driver's OLDEST owed commissions
+         FIFO up to the amount; the blob commissions named in the returned
+         refs are marked settled to match. A renewal declaration (flagged
+         forSubscription when the driver declared it from the dues card)
+         also applies the paid month. Legacy subscription-kind rows have no
+         Stage 4 RPC and keep the blob confirm path. */
+      const finish = (serverRes) => {
+        p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name;
+        if (serverRes && Array.isArray(serverRes.settled_commissions))
+          serverRes.settled_commissions.forEach(ref => { const c = state.commissions.find(x=>x.refCode===ref); if (c) c.status='settled'; });
+        if (p.kind==='subscription' || p.forSubscription){ applyPaidSubscription(p.refId);
+          notify(p.refId, `✔ أكدت إدارة برق استلام تحويل اشتراكك (${p.amount} د.أ) عبر CliQ — تم تفعيل/تمديد اشتراكك`);
+          audit(me().name, `تأكيد استلام اشتراك CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) وتفعيل اشتراكه`); }
+        else { notify(p.refId, `✔ أكدت إدارة برق استلام تحويل مستحقاتك (${p.amount} د.أ) عبر CliQ — تمت تسويته في حسابك`);
+          audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); }
+        save(); render();
+      };
+      if (tmLoaded() && p.kind==='dues' && isServerPayment(p)){
+        tmCall('confirm_dues', { p_payment: p.tableAppId || p.id }, {
+          ok: res => { finish(res); tmRefresh(); },
+          reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null); },
     /* v32 (audit C6/F4): the missing REJECT path for driver→platform
        declarations. A rejected declaration settles nothing: the payment is
        marked 'rejected' (counted nowhere), the amount stays in the
        driver's owed balance, and the driver is notified in-app. */
     rejectCliqPayment(paymentId){ if (!isAdmin()){ alert('صلاحية غير كافية: رفض مدفوعات المنصة لمدير النظام فقط'); return; }
       const p=state.payments.find(x=>x.id===paymentId); if(!p || p.status!=='pending_admin_confirmation' || p.direction!=='driver_to_platform') return;
-      p.status='rejected'; p.rejectedAt=nowISO(); p.rejectedBy=me().name;
-      notify(p.refId, `⛔ رفضت إدارة برق إعلان تحويلك (${p.amount} د.أ) عبر CliQ — لم يصل التحويل أو لم يطابق. المبلغ ما زال ضمن مستحقاتك المستحقة؛ راجع الإدارة إن كنت قد حوّلت فعلاً`);
-      audit(me().name, `رفض إعلان تحويل من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ): بقي المبلغ ضمن مستحقاته المستحقة`); save(); render(); },
+      /* v36 (Stage 4): reject_dues marks the declaration rejected server-side
+         and every commission stays owed — the blob mirror is the same. */
+      const finish = () => {
+        p.status='rejected'; p.rejectedAt=nowISO(); p.rejectedBy=me().name;
+        notify(p.refId, `⛔ رفضت إدارة برق إعلان تحويلك (${p.amount} د.أ) عبر CliQ — لم يصل التحويل أو لم يطابق. المبلغ ما زال ضمن مستحقاتك المستحقة؛ راجع الإدارة إن كنت قد حوّلت فعلاً`);
+        audit(me().name, `رفض إعلان تحويل من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ): بقي المبلغ ضمن مستحقاته المستحقة`); save(); render();
+      };
+      if (tmLoaded() && p.kind==='dues' && isServerPayment(p)){
+        tmCall('reject_dues', { p_payment: p.tableAppId || p.id, p_reason: '' }, {
+          ok: finish,
+          reject: () => alert('تعذّر رفض الدفعة — تحقق من حالتها'),
+          fallback: finish });
+        return;
+      }
+      finish(); },
     resolveComplaint(id){ if (!isStaffOrAdmin()){ alert('صلاحية غير كافية: حل الشكاوى للإدارة وفريق الدعم فقط'); return; }
       const c=state.complaints.find(x=>x.id===id); if(!c) return; c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); },
     /* Violations handling (feature audit item 19): admin suspends / reactivates any
@@ -2889,21 +3472,34 @@
        Admin accounts and the admin's own account are protected from suspension. */
     setUserStatus(id, suspend){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إدارة حالة الحسابات (إيقاف/تفعيل) للمدير فقط'); return; }
       const x=state.users.find(u=>u.id===id); if(!x || x.id===me().id || x.role==='admin') return;
-      x.status = suspend ? 'suspended' : 'active';
-      // v28: the structured suspension record rides alongside the legacy
-      // status flag (both are maintained by every admin action), and the
-      // user is notified in-app either way.
-      if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' };
-        notify(id, '⛔ '+SUSP_MSG); }
-      else { x.suspended = null;
-        notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
+      /* v36 (Stage 4): admin_suspend_user sets users.status + suspended_at/
+         reason server-side (and refuses self/admin targets, as the client
+         guards above already do). */
+      const finish = () => {
+        x.status = suspend ? 'suspended' : 'active';
+        // v28: the structured suspension record rides alongside the legacy
+        // status flag (both are maintained by every admin action), and the
+        // user is notified in-app either way.
+        if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' };
+          notify(id, '⛔ '+SUSP_MSG); }
+        else { x.suspended = null;
+          notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
+        audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
+        save(); render();
+      };
       /* v35 (Stage 3): status/suspended_* are admin-only columns (the
          privileged-columns trigger) — written here by the admin directly,
          not through the whitelisted idPatchUserFields. */
-      const sRow = identityRowFor(id);
-      if (sRow) sbRest('PATCH', 'users?id=eq.' + sRow.id, { status: x.status, suspended_at: suspend ? nowISO() : null, suspended_reason: suspend ? ((x.suspended&&x.suspended.reason)||'') : null }).catch(()=>{});
-      audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
-      save(); render(); },
+      const patchUsersRow = () => { const sRow = identityRowFor(id);
+        if (sRow) sbRest('PATCH', 'users?id=eq.' + sRow.id, { status: x.status, suspended_at: suspend ? nowISO() : null, suspended_reason: suspend ? ((x.suspended&&x.suspended.reason)||'') : null }).catch(()=>{}); };
+      if (tmLoaded()){
+        tmCall('admin_suspend_user', { p_app_user_id: id, p_suspend: !!suspend, p_reason: (x.suspended&&x.suspended.reason)||'' }, {
+          ok: finish,
+          reject: () => alert('تعذّر تغيير حالة الحساب — لا يمكن إيقاف نفسك أو مديراً آخر'),
+          fallback: () => { finish(); patchUsersRow(); } });
+        return;
+      }
+      finish(); patchUsersRow(); },
     /* ---------- Warnings (v28, owner order) ----------
        «⚠️ إضافة إنذار» opens the INLINE reason dialog on the user's row
        (the app's established pattern — native prompt() never appears live);
@@ -3075,6 +3671,16 @@
       publicIdentity: JSON.parse(JSON.stringify(REF.identity.publicIdentity))
     }),
     loadIdentity: () => loadIdentityData(),
+    /* v36 (Stage 4): trips/money seam for tests — a deep copy of the
+       loaded table rows (counts + board), and the loader. */
+    tripsMoney: () => ({
+      loaded: REF.tripsMoney.loaded,
+      counts: { trips: REF.tripsMoney.trips.length, bookings: REF.tripsMoney.bookings.length,
+        parcels: REF.tripsMoney.parcels.length, commissions: REF.tripsMoney.commissions.length,
+        payments: REF.tripsMoney.payments.length, board: REF.tripsMoney.board.length },
+      board: JSON.parse(JSON.stringify(REF.tripsMoney.board))
+    }),
+    loadTripsMoney: () => loadTripsMoney(),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
@@ -4020,13 +4626,13 @@
      proof-code pickup / start transit / proof-code delivery, same input ids). */
   function parcelTaskActionsHtml(p, u, claimLabel){
     return `${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">${claimLabel||'تولّي المهمة'}</button>`:''}
-    ${p.status==='pending'&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
+    ${['pending','assigned'].includes(p.status)&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
     <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}
-    ${p.status==='pending'&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
+    ${['pending','assigned'].includes(p.status)&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
     <button class="btn-sm btn-cyan" onclick="A.parcelProof('${p.id}','pickup')">تأكيد الاستلام</button></span>
     <div id="ppe-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
     ${p.status==='picked_up'&&p.driverId===u.id?`<button class="btn-sm btn-cyan" onclick="A.parcelAdvance('${p.id}','transit')">بدء النقل</button>`:''}
-    ${p.status==='in_transit'&&p.driverId===u.id?`<span class="row"><input id="pd-${p.id}" placeholder="رمز التسليم من المستلم" size="10" inputmode="numeric">
+    ${['picked_up','in_transit'].includes(p.status)&&p.driverId===u.id?`<span class="row"><input id="pd-${p.id}" placeholder="رمز التسليم من المستلم" size="10" inputmode="numeric">
     <button class="btn-sm btn-ok" onclick="A.parcelProof('${p.id}','deliver')">تأكيد التسليم</button></span>
     <div id="pde-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}`;
   }
@@ -4096,7 +4702,7 @@
     <p style="margin:8px 0 0"><span class="badge ${p.status==='delivered'?'ok':p.status==='rejected_suspicious'?'bad':'warn'}">${statusAr(p.status)}</span></p>
     ${parcelTimeline(p)}
     ${p.status==='rejected_suspicious'?`<p style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')}</p>`:''}
-    <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):emptyStateHtml('box','لا أمانات بعد — أرسل أمانتك الأولى من النموذج أعلاه وستظهر هنا','أرسل أمانة',"A.focusParcelForm()")}</div>
+    <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الاستلام: ${esc(p.proofCode||'')}${p.deliveryCode?` — رمز التسليم: ${esc(p.deliveryCode)}`:''}</p></div>`).join(''):emptyStateHtml('box','لا أمانات بعد — أرسل أمانتك الأولى من النموذج أعلاه وستظهر هنا','أرسل أمانة',"A.focusParcelForm()")}</div>
     ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><div class="tbl-wrap"><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
     ${tasks.map(p=>`<tr><td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')}<br>تسليم: ${endpointText(p,'delivery')}</span>`:''}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${esc(PARCEL_SIZE_AR[p.size]||p.size)} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
     ${parcelTaskActionsHtml(p, u)}
@@ -4204,7 +4810,8 @@
       ? `<p><span class="badge ok">🎁 منحة إدارة</span> شهر مجاني من الإدارة — ${esc(String(p.at).replace('T',' '))} — بلا أي مبلغ مستحق</p>`
       : `<p><span class="badge">اشتراك</span> ${p.amount} د.أ — ${esc(String(p.at).replace('T',' '))}${p.status==='pending_admin_confirmation'?' — <span class="badge warn">بانتظار تأكيد الإدارة (لم يُفعَّل بعد)</span>':p.status==='rejected'?' — <span class="badge bad">رُفض من الإدارة</span>':p.status==='confirmed'?' — <span class="badge ok">مؤكد من الإدارة</span>':''}</p>`).join('')}
     <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
-    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${driverDuesDeclarable(u.id)}" value="${driverDuesDeclarable(u.id).toFixed(2)}" style="width:130px" ${driverDuesDeclarable(u.id)<=0?'disabled':''}><button class="btn-accent" onclick="A.declareDuesPaid()" ${driverDuesDeclarable(u.id)<=0?'disabled':''}>أعلن أني حوّلت</button></div>
+    ${ui.duesMode==='renew'?`<div class="notice info">تجديد اشتراك: حوّل ${S().subscriptionPrice} د.أ عبر CliQ إلى الإدارة ثم أعلن التحويل هنا مع مرجع العملية — يُفعَّل اشتراكك بعد تأكيد الإدارة.</div>`:''}
+    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)}" value="${(ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)).toFixed(2)}" style="width:130px" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}><label>مرجع تحويل CliQ</label><input id="dues-ref" placeholder="رقم العملية (إلزامي)" style="width:150px"><button class="btn-accent" onclick="A.declareDuesPaid()" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}>أعلن أني حوّلت</button></div>
     ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':p.status==='rejected'?'bad':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':p.status==='rejected'?'رُفض من الإدارة — المبلغ ما زال مستحقاً عليك':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
     ${awaitingConfirm.length?`<div class="card"><h2>💵 دفعات رحلات بانتظار تأكيد استلامك</h2>
     <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
