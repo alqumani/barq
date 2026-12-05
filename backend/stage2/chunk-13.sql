@@ -1,5 +1,4 @@
-
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'جبا', 2, true, 2, 'jerash', 'جرش'),
+insert into public.geo_localities (area_id, name, distance_km, distance_estimated, seed_km, ref_centre_id, ref_centre_name) values
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'أم الزيتون', 2, true, 2, 'jerash', 'جرش'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'النبي هود', 2, true, 2, 'jerash', 'جرش'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'الحسينيات', 2, true, 2, 'jerash', 'جرش'),
@@ -58,5 +57,6 @@
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'الزيزفونة', 2, true, 2, 'ajloun', 'عجلون'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'السرابيس', 2, true, 2, 'ajloun', 'عجلون'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'أم الخشب', 2, true, 2, 'ajloun', 'عجلون'),
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'خلة سالم', 2, true, 2, 'ajloun', 'عجلون')
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'خلة سالم', 2, true, 2, 'ajloun', 'عجلون'),
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'خلة وردة', 2, true, 2, 'ajloun', 'عجلون')
 on conflict (area_id, name) do nothing;

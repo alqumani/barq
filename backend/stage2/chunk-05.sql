@@ -1,5 +1,4 @@
-
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة العاصمة' and l.name = 'لواء الموقر' and a.name = 'منطقة الموقر'), 'المنشية', 24, true, 24, 'amman', 'عمّان'),
+insert into public.geo_localities (area_id, name, distance_km, distance_estimated, seed_km, ref_centre_id, ref_centre_name) values
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة العاصمة' and l.name = 'لواء الموقر' and a.name = 'منطقة الموقر'), 'أم بطمة', 24, true, 24, 'amman', 'عمّان'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة العاصمة' and l.name = 'لواء الموقر' and a.name = 'منطقة الموقر'), 'الحاتمية', 24, true, 24, 'amman', 'عمّان'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة العاصمة' and l.name = 'لواء الموقر' and a.name = 'منطقة الموقر'), 'غزالة', 24, true, 24, 'amman', 'عمّان'),
@@ -58,5 +57,6 @@
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'مرحب', 16, true, 16, 'zarqa', 'الزرقاء'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'الميدان', 16, true, 16, 'zarqa', 'الزرقاء'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'الزهراء', 16, true, 16, 'zarqa', 'الزرقاء'),
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'رجم الشوك', 16, true, 16, 'zarqa', 'الزرقاء')
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'رجم الشوك', 16, true, 16, 'zarqa', 'الزرقاء'),
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة الزرقاء' and l.name = 'لواء قصبة الزرقاء' and a.name = 'قضاء بيرين'), 'الناصرية', 16, true, 16, 'zarqa', 'الزرقاء')
 on conflict (area_id, name) do nothing;

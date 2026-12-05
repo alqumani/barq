@@ -1,5 +1,4 @@
-
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء البادية الشمالية الغربية' and a.name = 'منطقة الزعتري'), 'البوادي', 12, true, 12, 'mafraq', 'المفرق'),
+insert into public.geo_localities (area_id, name, distance_km, distance_estimated, seed_km, ref_centre_id, ref_centre_name) values
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء البادية الشمالية الغربية' and a.name = 'قضاء سما السرحان'), 'سما السرحان', 22, true, 22, 'mafraq', 'المفرق'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء البادية الشمالية الغربية' and a.name = 'قضاء سما السرحان'), 'مغير السرحان', 13, true, 13, 'mafraq', 'المفرق'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء البادية الشمالية الغربية' and a.name = 'قضاء سما السرحان'), 'رباع السرحان', 20, true, 20, 'mafraq', 'المفرق'),
@@ -58,5 +57,6 @@
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'عصفور', 2, true, 2, 'jerash', 'جرش'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'الرشايدة', 2, true, 2, 'jerash', 'جرش'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'أم رامح', 2, true, 2, 'jerash', 'جرش'),
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'عنيبة', 2, true, 2, 'jerash', 'جرش')
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'عنيبة', 2, true, 2, 'jerash', 'جرش'),
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة جرش' and l.name = 'لواء قصبة جرش' and a.name = 'منطقة جرش'), 'جبا', 2, true, 2, 'jerash', 'جرش')
 on conflict (area_id, name) do nothing;

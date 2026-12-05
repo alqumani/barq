@@ -1,5 +1,4 @@
-
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة إربد' and l.name = 'لواء المزار الشمالي' and a.name = 'منطقة المزار الشمالي'), 'عنبة', 12, true, 12, 'irbid', 'إربد'),
+insert into public.geo_localities (area_id, name, distance_km, distance_estimated, seed_km, ref_centre_id, ref_centre_name) values
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة إربد' and l.name = 'لواء المزار الشمالي' and a.name = 'منطقة المزار الشمالي'), 'حبكا', 12, true, 12, 'irbid', 'إربد'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة إربد' and l.name = 'لواء المزار الشمالي' and a.name = 'منطقة المزار الشمالي'), 'جحفية', 12, true, 12, 'irbid', 'إربد'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة إربد' and l.name = 'لواء المزار الشمالي' and a.name = 'منطقة المزار الشمالي'), 'زوبيا', 12, true, 12, 'irbid', 'إربد'),
@@ -58,5 +57,6 @@
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'الظاهرية', 18, true, 18, 'mafraq', 'المفرق'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'الشريفية', 18, true, 18, 'mafraq', 'المفرق'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'الطوق', 18, true, 18, 'mafraq', 'المفرق'),
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'مداوير النزهة', 18, true, 18, 'mafraq', 'المفرق')
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'مداوير النزهة', 18, true, 18, 'mafraq', 'المفرق'),
+  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة المفرق' and l.name = 'لواء قصبة المفرق' and a.name = 'قضاء بلعما'), 'القادرية', 18, true, 18, 'mafraq', 'المفرق')
 on conflict (area_id, name) do nothing;

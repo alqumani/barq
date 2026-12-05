@@ -1,5 +1,4 @@
-
-  ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'خلة وردة', 2, true, 2, 'ajloun', 'عجلون'),
+insert into public.geo_localities (area_id, name, distance_km, distance_estimated, seed_km, ref_centre_id, ref_centre_name) values
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'النقب', 2, true, 2, 'ajloun', 'عجلون'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'عويمر', 2, true, 2, 'ajloun', 'عجلون'),
   ((select a.id from public.geo_areas a join public.geo_liwas l on l.id = a.liwa_id join public.geo_govs g on g.id = l.gov_id where g.name = 'محافظة عجلون' and l.name = 'لواء قصبة عجلون' and a.name = 'منطقة عجلون'), 'الزعترة', 2, true, 2, 'ajloun', 'عجلون'),
