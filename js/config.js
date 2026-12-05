@@ -14,7 +14,15 @@
    still has the old PERMISSIVE demo policies (anon can read/write), and
    the other 17 tables keep their demo policies until their own migration
    stages (audit §14). Do not mistake "RLS enabled" for "RLS enforced"
-   on those tables yet. */
+   on those tables yet.
+
+   FOUNDATION STAGE 2 (v34, 2026-12-05 — backend/stage2-reference-data.sql):
+   geography (geo_govs/liwas/areas/localities), route_pricing and settings
+   move to relational tables with per-role RLS; the app reads them with the
+   same JWT (public_config view for the non-CliQ knobs, settings table
+   admin-only for the CliQ aliases). The blob's geo/settings sections are
+   read- and write-ignored after cutover. Nothing in this file changes:
+   the same URL + anon key reach the new tables through PostgREST. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted

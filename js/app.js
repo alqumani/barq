@@ -1,5 +1,6 @@
 /* BARQ app — unified Passenger/Driver PWA + Admin. State: localStorage 'barq_state_v1' (offline cache)
-   + live sync to Supabase via the app_state bridge (js/config.js + backend/INTEGRATION.md stage 1) */
+   + live sync to Supabase via the app_state bridge (js/config.js + backend/INTEGRATION.md stage 1)
+   + reference data (geo / route_pricing / settings) from relational tables (stage 2, v34). */
 (function () {
   'use strict';
   const P = window.BARQ_PRICING, D = window.BARQ_DISPATCH, AI = window.BARQ_AI;
@@ -48,11 +49,16 @@
     /* v29: the shared blob carries a monotonically increasing sync revision
        (see the sync-integrity notes at the bridge). Older blobs default to 0. */
     if (typeof state.rev !== 'number' || !(state.rev >= 0)) state.rev = 0;
-    // Migration: official BARQ CliQ aliases provided by owner 2026-12-04 — fill only when empty/missing (admin edits are preserved)
+    /* v34 (Foundation Stage 2 — audit §14): the blob's geo/settings sections
+       are READ-IGNORED after cutover — the app reads geography, route
+       overrides and settings from the relational tables (REF, below) and
+       never writes the blob's settings/geoDistances either, so the blob
+       keeps its last v33 values untouched and a rollback to the v33 build
+       still works. The CliQ defaults below are therefore DELETED (the
+       platform aliases now live only in the admin-only settings table);
+       the other fills stay: they keep the blob self-consistent for a
+       rollback build, and S() still falls back to them pre-cutover. */
     if (!state.settings) state.settings = {};
-    if (!state.settings.cliqAlias) state.settings.cliqAlias = 'ALQUMANI';
-    if (!state.settings.cliqAliasAlt) state.settings.cliqAliasAlt = 'ALQUMANI1';
-    if (state.settings.cliqAccountName == null) state.settings.cliqAccountName = '';
     // Migration: distance-based pricing tiers (owner policy 2026-12-04) — fill defaults when missing, keep admin edits
     state.settings.distanceTiers = Object.assign({}, P.DEFAULT_SETTINGS.distanceTiers, state.settings.distanceTiers||{});
     // Migration: corrected payment model (owner, 2026-12-04) — payments carry a direction;
@@ -108,9 +114,12 @@
       if (u.driver.liveLocation===undefined) u.driver.liveLocation=null;
       if (u.driver.sharingLocation===undefined) u.driver.sharingLocation=false; });
     // Migration: official administrative hierarchy (v17, 2026-12-04) — admin distance
-    // overrides per locality live in state.geoDistances (pathKey -> km), synced like
-    // everything else; drivers gain localitiesServed (picked hierarchy localities
-    // for «إعدادات عملي») alongside the legacy zonesServed zone ids.
+    // overrides per locality live in state.geoDistances (pathKey -> km) in the
+    // v33 blob; v34 (Stage 2) reads/writes them in the geo_localities table
+    // instead and never touches this field — it is kept only so a rollback
+    // build still finds the shape it expects. Drivers gain localitiesServed
+    // (picked hierarchy localities for «إعدادات عملي») alongside the legacy
+    // zonesServed zone ids.
     if (!state.geoDistances || typeof state.geoDistances!=='object' || Array.isArray(state.geoDistances)) state.geoDistances = {};
     state.users.forEach(u=>{ if (u.driver && !Array.isArray(u.driver.localitiesServed)) u.driver.localitiesServed=[]; });
     // Migration: loyalty points (owner v23 package, 2026-12-05) — settings knobs
@@ -118,11 +127,11 @@
     // every user gains a pointsBalance of 0 (a DEFAULT, not an award — seed/demo
     // accounts are NOT retroactively granted welcome points; the +welcome award
     // happens only inside A.register). The points history lives in state.pointsLog.
-    if (state.settings.welcomePoints===undefined) state.settings.welcomePoints = P.DEFAULT_SETTINGS.welcomePoints;
-    if (state.settings.pointsPerTrip===undefined) state.settings.pointsPerTrip = P.DEFAULT_SETTINGS.pointsPerTrip;
+    if (S().welcomePoints===undefined) S().welcomePoints = P.DEFAULT_SETTINGS.welcomePoints;
+    if (S().pointsPerTrip===undefined) S().pointsPerTrip = P.DEFAULT_SETTINGS.pointsPerTrip;
     // Migration: departure-board viability threshold (v25) — default from the
     // pricing defaults ONLY when missing (admin edits preserved).
-    if (state.settings.viabilityMinSeats===undefined) state.settings.viabilityMinSeats = P.DEFAULT_SETTINGS.viabilityMinSeats;
+    if (S().viabilityMinSeats===undefined) S().viabilityMinSeats = P.DEFAULT_SETTINGS.viabilityMinSeats;
     state.users.forEach(u=>{ if (u.pointsBalance===undefined) u.pointsBalance = 0; });
     // Migration: profile-screen fields (v25) — personal photo + date of birth +
     // gender live on the user record; empty string = «غير مضاف» on the screen.
@@ -143,10 +152,21 @@
      Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
              (driver.driverCliqAlias). The DRIVER confirms CliQ receipt on his own screen.
      Flow B: the DRIVER settles platform dues (commissions + subscriptions) to the
-             PLATFORM CliQ (settings.cliqAlias / cliqAliasAlt) — shown ONLY to drivers/admin.
-     platformCliqText() must NEVER be rendered on a passenger-facing screen. */
+             PLATFORM CliQ (settings.cliq_alias / cliq_alias_alt) — shown ONLY to drivers/admin.
+     platformCliqText() must NEVER be rendered on a passenger-facing screen.
+     v34 (Stage 2): the aliases come from the admin-only settings TABLE
+     (REF.adminSettings, loaded lazily) — NEVER from the blob's settings
+     object, which no longer carries them after cutover. */
   function platformCliqText(){
-    const alias = (state.settings.cliqAlias||'').trim(), alt = (state.settings.cliqAliasAlt||'').trim(), name = (state.settings.cliqAccountName||'').trim();
+    const a = REF.adminSettings;
+    if (!a){
+      /* Admin-only row, not loaded yet: kick off a lazy load (the dues /
+         admin screens re-render when it arrives). Never fall back to the
+         blob — the aliases do not live there any more. */
+      if (authSession && (isAdmin() || (me() && me().driver))) loadAdminSettings();
+      return 'CliQ الإدارة / المنصة — لتحويل مستحقات السائقين: (لم يُدخل بعد — تواصل مع الإدارة)';
+    }
+    const alias = String(a.cliq_alias || '').trim(), alt = String(a.cliq_alias_alt || '').trim(), name = String(a.cliq_account_name || '').trim();
     if (!alias && !alt) return 'CliQ الإدارة / المنصة — لتحويل مستحقات السائقين: (لم يُدخل بعد — تواصل مع الإدارة)';
     const targets = [alias, alt].filter(Boolean).join(' أو ');
     return `CliQ الإدارة / المنصة — لتحويل مستحقات السائقين: ${targets}${name ? ' (اسم الحساب: '+name+')' : ''}`;
@@ -338,15 +358,21 @@
   }
   /* Refresh the access token. A server rejection (revoked/expired refresh
      token) clears the stored session; a network failure keeps it (the
-     device may simply be offline — the cached session is retried later). */
+     device may simply be offline — the cached session is retried later).
+     v34: SINGLE-FLIGHT — parallel callers (the boot pull + the six
+     reference-data loads) share one refresh grant instead of racing six. */
+  let authRefreshPromise = null;
   function authRefresh(){
+    if (authRefreshPromise) return authRefreshPromise;
     if (!authSession || !authSession.refresh_token) return Promise.resolve(false);
-    return fetch(authUrl('/token?grant_type=refresh_token'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ refresh_token: authSession.refresh_token }) })
+    authRefreshPromise = fetch(authUrl('/token?grant_type=refresh_token'), { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ refresh_token: authSession.refresh_token }) })
       .then(async r => { if (!r.ok){ storeAuthSession(null); return false; }
         const s = sessionFromAuthResponse(await r.json().catch(() => null));
         if (!s){ storeAuthSession(null); return false; }
         storeAuthSession(s); return true; })
       .catch(() => false);
+    authRefreshPromise.finally(() => { authRefreshPromise = null; });
+    return authRefreshPromise;
   }
   function authEnsureFresh(){
     if (!authSession) return Promise.resolve(false);
@@ -377,6 +403,147 @@
   }
   function sbPullState(){
     return sbRpc('pull_state', {}).then(rows => (rows && rows[0]) ? rows[0] : null);
+  }
+  /* ----- Foundation Stage 2 (v34 — audit §14): reference data out of the blob -----
+     Geography (geo_govs/liwas/areas/localities), route_pricing and settings
+     now live in relational tables (backend/stage2-reference-data.sql). The
+     blob's geo/settings sections are READ-IGNORED after cutover: pricing and
+     display read REF (below), and the admin editors write the tables via
+     authenticated REST — the blob's settings/geoDistances are never read or
+     written by v34, so a rollback to the v33 build still works from them.
+     Settings reach the app through TWO channels, by design (audit B4):
+       public_config VIEW — every non-CliQ knob, readable by any signed-in
+         user; S() returns it and it is what all pricing/display code uses.
+       settings TABLE — the FULL row incl. the platform CliQ aliases, RLS
+         readable by admin + approved drivers (the dues screen needs them)
+         and writable by admin only; loaded lazily (loadAdminSettings) and
+         used ONLY by platformCliqText() (driver dues + admin payments
+         screens) and the admin settings form. No other code path reads a
+         CliQ alias.
+     A failed load (Stage 2 SQL not run yet, offline) leaves REF unloaded
+     and the app falls back to the bundled BARQ_GEO + blob settings EXACTLY
+     as v33 behaved — never a crash, never a half load; the admin editors
+     then keep their legacy blob write as a pre-cutover fallback. */
+  let REF = { loaded:false, settings:null, geo:null, routeOverrides:{}, adminSettings:null, adminLoaded:false, _promise:null, _adminPromise:null };
+  /* Public settings accessor — every pricing/display read goes through S(),
+     never through state.settings directly (except the pre-cutover fallback
+     inside S() itself and the legacy admin-editor fallback). */
+  function S(){ return (REF.loaded && REF.settings) ? REF.settings : state.settings; }
+  /* Authenticated REST call with the v33 401-refresh-and-retry behaviour.
+     path is the PostgREST path after /rest/v1/ (query string included). */
+  function sbRest(method, path, body, extra){
+    if (!CFG || !authSession) return Promise.reject(new Error('no auth session'));
+    const call = () => fetch(CFG.supabaseUrl + '/rest/v1/' + path, { method, headers: sbHeaders(extra), body: body === undefined ? undefined : JSON.stringify(body) });
+    return authEnsureFresh().then(ok => { if (!ok && !authSession) throw new Error('no auth session'); return call(); })
+      .then(r => { if (r.status === 401) return authRefresh().then(ok2 => { if (!ok2) throw new Error('REST ' + path + ' 401'); return call(); }); return r; })
+      .then(async r => { if (!r.ok) throw new Error('REST ' + path + ' ' + r.status); const j = await r.json().catch(() => null); return j; });
+  }
+  /* One public_config row (snake_case, no CliQ columns by construction of
+     the view) -> the camelCase settings shape pricing.js expects. */
+  function publicConfigToSettings(row){
+    if (!row) return null;
+    return {
+      baseFare: Number(row.base_fare), subzoneSurcharge: Number(row.subzone_surcharge),
+      outsideSurcharge: Number(row.outside_surcharge), geoMode: row.geo_mode,
+      commissionPerPassenger: Number(row.commission_per_passenger),
+      commissionPerParcel: Number(row.commission_per_parcel),
+      commissionCollection: row.commission_collection,
+      subscriptionPrice: Number(row.subscription_price),
+      welcomePoints: Number(row.welcome_points), pointsPerTrip: Number(row.points_per_trip),
+      viabilityMinSeats: Number(row.viability_min_seats),
+      parcelSizeFactors: row.parcel_size_factors || { small:1, medium:1.5, large:2.25 },
+      distanceTiers: row.distance_tiers || {},
+      routeOverrides: {}
+    };
+  }
+  /* Rebuild the BARQ_GEO shape (governorates tree + flat[] + areaKm /
+     localityKm + centreByGov) from the four geo tables, in hierarchy order
+     (gov -> liwa -> area -> locality, by id). Flat items carry the v34
+     extras the admin distance editor needs: the locality row id, seedKm
+     (the original estimate) and estimated (false = admin-set distance). */
+  function buildGeoFromTables(govs, liwas, areas, localities){
+    const liwasByGov = {}, areasByLiwa = {}, locsByArea = {};
+    liwas.forEach(l => { (liwasByGov[l.gov_id] = liwasByGov[l.gov_id] || []).push(l); });
+    areas.forEach(a => { (areasByLiwa[a.liwa_id] = areasByLiwa[a.liwa_id] || []).push(a); });
+    localities.forEach(x => { (locsByArea[x.area_id] = locsByArea[x.area_id] || []).push(x); });
+    const govById = {}; govs.forEach(g => { govById[g.id] = g; });
+    const liwaById = {}; liwas.forEach(l => { liwaById[l.id] = l; });
+    const areaById = {}; areas.forEach(a => { areaById[a.id] = a; });
+    const centreByGov = {};
+    govs.forEach(g => { centreByGov[g.name] = { id: g.center_id, name: g.center_name }; });
+    const governorates = govs.map(g => ({
+      name: g.name, center: g.center_name,
+      liwas: (liwasByGov[g.id] || []).map(l => ({
+        name: l.name,
+        areas: (areasByLiwa[l.id] || []).map(a => ({
+          name: a.name,
+          localities: (locsByArea[a.id] || []).map(x => x.name)
+        }))
+      }))
+    }));
+    const flat = [], areaKm = {}, localityKm = {};
+    localities.forEach(x => {
+      const a = areaById[x.area_id], l = a && liwaById[a.liwa_id], g = l && govById[l.gov_id];
+      if (!a || !l || !g) return;
+      const key = [g.name, l.name, a.name, x.name].join('|');
+      const km = Number(x.distance_km);
+      flat.push({ key, gov: g.name, liwa: l.name, area: a.name, locality: x.name,
+                  km, ref: x.ref_centre_name, refId: x.ref_centre_id,
+                  id: x.id, seedKm: Number(x.seed_km), estimated: !!x.distance_estimated });
+      localityKm[key] = km;
+      const areaKey = [g.name, l.name, a.name].join('|');
+      if (areaKm[areaKey] == null) areaKm[areaKey] = km;
+    });
+    return { governorates, centreByGov, ramthaRef: { id: 'ramtha', name: 'الرمثا' },
+             areaKm, localityKm, flat };
+  }
+  /* Load the reference tables (public config + geo + route overrides) with
+     the signed-in user's JWT. On success window.BARQ_GEO is REPLACED by the
+     table-built hierarchy, so every geo helper below reads table data
+     without further changes. On ANY failure the promise resolves false and
+     REF stays unloaded (v33 fallback) — the caller never awaits a rejection. */
+  function loadReferenceData(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF._promise) return REF._promise;
+    REF._promise = Promise.all([
+      sbRest('GET', 'public_config?select=*'),
+      sbRest('GET', 'geo_govs?select=*&order=id'),
+      sbRest('GET', 'geo_liwas?select=*&order=id'),
+      sbRest('GET', 'geo_areas?select=*&order=id'),
+      sbRest('GET', 'geo_localities?select=*&order=id&limit=1000'),
+      sbRest('GET', 'route_pricing?select=from_center,to_center,base_fare&order=from_center&order=to_center')
+    ]).then(([cfgRows, govs, liwas, areas, locs, routes]) => {
+      const cfg = Array.isArray(cfgRows) ? cfgRows[0] : null;
+      if (!cfg || !Array.isArray(govs) || !govs.length || !Array.isArray(locs) || !locs.length)
+        throw new Error('reference data empty');
+      const settings = publicConfigToSettings(cfg);
+      const overrides = {};
+      (routes || []).forEach(r => { overrides[r.from_center + '|' + r.to_center] = Number(r.base_fare); });
+      settings.routeOverrides = overrides;
+      REF.settings = settings;
+      REF.routeOverrides = overrides;
+      REF.geo = buildGeoFromTables(govs, liwas, areas, locs);
+      window.BARQ_GEO = REF.geo;
+      REF.loaded = true;
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF._promise = null; return false; });
+    return REF._promise;
+  }
+  /* Lazy load of the FULL settings row (RLS: admin + approved drivers) — the
+     only read of the CliQ aliases anywhere in the app. Re-renders on arrival
+     so the dues / admin screens that triggered it show the aliases. */
+  function loadAdminSettings(){
+    if (!CFG || !authSession) return Promise.resolve(null);
+    if (REF.adminLoaded) return Promise.resolve(REF.adminSettings);
+    if (REF._adminPromise) return REF._adminPromise;
+    REF._adminPromise = sbRest('GET', 'settings?select=*&id=eq.1').then(rows => {
+      const row = Array.isArray(rows) ? rows[0] : null;
+      REF.adminSettings = row || null; REF.adminLoaded = true; REF._adminPromise = null;
+      try { render(); } catch(e){}
+      return REF.adminSettings;
+    }).catch(() => { REF._adminPromise = null; return null; });
+    return REF._adminPromise;
   }
   /* Record the remote revision an adopted/written row represents, so the next
      PATCH is based on exactly it. */
@@ -477,6 +644,7 @@
     if (!CFG) { syncMode = 'live'; return; }
     if (!authSession) { syncMode = 'local'; return; }
     syncMode = 'booting';
+    loadReferenceData(); // v34: reference tables load alongside the boot pull (same JWT; failure = v33 fallback)
     sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) {
@@ -500,6 +668,7 @@
      seed-pushed from the local state instead. */
   function syncAdoptRemote(){
     syncMode = 'booting';
+    loadReferenceData(); // v34: re-base the reference tables on the new session too
     return sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
@@ -595,11 +764,14 @@
   }
   function zoneById(id){ return state.zones.find(z=>z.id===id); }
   function zoneName(id){ const z=zoneById(id); return z?z.name:'—'; }
-  /* ---------- Official administrative hierarchy (v17, 2026-12-04) ----------
+  /* ---------- Official administrative hierarchy (v17, 2026-12-04; tables in v34) ----------
      js/geo-data.js (window.BARQ_GEO, generated from data/geo-hierarchy.json —
      نظام التقسيمات الإدارية 2000) ships the tree: محافظة ← لواء ← منطقة ←
      حي/تجمع سكني. A locality's identity is its PATH KEY "gov|liwa|area|locality".
-     When BARQ_GEO is absent (e.g. a test harness that never loaded the data
+     v34 (Stage 2): after loadReferenceData() succeeds, window.BARQ_GEO is the
+     SAME shape rebuilt from the geo_* tables (distance_km per locality, with
+     the blob's old geoDistances overrides absorbed at seed time) — every
+     helper below then reads table data unchanged. When BARQ_GEO is absent (e.g. a test harness that never loaded the data
      file, or a failed asset load), geoOn() is false and the booking/parcel
      forms fall back to the legacy flat zone selects — pricing and storage then
      behave exactly as before v17. */
@@ -627,15 +799,30 @@
     const f = (G.flat||[]).find(x=>x.key===key);
     return f && f.km!=null ? Number(f.km) : null;
   }
-  /* Effective distance for pricing/display: the ADMIN override in the synced
-     state (state.geoDistances) wins; otherwise the seeded estimate. */
+  /* Effective distance for pricing/display. v34 (Stage 2): after cutover
+     the distance comes from the geo_localities TABLE (REF.geo.flat — the
+     blob's geoDistances overrides were absorbed into distance_km at seed
+     time, and later admin edits write the table, not the blob). Before
+     cutover (REF not loaded) the legacy path applies unchanged. */
   function geoDistanceKm(key){
     if (!key) return null;
+    if (REF.loaded){
+      const f = (REF.geo.flat || []).find(x => x.key === key);
+      return f && f.km != null ? Number(f.km) : null;
+    }
     const ov = state.geoDistances ? state.geoDistances[key] : null;
     if (ov!=null && ov!=='' && !isNaN(Number(ov))) return Number(ov);
     return geoDefaultKm(key);
   }
-  function geoIsOverridden(key){ return !!(key && state.geoDistances && state.geoDistances[key]!=null); }
+  /* v34: «معدّلة من الإدارة» now means the table row is NOT an estimate
+     (distance_estimated = false); pre-cutover it means a blob override. */
+  function geoIsOverridden(key){
+    if (REF.loaded){
+      const f = (REF.geo.flat || []).find(x => x.key === key);
+      return !!(f && f.estimated === false);
+    }
+    return !!(key && state.geoDistances && state.geoDistances[key]!=null);
+  }
   /* A pricing "zone" built from a locality path: distance only, no explicit
      surcharge — the EXISTING distance-tier engine (pricing.js zoneCharge)
      derives +0/+1/+2/custom from it, exactly like a stored zone distance. */
@@ -861,7 +1048,7 @@
     ${sosBtns(b)}</td></tr>`;
   }
   function tierLabel(t){ return ({base:'أساسي (حتى 7 كم — +0)',sub:'فرعي (حتى 15 كم — +1)',outer:'خارجي (حتى 30 كم — +2)',custom:'تقديري (أكثر من 30 كم — عرض سعر من الإدارة)'}[t]||'—'); }
-  function zoneTier(z){ if(!z) return null; const c=P.zoneCharge(z, state.settings); return c.source==='distance' ? c.tier : (z.type==='subzone'?'sub':z.type==='outside'?'outer':'base'); }
+  function zoneTier(z){ if(!z) return null; const c=P.zoneCharge(z, S()); return c.source==='distance' ? c.tier : (z.type==='subzone'?'sub':z.type==='outside'?'outer':'base'); }
   function subDaysLeft(sub){ if(!sub) return null; return Math.ceil((new Date(sub.end)-new Date())/86400000); }
   function subActive(sub){ return !!sub && subDaysLeft(sub) >= 0 && sub.status==='active'; }
 
@@ -918,8 +1105,8 @@
     const existing = state.commissions.find(c=>c.kind===kind && c.refId===refId);
     if (existing) return existing.amount; // already accrued for this ref — never twice
     const n = kind==='parcel' ? 1 : Math.max(1, parseInt(count, 10) || 1);
-    const amount = P.commissionFor(kind==='parcel'?'parcel':'passenger', n, state.settings);
-    state.commissions.unshift({ id:uid('commission'), kind, refId, driverId, amount, collection:state.settings.commissionCollection, at:nowISO() });
+    const amount = P.commissionFor(kind==='parcel'?'parcel':'passenger', n, S());
+    state.commissions.unshift({ id:uid('commission'), kind, refId, driverId, amount, collection:S().commissionCollection, at:nowISO() });
     return amount;
   }
   /* Return a booking's seats to its published trip (shared by cancelBooking
@@ -947,7 +1134,7 @@
     const cur = u.driver.subscription;
     const base = cur ? new Date(Math.max(new Date(cur.end), new Date())) : new Date();
     const end = new Date(base); end.setMonth(end.getMonth()+1);
-    u.driver.subscription = { start: cur ? cur.start : new Date().toISOString().slice(0,10), end: end.toISOString().slice(0,10), price: state.settings.subscriptionPrice, founding: false, status: 'active' };
+    u.driver.subscription = { start: cur ? cur.start : new Date().toISOString().slice(0,10), end: end.toISOString().slice(0,10), price: S().subscriptionPrice, founding: false, status: 'active' };
   }
   /* ---------- Form-state preservation (bugfix: price preview must never lose typed values) ----------
      render() rebuilds the whole view from scratch, so the booking/parcel forms keep
@@ -1008,19 +1195,19 @@
   /* ---------- Booking pricing (v26: division distance is THE method) ----------
      The map is for trip TRACKING only (owner's v26 order): booking pricing
      never measures anything. A complete cascade path prices from the pickup
-     LOCALITY's distance (admin override in state.geoDistances, else the
-     seeded تقديرية estimate) through the same tier engine; the legacy zone
-     objects are the fallback for path-less submissions. The summary gains
-     ONE detail line naming the distance source. */
+     LOCALITY's distance (geo_localities.distance_km — an admin override in
+     the table, else the seeded تقديرية estimate) through the same tier
+     engine; the legacy zone objects are the fallback for path-less
+     submissions. The summary gains ONE detail line naming the distance source. */
   function priceForBooking(values, route, pz, dz){
     let zone = pz, dzone = dz, usedPathKm = null;
-    // v17: a complete cascade path prices from the LOCALITY's distance (admin
-    // override in state.geoDistances, else the seeded تقديرية estimate) through
+    // v17/v34: a complete cascade path prices from the LOCALITY's distance
+    // (geo_localities table, else the seeded تقديرية estimate) through
     // the same tier engine — the legacy zone objects are only the fallback.
     if (values && values.pickupPathKey){ zone = localityZone(values.pickupPathKey); usedPathKm = zone ? zone.distanceKm : null; }
     if (values && values.deliveryPathKey){ dzone = localityZone(values.deliveryPathKey); }
     const price = P.computeTripPrice({ fromId:route.fromId, toId:route.toId, seats:route.seats,
-      pickupZone:zone, dropoffZone:dzone, settings:state.settings });
+      pickupZone:zone, dropoffZone:dzone, settings:S() });
     if (Array.isArray(price.breakdown)){
       if (usedPathKm!=null){
         price.breakdown = price.breakdown.concat([`المسافة من المركز: ${usedPathKm} كم — حسب التقسيم الإداري`]);
@@ -1173,7 +1360,7 @@
       if (isNew) {
         // Loyalty (v23): the welcome award happens ONLY here — the register flow.
         // Seed/demo/pre-existing accounts never receive it retroactively.
-        const wp = Number(state.settings.welcomePoints)||0;
+        const wp = Number(S().welcomePoints)||0;
         if (wp>0) awardPoints(u.id, wp, 'نقاط ترحيبية', null);
         audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:''));
       }
@@ -1707,7 +1894,7 @@
       const seats=parseInt(input?input.value:'1',10);
       const check=P.canBookSeats(t, seats);
       if (!check.ok){ alert('لا يمكن إتمام الحجز: '+check.reason); return; }
-      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings });
+      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() });
       ui.tripConfirm[tripId]={ seats, total:price.total };
       // v28: step 2 moved to the full-screen «أكّد التفاصيل» confirmation
       // screen (map + bottom sheet) — the draft carries the SAME computed
@@ -1726,7 +1913,7 @@
       const check=P.canBookSeats(t, conf.seats); // re-validate: seats may have been taken since step 1
       if (!check.ok){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: '+check.reason); render(); return; }
       const seats=conf.seats;
-      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings });
+      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() });
       // v28: the payment method chosen on the confirmation screen. كاش (the
       // default) creates EXACTLY the historical record; كليك mirrors the
       // submitBook CliQ handling (pending_driver_confirmation + ONE payment
@@ -1840,9 +2027,9 @@
       syncBookingPaymentRecord(b);
       // Loyalty (v23): +pointsPerTrip to the PASSENGER, exactly once per booking
       // (awardPoints guards by refId). Parcels never earn trip points.
-      const tp = Number(state.settings.pointsPerTrip)||0;
+      const tp = Number(S().pointsPerTrip)||0;
       if (tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id);
-      audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${state.settings.commissionPerPassenger} د.أ)`); save(); render(); },
+      audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render(); },
     /* Payment handshake — PASSENGER side (v23): «تم الدفع». The passenger states
        he handed/transferred the fare (cash in hand, or CliQ to the driver's own
        alias). Sets paymentPassengerMarkedAt and moves the booking to
@@ -1908,7 +2095,7 @@
        One pending declaration at a time. */
     renewSub(){ const u=me(); if(!u || !u.driver) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; }
-      const s=state.settings;
+      const s=S();
       const pending = state.payments.find(p=>p.kind==='subscription' && p.refId===u.id && p.status==='pending_admin_confirmation');
       if (pending){ alert('لديك إعلان تجديد اشتراك بانتظار تأكيد الإدارة — لن يُفعَّل التجديد حتى تؤكد الإدارة استلام التحويل'); return; }
       addPayment('subscription', u.id, s.subscriptionPrice, 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
@@ -1933,7 +2120,7 @@
     previewParcel(){
       const cur = captureParcelForm(); // capture FIRST — render() restores from ui.parcelForm, text fields included
       ui.parcelPrice = P.computeParcelPrice({ fromId:cur.fromId, toId:cur.toId, size:cur.size,
-        weightKg:parseFloat(cur.weightKg)||0, settings:state.settings });
+        weightKg:parseFloat(cur.weightKg)||0, settings:S() });
       render();
     },
     submitParcel(ev){ ev.preventDefault(); const f=ev.target, u=me();
@@ -1946,7 +2133,7 @@
       if (f.ackProhibited && !f.ackProhibited.checked){ alert('⛔ يجب الإقرار بأن الأمانة لا تحتوي أي مواد ممنوعة قبل إرسال الطلب'); return; }
       if (f.fromId.value===f.toId.value){ alert('اختر وجهة مختلفة'); return; }
       // Final price ALWAYS computed here from the actual submitted values — preview is advisory only.
-      const price = P.computeParcelPrice({ fromId:f.fromId.value, toId:f.toId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0, settings:state.settings });
+      const price = P.computeParcelPrice({ fromId:f.fromId.value, toId:f.toId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0, settings:S() });
       ui.parcelPrice=null;
       const code = String(Math.floor(1000+Math.random()*9000));
       const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (attachParcelPhoto)
@@ -2124,7 +2311,7 @@
          Founder periods granted BEFORE this change (seed/test data) are
          historical records and are never rewritten. */
       if (ok) u.driver.accepting = true;
-      notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+state.settings.subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
+      notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
       audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
     },
     /* Admin-granted free month (v28, owner order): the ONLY way a free month
@@ -2178,23 +2365,45 @@
     geoEditZone(id){ if (me().role!=='admin') return; ui.editZone=id; render(); },
     geoEditCenter(id){ if (me().role!=='admin') return; ui.editCenter=id; render(); },
     /* v17 hierarchy distances: admin overrides ONE locality's distance (km from
-       its reference centre). The override lands in the SYNCED state
-       (state.geoDistances[pathKey]) so it prices consistently on every device;
-       clearing it returns the locality to the seeded «تقديرية» estimate.
+       its reference centre). v34 (Stage 2): the override writes the
+       geo_localities TABLE (distance_km + distance_estimated=false) and the
+       in-memory REF row — the blob's state.geoDistances is never touched
+       after cutover; clearing it restores the seeded estimate (seed_km).
        The locality is addressed by its index in BARQ_GEO.flat (render order). */
     geoDistSave(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل مسافات التقسيم الإداري للمدير فقط'); return; }
       const item = geoOn() ? (window.BARQ_GEO.flat||[])[idx] : null; if (!item) return;
       const input = document.getElementById('gd-in-'+idx);
       const v = parseFloat(input ? input.value : '');
       if (isNaN(v) || v<0){ alert('أدخل مسافة صحيحة (كم) — صفر أو أكثر'); return; }
+      const auditText = `تعديل مسافة محلية (التقسيم الإداري): ${item.locality} — ${item.area} ← ${item.liwa} ← ${item.gov} = ${v} كم من ${item.ref} (كانت تقديرية: ${item.km} كم)`;
+      if (REF.loaded && item.id != null){
+        sbRest('PATCH', 'geo_localities?id=eq.' + item.id, { distance_km: v, distance_estimated: false })
+          .then(() => { item.km = v; item.estimated = false;
+            if (REF.geo && REF.geo.localityKm) REF.geo.localityKm[item.key] = v;
+            audit(me().name, auditText); save(); render(); })
+          .catch(() => { alert('تعذّر حفظ المسافة في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
+        return;
+      }
+      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
       if (!state.geoDistances) state.geoDistances = {};
       state.geoDistances[item.key] = v;
-      audit(me().name, `تعديل مسافة محلية (التقسيم الإداري): ${item.locality} — ${item.area} ← ${item.liwa} ← ${item.gov} = ${v} كم من ${item.ref} (كانت تقديرية: ${item.km} كم)`);
+      audit(me().name, auditText);
       save(); render(); },
     geoDistReset(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل مسافات التقسيم الإداري للمدير فقط'); return; }
       const item = geoOn() ? (window.BARQ_GEO.flat||[])[idx] : null; if (!item) return;
+      const auditText = `إعادة مسافة محلية للتقديرية: ${item.locality} — ${item.gov} (${item.km} كم)`;
+      if (REF.loaded && item.id != null){
+        const seedKm = (item.seedKm != null) ? item.seedKm : item.km;
+        sbRest('PATCH', 'geo_localities?id=eq.' + item.id, { distance_km: seedKm, distance_estimated: true })
+          .then(() => { item.km = seedKm; item.estimated = true;
+            if (REF.geo && REF.geo.localityKm) REF.geo.localityKm[item.key] = seedKm;
+            audit(me().name, auditText); save(); render(); })
+          .catch(() => { alert('تعذّر إعادة المسافة للتقديرية في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
+        return;
+      }
+      // Pre-cutover fallback: legacy blob delete.
       if (state.geoDistances) delete state.geoDistances[item.key];
-      audit(me().name, `إعادة مسافة محلية للتقديرية: ${item.locality} — ${item.gov} (${item.km} كم)`);
+      audit(me().name, auditText);
       save(); render(); },
     /* One-click activate/deactivate for centers and zones (admin only, audit-logged, synced) */
     geoToggleActive(kind, id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; }
@@ -2202,15 +2411,30 @@
       else { const z=state.zones.find(x=>x.id===id); if(!z) return; z.active=!z.active; audit(me().name, `${z.active?'تفعيل':'تعطيل'} منطقة: ${z.name}`); }
       save(); render();
     },
-    /* Route pricing editor: per-pair base-fare override, stored in settings.routeOverrides
-       (the map js/pricing.js getRouteFare consults BEFORE the default base fare; direction-insensitive) */
+    /* Route pricing editor: per-pair base-fare override. v34 (Stage 2): the
+       override lives in the route_pricing TABLE (the map pricing.js
+       getRouteFare consults is REF.settings.routeOverrides, built from that
+       table; direction-insensitive as before). The blob's
+       settings.routeOverrides is never touched after cutover. */
     routeOverrideSave(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
       const f=ev.target, from=f.rFrom.value, to=f.rTo.value, fare=parseFloat(f.rFare.value);
       if (from===to){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
       if (isNaN(fare) || fare<0){ alert('أدخل أجرة صحيحة'); return; }
+      const auditText = `حفظ تجاوز أجرة مسار: ${centerName(from)} ← ${centerName(to)} = ${P.round2(fare)} د.أ`;
+      if (REF.loaded){
+        sbRest('POST', 'route_pricing?on_conflict=from_center,to_center',
+          { from_center: from, to_center: to, base_fare: P.round2(fare), set_by: (me() && me().name) || 'admin', set_at: new Date().toISOString() },
+          { Prefer: 'resolution=merge-duplicates, return=representation' })
+          .then(() => { REF.routeOverrides[from + '|' + to] = P.round2(fare);
+            if (REF.settings) REF.settings.routeOverrides = Object.assign({}, REF.routeOverrides);
+            audit(me().name, auditText); save(); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
+          .catch(() => { alert('تعذّر حفظ تجاوز المسار في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
+        return;
+      }
+      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
       if (!state.settings.routeOverrides) state.settings.routeOverrides={};
       state.settings.routeOverrides[from+'|'+to]=P.round2(fare);
-      audit(me().name, `حفظ تجاوز أجرة مسار: ${centerName(from)} ← ${centerName(to)} = ${P.round2(fare)} د.أ`);
+      audit(me().name, auditText);
       save(); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.');
     },
     routeOverrideDelete(key){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
@@ -2220,6 +2444,16 @@
       const armKey='route:'+key;
       if (!ui.armed[armKey]){ ui.armed[armKey]=true; render(); return; }
       delete ui.armed[armKey];
+      if (REF.loaded){
+        const ab = key.split('|');
+        sbRest('DELETE', 'route_pricing?from_center=eq.' + encodeURIComponent(ab[0]) + '&to_center=eq.' + encodeURIComponent(ab[1]))
+          .then(() => { delete REF.routeOverrides[key];
+            if (REF.settings) delete REF.settings.routeOverrides[key];
+            audit(me().name, 'حذف تجاوز أجرة مسار: ' + key); save(); render(); })
+          .catch(() => { alert('تعذّر حذف تجاوز المسار من قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
+        return;
+      }
+      // Pre-cutover fallback: legacy blob delete.
       if (state.settings.routeOverrides) delete state.settings.routeOverrides[key];
       audit(me().name, 'حذف تجاوز أجرة مسار: '+key); save(); render();
     },
@@ -2245,6 +2479,47 @@
       // whole save like every other invalid field above.
       let vm=null;
       if (f.viabilityMinSeats){ vm=num('viabilityMinSeats'); if (vm===null || vm<1){ alert('الحد الأدنى لمقاعد تأكيد انطلاق الرحلة يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return; } }
+      /* v34 (Stage 2): after cutover the form writes the TABLES, not the
+         blob — the settings row (PATCH /settings?id=eq.1, CliQ columns
+         included: the table is admin-only) and route_pricing (upsert the
+         listed pairs, delete the ones removed from the textarea). The
+         in-memory REF is then re-loaded from the tables so the screen
+         shows exactly what the server holds. ANY REST failure aborts the
+         whole save — nothing is written to the blob any more. */
+      if (REF.loaded){
+        const payload = { base_fare: vals.baseFare, subzone_surcharge: vals.subzoneSurcharge,
+          outside_surcharge: vals.outsideSurcharge, geo_mode: f.geoMode.value,
+          commission_per_passenger: vals.commP, commission_per_parcel: vals.commPc,
+          commission_collection: f.commColl.value, subscription_price: vals.subPrice,
+          parcel_size_factors: { small: vals.fSmall, medium: vals.fMedium, large: vals.fLarge } };
+        if (tiers) payload.distance_tiers = tiers;
+        if (wp !== null) payload.welcome_points = Math.round(wp);
+        if (ptp !== null) payload.points_per_trip = Math.round(ptp);
+        if (vm !== null) payload.viability_min_seats = Math.round(vm);
+        if (f.cliqAlias) payload.cliq_alias = f.cliqAlias.value.trim();
+        if (f.cliqAliasAlt) payload.cliq_alias_alt = f.cliqAliasAlt.value.trim();
+        if (f.cliqAccountName) payload.cliq_account_name = f.cliqAccountName.value.trim();
+        const wanted = {};
+        (f.routeOverrides ? f.routeOverrides.value : '').split('\n').map(x => x.trim()).filter(Boolean)
+          .forEach(line => { const kv = line.split('='); if (kv[0] && kv[1]) wanted[kv[0].trim()] = parseFloat(kv[1]); });
+        const stale = Object.keys(REF.routeOverrides).filter(k => !(k in wanted));
+        const upserts = Object.entries(wanted).map(([k, v]) => { const ab = k.split('|');
+          return { from_center: ab[0], to_center: ab[1], base_fare: P.round2(v),
+                   set_by: (me() && me().name) || 'admin', set_at: new Date().toISOString() }; });
+        const auditText = 'تعديل إعدادات التسعير والعمولات والنقاط' +
+          (f.cliqAlias ? ' وبيانات CliQ (الأساسي: ' + (payload.cliq_alias || 'فارغ') + '، البديل: ' + (payload.cliq_alias_alt || 'فارغ') + ')' : '');
+        sbRest('PATCH', 'settings?id=eq.1', payload)
+          .then(() => Promise.all(upserts.map(r => sbRest('POST', 'route_pricing?on_conflict=from_center,to_center', r,
+            { Prefer: 'resolution=merge-duplicates, return=representation' }))))
+          .then(() => Promise.all(stale.map(k => { const ab = k.split('|');
+            return sbRest('DELETE', 'route_pricing?from_center=eq.' + encodeURIComponent(ab[0]) + '&to_center=eq.' + encodeURIComponent(ab[1])); })))
+          .then(() => { REF._promise = null; REF.loaded = false; return loadReferenceData(); })
+          .then(() => { REF.adminLoaded = false; REF.adminSettings = null; return loadAdminSettings(); })
+          .then(() => { audit(me().name, auditText); save(); render(); alert('تم حفظ الإعدادات. الأسعار الجديدة تطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
+          .catch(() => { alert('تعذّر إتمام حفظ الإعدادات في قاعدة البيانات — تحقق مما حُفظ من لوحة الإعدادات وأعد المحاولة.'); });
+        return;
+      }
+      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
       s.baseFare=vals.baseFare; s.subzoneSurcharge=vals.subzoneSurcharge; s.outsideSurcharge=vals.outsideSurcharge;
       if (tiers) s.distanceTiers=tiers;
       s.geoMode=f.geoMode.value; s.commissionPerPassenger=vals.commP; s.commissionPerParcel=vals.commPc;
@@ -2262,7 +2537,7 @@
     extendSub(userId){ if (!isAdmin()){ alert('صلاحية غير كافية: إدارة الاشتراكات لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
       applyPaidSubscription(userId);
-      addPayment('subscription', userId, state.settings.subscriptionPrice, 'cash', 'received');
+      addPayment('subscription', userId, S().subscriptionPrice, 'cash', 'received');
       audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
     },
     /* Admin confirms a DRIVER's dues CliQ transfer to the platform (driver -> platform flow only).
@@ -2433,6 +2708,21 @@
        to (null when signed out), and a manual start for tests. */
     auth: () => authSession ? { userId: authSession.user.id, email: authSession.user.email, expires_at: authSession.expires_at } : null,
     start: () => startSync(),
+    /* v34 (Stage 2): reference-data seam for tests — a deep copy of the
+       loaded public config / geo counts / route overrides, and the loaders. */
+    ref: () => ({
+      loaded: REF.loaded,
+      settings: REF.settings ? JSON.parse(JSON.stringify(REF.settings)) : null,
+      routeOverrides: Object.assign({}, REF.routeOverrides),
+      geoCounts: REF.geo ? { govs: REF.geo.governorates.length,
+        liwas: REF.geo.governorates.reduce((a,g)=>a+g.liwas.length,0),
+        areas: REF.geo.governorates.reduce((a,g)=>a+g.liwas.reduce((b,l)=>b+l.areas.length,0),0),
+        localities: (REF.geo.flat||[]).length } : null,
+      adminLoaded: REF.adminLoaded,
+      adminSettings: REF.adminSettings ? JSON.parse(JSON.stringify(REF.adminSettings)) : null
+    }),
+    loadRef: () => loadReferenceData(),
+    loadAdmin: () => loadAdminSettings(),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
@@ -2896,8 +3186,8 @@
      settings.viabilityMinSeats (default 2) — below it the card says
      «بانتظار اكتمال الحجز» instead of pretending certainty. Shared by the
      chat's matching-trip offer and the v26 results view. */
-  function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:state.settings }); }
-  function tripViable(t){ const min = Math.max(1, parseInt(state.settings.viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
+  function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() }); }
+  function tripViable(t){ const min = Math.max(1, parseInt(S().viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
   function boardUpcomingTrips(){ const today = nowISO().slice(0,10); return state.trips.filter(t=>t.status==='open' && String(t.datetime).slice(0,10) >= today); }
   /* Shared published-trip card (v25 board card): route, driver + rating,
      vehicle + plate, price per seat, seats-left + booking progress, the
@@ -3351,7 +3641,7 @@
   function pointsCardHtml(u){
     const hist = pointsHistory(u.id);
     return `<div class="card"><h2>⭐ نقاطي</h2>
-    <p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b> <span class="muted">(تُمنح +${Number(state.settings.welcomePoints)||0} عند التسجيل و+${Number(state.settings.pointsPerTrip)||0} عن كل رحلة مكتملة)</span></p>
+    <p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b> <span class="muted">(تُمنح +${Number(S().welcomePoints)||0} عند التسجيل و+${Number(S().pointsPerTrip)||0} عن كل رحلة مكتملة)</span></p>
     ${hist.length?hist.map(e=>`<p><span class="badge ${e.delta>=0?'ok':'warn'}">${e.delta>=0?'+':''}${e.delta}</span> ${esc(e.reason)} <span class="muted">${esc(String(e.at).replace('T',' '))}</span></p>`).join(''):'<p class="muted">لا حركات نقاط بعد — أكمل رحلتك الأولى لتبدأ الجمع</p>'}</div>`;
   }
   function myBookings(u){
@@ -3557,7 +3847,7 @@
     <p>💰 إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
     <p>تسوية دفعات الرحلات المكتملة: مُسوّاة (أكّدتَ استلامها): <b>${settledSum.toFixed(2)} د.أ</b> — بانتظار تأكيد استلامك: <b>${pendingSum.toFixed(2)} د.أ</b> <span class="muted">(لا تُحتسب الدفعة مُسوّاة إلا بعد موافقتك على الاستلام)</span></p>
     <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — سُوّي فعلاً (حوّلتَ وأكّدت الإدارة): ${driverDuesDeclared(u.id).toFixed(2)} د.أ${driverDuesPending(u.id)>0?` — بانتظار تأكيد الإدارة: ${driverDuesPending(u.id).toFixed(2)} د.أ (لا تُخصم من مستحقاتك حتى تُؤكَّد)`:''} — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
-    <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')+(d.subscription.adminGrant?' — 🎁 هذه الفترة منحة إدارة مجانية':'')):'لا اشتراك بعد'} (الاشتراك ${state.settings.subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
+    <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')+(d.subscription.adminGrant?' — 🎁 هذه الفترة منحة إدارة مجانية':'')):'لا اشتراك بعد'} (الاشتراك ${S().subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p>
     ${state.payments.filter(p=>p.kind==='subscription'&&p.refId===u.id).slice(0,6).map(p=>p.status==='granted'
       ? `<p><span class="badge ok">🎁 منحة إدارة</span> شهر مجاني من الإدارة — ${esc(String(p.at).replace('T',' '))} — بلا أي مبلغ مستحق</p>`
       : `<p><span class="badge">اشتراك</span> ${p.amount} د.أ — ${esc(String(p.at).replace('T',' '))}${p.status==='pending_admin_confirmation'?' — <span class="badge warn">بانتظار تأكيد الإدارة (لم يُفعَّل بعد)</span>':p.status==='rejected'?' — <span class="badge bad">رُفض من الإدارة</span>':p.status==='confirmed'?' — <span class="badge ok">مؤكد من الإدارة</span>':''}</p>`).join('')}
@@ -3766,14 +4056,15 @@
     <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div>`; }
   /* v17: official-hierarchy tree browser for the admin geo tab — محافظة ← لواء
      ← منطقة ← حي/تجمع, each locality with its effective distance (admin override
-     from state.geoDistances, else the seeded estimate badged «تقديرية»). Rows are
+     in the geo_localities table — distance_estimated=false — else the seeded
+     estimate badged «تقديرية»). Rows are
      addressed by BARQ_GEO.flat index (A.geoDistSave / A.geoDistReset). Rendered
      inside nested <details> so the 702 localities stay light until opened. */
   function geoTreeHtml(canEdit){
     const flat = (window.BARQ_GEO && window.BARQ_GEO.flat) || [];
     if (!flat.length) return '';
     let h = `<div class="card"><h2>🌳 التقسيم الإداري الرسمي — محافظة ← لواء ← منطقة ← حي/تجمع سكني</h2>
-    <p class="muted">المصدر: نظام التقسيمات الإدارية رقم 46 لسنة 2000 (وزارة الداخلية). المسافة من المركز المرجعي للمحافظة (الرمثا تُقاس من مركز الرمثا). الشارة «تقديرية» تعني أن المسافة من البيانات الأولية المقدّرة — تعديل المدير يُحفظ في بيانات التطبيق المتزامنة ويُستخدم فوراً في تسعير الحجوزات الجديدة.</p>`;
+    <p class="muted">المصدر: نظام التقسيمات الإدارية رقم 46 لسنة 2000 (وزارة الداخلية). المسافة من المركز المرجعي للمحافظة (الرمثا تُقاس من مركز الرمثا). الشارة «تقديرية» تعني أن المسافة من البيانات الأولية المقدّرة — تعديل المدير يُحفظ في جدول geo_localities ويُستخدم فوراً في تسعير الحجوزات الجديدة.</p>`;
     let curGov = '', curLiwa = '', curArea = '';
     flat.forEach((it, i) => {
       if (it.gov !== curGov){ if (curGov) h += '</details></details></details>'; curGov = it.gov; curLiwa = ''; curArea = '';
@@ -3805,7 +4096,7 @@
     <div class="card"><h2>المناطق (فرعية / خارجية) وربطها بالمراكز</h2>
     <div class="notice info">تسعيرة المسافات المعتمدة (قرار المالك 2026-12-04): حتى 7 كم من مركز المدينة = أساسي +0 — حتى 15 كم = فرعي +1 — حتى 30 كم = خارجي +2 — أكثر من 30 كم = تسعيرة تقديرية بعرض سعر معتمد من الإدارة (لا سعر تلقائي). عند إدخال «المسافة» للمنطقة تُشتق فئتها وإضافتها منها تلقائياً، ما لم توجد «أجرة إضافة خاصة» فهي التي تسود.</div>
     <table><tr><th>المنطقة</th><th>المركز</th><th>النوع</th><th>المسافة عن المركز</th><th>الفئة المشتقة</th><th>الإضافة</th><th>فعّالة</th><th></th></tr>
-    ${state.zones.map(z=>{ const sur=P.zoneSurcharge(z, state.settings); return `<tr><td>${esc(z.name)}${z.type!=='base'?' <span class="badge demo">تجريبي/مؤقت</span>':''}</td><td>${esc(centerName(z.centerId))}</td><td>${z.type==='base'?'أساسية':z.type==='subzone'?'فرعية':'خارج الفرعية'}</td>
+    ${state.zones.map(z=>{ const sur=P.zoneSurcharge(z, S()); return `<tr><td>${esc(z.name)}${z.type!=='base'?' <span class="badge demo">تجريبي/مؤقت</span>':''}</td><td>${esc(centerName(z.centerId))}</td><td>${z.type==='base'?'أساسية':z.type==='subzone'?'فرعية':'خارج الفرعية'}</td>
     <td>${z.distanceKm!=null?z.distanceKm+' كم':'—'}</td><td>${tierLabel(zoneTier(z))}</td>
     <td>${sur==null?'تقديرية':'+'+sur+' د.أ'}${z.surcharge!=null?' (خاصة)':''}</td><td>${z.active?'✔':'✖'}</td>
     ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditZone('${z.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('zone','${z.id}')">${z.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('zone','${z.id}')">${ui.armed['geo:zone:'+z.id]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td>`:'<td></td>'}</tr>`; }).join('')}</table>
@@ -3819,12 +4110,14 @@
     <p><button class="btn-sm btn">حفظ المنطقة</button></p></form>`:''}</div></div>`;
   }
   function adminPricing(u){
+    const s=S(); // v34: public config (tables after cutover, blob before) — never carries CliQ
+    const cliq = REF.adminSettings || {}; // v34: CliQ fields come from the admin-only settings row
+    if (!REF.adminLoaded && authSession && isAdmin()) loadAdminSettings();
     if (u.role!=='admin') return `<div class="card"><div class="notice err">⛔ صلاحيات محدودة: تعديل الأسعار والعمولات متاح لمدير النظام فقط. يمكنك الاطلاع على بقية الأقسام التشغيلية.</div>
-    <p>الإعدادات الحالية: أجرة أساسية ${state.settings.baseFare} د.أ — فرعية +${state.settings.subzoneSurcharge} — خارجية +${state.settings.outsideSurcharge} — وضع الاحتساب: ${esc(state.settings.geoMode)} — عمولة ${state.settings.commissionPerPassenger} د.أ<br>
-    فئات المسافة: حتى ${state.settings.distanceTiers.baseMaxKm} كم +${state.settings.distanceTiers.baseSurcharge} — حتى ${state.settings.distanceTiers.subMaxKm} كم +${state.settings.distanceTiers.subSurcharge} — حتى ${state.settings.distanceTiers.outerMaxKm} كم +${state.settings.distanceTiers.outerSurcharge} — أكثر من ذلك: تسعيرة تقديرية معتمدة من الإدارة.<br>
-    نقاط الولاء: ترحيبية ${Number(state.settings.welcomePoints)||0} نقطة عند التسجيل — ${Number(state.settings.pointsPerTrip)||0} نقطة عن كل رحلة مكتملة.<br>
-    لوحة الرحلات: الرحلة المنشورة تُوسم «مؤكدة الانطلاق» عند ${Number(state.settings.viabilityMinSeats)||2} مقاعد محجوزة فأكثر.</p></div>`;
-    const s=state.settings;
+    <p>الإعدادات الحالية: أجرة أساسية ${s.baseFare} د.أ — فرعية +${s.subzoneSurcharge} — خارجية +${s.outsideSurcharge} — وضع الاحتساب: ${esc(s.geoMode)} — عمولة ${S().commissionPerPassenger} د.أ<br>
+    فئات المسافة: حتى ${s.distanceTiers.baseMaxKm} كم +${s.distanceTiers.baseSurcharge} — حتى ${s.distanceTiers.subMaxKm} كم +${s.distanceTiers.subSurcharge} — حتى ${s.distanceTiers.outerMaxKm} كم +${s.distanceTiers.outerSurcharge} — أكثر من ذلك: تسعيرة تقديرية معتمدة من الإدارة.<br>
+    نقاط الولاء: ترحيبية ${Number(S().welcomePoints)||0} نقطة عند التسجيل — ${Number(S().pointsPerTrip)||0} نقطة عن كل رحلة مكتملة.<br>
+    لوحة الرحلات: الرحلة المنشورة تُوسم «مؤكدة الانطلاق» عند ${Number(S().viabilityMinSeats)||2} مقاعد محجوزة فأكثر.</p></div>`;
     const ov=Object.entries(s.routeOverrides||{}).map(([k,v])=>`${k} = ${v}`).join('\n');
     const ovRows=Object.entries(s.routeOverrides||{}).map(([k,v])=>{ const ab=k.split('|'); return `<tr><td>${esc(centerName(ab[0]))} ← ${esc(centerName(ab[1]))}<br><span class="muted">${esc(k)}</span></td><td><b>${v} د.أ</b></td><td><button class="btn-sm btn-bad" onclick="A.routeOverrideDelete('${k}')">${ui.armed['route:'+k]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td></tr>`; }).join('');
     return `<div class="card"><h2>إعدادات التسعير والنقاط</h2>
@@ -3853,9 +4146,9 @@
     <div><label>نقاط الولاء الترحيبية عند تسجيل حساب جديد (نقطة)</label><input name="welcomePoints" type="number" step="1" min="0" value="${s.welcomePoints}"></div>
     <div><label>نقاط الولاء عن كل رحلة راكب مكتملة (نقطة)</label><input name="pointsPerTrip" type="number" step="1" min="0" value="${s.pointsPerTrip}"></div>
     <div><label>لوحة الرحلات: الحد الأدنى للمقاعد المحجوزة لشارة «رحلة مؤكدة الانطلاق» (مقعد)</label><input name="viabilityMinSeats" type="number" step="1" min="1" value="${s.viabilityMinSeats}"></div>
-    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(s.cliqAlias||'')}" placeholder="ALQUMANI"></div>
-    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(s.cliqAliasAlt||'')}" placeholder="ALQUMANI1"></div>
-    <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(s.cliqAccountName||'')}" placeholder="اسم صاحب/حساب المنصة"></div>
+    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(cliq.cliq_alias||'')}" placeholder="ALQUMANI"></div>
+    <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(cliq.cliq_alias_alt||'')}" placeholder="ALQUMANI1"></div>
+    <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(cliq.cliq_account_name||'')}" placeholder="اسم صاحب/حساب المنصة"></div>
     <div><label>معامل حجم الأمانة — صغير</label><input name="fSmall" type="number" step="0.05" value="${s.parcelSizeFactors.small}"></div>
     <div><label>معامل حجم الأمانة — متوسط</label><input name="fMedium" type="number" step="0.05" value="${s.parcelSizeFactors.medium}"></div>
     <div><label>معامل حجم الأمانة — كبير</label><input name="fLarge" type="number" step="0.05" value="${s.parcelSizeFactors.large}"></div>
@@ -3864,7 +4157,7 @@
     <p><button class="btn-accent">حفظ إعدادات التسعير والنقاط</button></p></form>
     <div class="notice info">الحجوزات المؤكدة سابقاً تحتفظ بلقطة سعرها (price_snapshot) ولا تتأثر بأي تعديل هنا.</div></div>
     <div class="card"><h2>تجاوزات أجرة مسارات محددة — Route Pricing</h2>
-    <p class="muted">أجرة أساسية خاصة لمسار بعينه: تسود على الأجرة الأساسية العامة وتعمل بالاتجاهين (من ← إلى و إلى ← من). تُحفظ في <b>settings.routeOverrides</b> ويقرأها محرك التسعير قبل الأجرة الافتراضية مباشرة — لا حاجة لأي تعديل برمجي.</p>
+    <p class="muted">أجرة أساسية خاصة لمسار بعينه: تسود على الأجرة الأساسية العامة وتعمل بالاتجاهين (من ← إلى و إلى ← من). تُحفظ في جدول <b>route_pricing</b> ويقرأها محرك التسعير قبل الأجرة الافتراضية مباشرة — لا حاجة لأي تعديل برمجي.</p>
     <form onsubmit="A.routeOverrideSave(event)"><div class="grid g3">
     <div><label>من مركز</label><select name="rFrom">${centerOptionsAll('mafraq')}</select></div>
     <div><label>إلى مركز</label><select name="rTo">${centerOptionsAll('amman')}</select></div>
@@ -3874,13 +4167,13 @@
   }
   function adminCommissions(){
     const tot=state.commissions.reduce((a,c)=>a+c.amount,0);
-    return `<div class="card"><h2>سجل العمولات (مستقل عن أجرة السائق) — المجموع ${tot.toFixed(2)} د.أ — التحصيل: ${esc(state.settings.commissionCollection)}</h2>
+    return `<div class="card"><h2>سجل العمولات (مستقل عن أجرة السائق) — المجموع ${tot.toFixed(2)} د.أ — التحصيل: ${esc(S().commissionCollection)}</h2>
     <table><tr><th>رقم</th><th>النوع</th><th>المرجع</th><th>السائق</th><th>المبلغ</th><th>التاريخ</th></tr>
     ${state.commissions.map(c=>`<tr><td>${c.id}${c.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${c.kind==='parcel'?'أمانة':'راكب'}</td><td>${c.refId}</td><td>${esc(c.driverName || userName(c.driverId))}</td><td>${c.amount} د.أ</td><td>${esc(c.at)}</td></tr>`).join('')}</table></div>`;
   }
   function adminSubs(){
     const drivers=state.users.filter(x=>x.driver);
-    return `<div class="card"><h2>اشتراكات السائقين (${state.settings.subscriptionPrice} د.أ/شهر — الشهر المجاني بمنحة الإدارة فقط)</h2>
+    return `<div class="card"><h2>اشتراكات السائقين (${S().subscriptionPrice} د.أ/شهر — الشهر المجاني بمنحة الإدارة فقط)</h2>
     <table><tr><th>السائق</th><th>البداية</th><th>النهاية</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
     ${drivers.map(x=>{ const s=x.driver.subscription; const days=s?subDaysLeft(s):null;
       return `<tr><td>${esc(x.name)}</td><td>${s?s.start:'—'}</td><td>${s?s.end:'—'}</td><td>${s?(s.price===0?(s.adminGrant?'🎁 مجاني (منحة إدارة)':'مجاني (مؤسس)'):(s.price+' د.أ')):'—'}</td>
@@ -3942,11 +4235,11 @@
      driver select + period (all / today / this month, by trip datetime). */
   function commissionOfBooking(b){
     const c = (state.commissions||[]).find(x=>x.kind==='passenger' && x.refId===b.id);
-    return c ? c.amount : P.commissionFor('passenger', Math.max(1, parseInt(b.seats, 10) || 1), state.settings); // v32: fallback matches the per-seat accrual (C3)
+    return c ? c.amount : P.commissionFor('passenger', Math.max(1, parseInt(b.seats, 10) || 1), S()); // v32: fallback matches the per-seat accrual (C3)
   }
   function commissionOfParcel(p){
     const c = (state.commissions||[]).find(x=>x.kind==='parcel' && x.refId===p.id);
-    return c ? c.amount : P.commissionFor('parcel', 1, state.settings);
+    return c ? c.amount : P.commissionFor('parcel', 1, S());
   }
   /* ---------- Reports upgrade (v28) ----------
      ONE model feeds the on-screen report AND both exports, so the PDF/Excel
