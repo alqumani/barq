@@ -19,8 +19,8 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
 const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
 
-test('U1: sw.js is barq-v32, takes control fast, and purges old caches on activate', () => {
-  assert.match(sw, /const CACHE = 'barq-v32';/, 'cache name bumped to barq-v32');
+test('U1: sw.js is barq-v38, takes control fast, and purges old caches on activate', () => {
+  assert.match(sw, /const CACHE = 'barq-v38';/, 'cache name bumped to barq-v38');
   assert.ok(sw.includes('skipWaiting()'), 'skipWaiting kept');
   assert.ok(sw.includes('clients.claim()'), 'clients.claim kept');
   assert.ok(sw.includes('caches.keys()') && sw.includes('k !== CACHE') && sw.includes('caches.delete(k)'),
@@ -38,8 +38,8 @@ test('U2: index.html reloads once on controllerchange and checks for SW updates'
     'auto-update script runs before the app scripts');
 });
 
-test('U3: footer shows the v31 version stamp, old MVP text gone', () => {
-  assert.ok(index.includes('برق — الإصدار 32'), 'visible version stamp «برق — الإصدار 32» in the footer');
+test('U3: footer shows the v38 version stamp, old MVP text gone', () => {
+  assert.ok(index.includes('برق — الإصدار 38'), 'visible version stamp «برق — الإصدار 38» in the footer');
   assert.ok(!index.includes('نسخة MVP v1 تجريبية'), 'old «نسخة MVP v1 تجريبية» text removed');
 });
 
