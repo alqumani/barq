@@ -236,6 +236,64 @@
     });
   }
 
+  /* OSRM route GEOMETRY (v28, booking-confirmation screen): the full driving
+     route between two {lat,lng} points as a polyline path. Same free OSRM
+     service as osrmDistanceKm (§28), with overview=full&geometries=geojson —
+     coordinates come back as [lng, lat] pairs and are normalised here to
+     {lat, lng} objects. Resolves { geometry: [{lat,lng}...], distanceKm }
+     or null on any failure — the caller keeps the straight centre-to-centre
+     line, and the confirmation screen works with no route at all. */
+  function osrmRoute(from, to) {
+    if (!from || !to) return Promise.resolve(null);
+    const url = 'https://router.project-osrm.org/route/v1/driving/' +
+      Number(from.lng) + ',' + Number(from.lat) + ';' + Number(to.lng) + ',' + Number(to.lat) +
+      '?overview=full&geometries=geojson';
+    return fetchJson(url).then(data => {
+      const route = data && data.code === 'Ok' && data.routes && data.routes[0];
+      if (!route || !route.geometry || !Array.isArray(route.geometry.coordinates)) return null;
+      const geometry = route.geometry.coordinates
+        .map(pair => ({ lat: Number(pair && pair[1]), lng: Number(pair && pair[0]) }))
+        .filter(p => isFinite(p.lat) && isFinite(p.lng));
+      if (geometry.length < 2) return null;
+      return { geometry, distanceKm: (typeof route.distance === 'number' && isFinite(route.distance))
+        ? Math.round(route.distance / 100) / 10 : null };
+    });
+  }
+
+  /* Route map for the booking-confirmation screen (v28): a read-only map with
+     origin/destination markers and a polyline. It starts as the straight
+     from→to line; setPath(points) replaces it with the real road geometry
+     (OSRM) and re-fits the bounds. DISPLAY ONLY — no dragging, no picking:
+     locations in BARQ are chosen by the administrative cascade, never by pin.
+     Returns { map, markers, setPath } or null when Maps is unavailable. */
+  function createRouteMap(el, opts) {
+    const g = gmaps(); if (!g || !el) return null;
+    opts = opts || {};
+    const from = { lat: Number(opts.from && opts.from.lat), lng: Number(opts.from && opts.from.lng) };
+    const to = { lat: Number(opts.to && opts.to.lat), lng: Number(opts.to && opts.to.lng) };
+    if (!isFinite(from.lat) || !isFinite(from.lng) || !isFinite(to.lat) || !isFinite(to.lng)) return null;
+    const map = new g.Map(el, { center: from, zoom: 10,
+      mapTypeControl: false, streetViewControl: false, fullscreenControl: false });
+    const markers = [ new g.Marker({ position: from, map, title: opts.fromTitle || 'نقطة الانطلاق' }),
+                      new g.Marker({ position: to, map, title: opts.toTitle || 'الوجهة' }) ];
+    let line = null;
+    function setPath(points) {
+      try {
+        const pts = (points || []).map(p => ({ lat: Number(p && p.lat), lng: Number(p && p.lng) }))
+          .filter(p => isFinite(p.lat) && isFinite(p.lng));
+        if (pts.length < 2 || !g.Polyline) return false;
+        if (line && line.setMap) line.setMap(null);
+        line = new g.Polyline({ path: pts, map, strokeColor: '#1d4ed8', strokeOpacity: 0.9, strokeWeight: 4 });
+        if (g.LatLngBounds && map.fitBounds) {
+          const b = new g.LatLngBounds(); pts.forEach(p => b.extend(p)); map.fitBounds(b);
+        }
+        return true;
+      } catch (e) { return false; }
+    }
+    setPath([from, to]); // straight line until the OSRM geometry lands
+    return { map, markers, setPath };
+  }
+
   /* Geolocation watch for the driver's lightweight live location: invokes
      cb(lat, lng) at most once every ~15 seconds. Returns a stop() function,
      or null when geolocation is unavailable. Uses the browser Geolocation API
@@ -252,7 +310,7 @@
     return function stop() { try { navigator.geolocation.clearWatch(id); } catch (e) {} };
   }
 
-  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, reverseGeocode, distanceKm, watchLocation,
+  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, createRouteMap, osrmRoute, reverseGeocode, distanceKm, watchLocation,
     /* §27: last statuses returned by the Google services (null = no call yet).
        Read by js/app.js to surface a failed map measurement to the passenger.
        §28: lastDistanceSource / lastGeocodeSource name the provider that
