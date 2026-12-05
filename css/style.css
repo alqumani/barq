@@ -30,16 +30,20 @@
   --shadow:0 1px 3px rgba(16,39,94,.05),0 12px 32px rgba(16,39,94,.08);
   --shadow-sm:0 1px 3px rgba(16,39,94,.06),0 4px 14px rgba(16,39,94,.05);
 }
-*{box-sizing:border-box} html{direction:rtl}
-body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent} html{direction:rtl}
+/* v29 mobile fit: the shell height uses dynamic viewport units (100dvh with
+   a 100vh fallback) so mobile browser chrome never clips content, and
+   overflow-x is clipped at the body so no shell can scroll sideways at
+   360/390/412px widths. */
+body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-x:clip}
 a{color:var(--royal)}
-header.top{background:var(--royal);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(16,39,94,.22)}
+header.top{background:var(--royal);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(16,39,94,.22)}
 header.top .logo img{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
 .logo{font-size:22px;font-weight:800;letter-spacing:.5px}
 .logo small{display:block;font-size:11px;font-weight:400;color:#d3e0fd}
 header.top .spacer{flex:1}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
-button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
+button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;touch-action:manipulation;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
 button:active{transform:scale(.98)}
 .btn{background:var(--royal);color:#fff}.btn:hover{background:var(--royal-dark)}
 /* Primary actions: solid royal blue (the old cyan→blue gradient is retired) */
@@ -62,7 +66,9 @@ main{max-width:1080px;margin:0 auto;padding:var(--sp-4)}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow-sm)}
 .kpi b{font-size:24px;color:var(--royal)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
 label{display:block;font-size:13px;color:var(--muted);margin:8px 0 4px}
-input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:14px;background:#fff;min-height:44px;line-height:1.5}
+/* v29: font-size 16px on form controls — iOS Safari auto-zooms any focused
+   control below 16px; 16px is the threshold that keeps the page steady. */
+input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:16px;background:#fff;min-height:44px;line-height:1.5}
 input:focus,select:focus,textarea:focus{outline:2px solid rgba(29,78,216,.35);border-color:var(--royal)}
 textarea{resize:vertical;min-height:0}
 table{width:100%;border-collapse:collapse;font-size:13px;background:#fff} th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
@@ -251,7 +257,7 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .step-val{font-size:17px;min-width:22px;text-align:center}
 .book-search{width:100%}
 .sheet-overlay{position:fixed;inset:0;background:rgba(10,22,48,.45);z-index:60;display:flex;align-items:flex-end;justify-content:center}
-.sheet{background:#fff;width:100%;max-width:560px;max-height:88vh;overflow-y:auto;border-radius:20px 20px 0 0;padding:16px 16px 20px;box-shadow:var(--shadow-sm);animation:viewIn .2s ease both}
+.sheet{background:#fff;width:100%;max-width:560px;max-height:88vh;overflow-y:auto;border-radius:20px 20px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));box-shadow:var(--shadow-sm);animation:viewIn .2s ease both}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-2);font-size:16px}
 .sheet-crumbs{margin:var(--sp-2) 0}
 .sheet-next{opacity:.65;border-style:dashed}
@@ -291,3 +297,16 @@ tr.warn-limit td{background:var(--warn-bg)}
 .report-logo{width:52px;height:52px;border-radius:14px}
 .report-head-t{flex:1;min-width:200px}
 .report-title{font-size:19px;font-weight:800;color:var(--royal-deep)}
+
+/* ---------- v29: sync toast, trip-tracking map, confirm-map fallback ------
+   The sync toast is the ONE user-visible trace of the revision-guard
+   conflict path: subtle, royal, above the bottom tab bar, auto-hiding.
+   The tracking view's map is taller than the inline tracking snippet.
+   A route map that fails to build degrades to a centred route-summary card
+   in the map area (.confirm-map-failed) — never a blank pale void. */
+.sync-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--royal-deep);color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;font-weight:700;box-shadow:0 10px 28px rgba(16,39,94,.35);z-index:90;display:none;max-width:calc(100vw - 32px);text-align:center}
+.track-map{height:300px}
+.confirm-map-failed{display:flex;align-items:center;justify-content:center}
+.confirm-map-fallback{text-align:center;padding:20px;color:var(--royal-deep)}
+.confirm-map-fallback b{display:block;font-size:18px;margin-bottom:6px}
+.confirm-map-fallback span{color:var(--muted);font-size:13px}
