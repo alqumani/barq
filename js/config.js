@@ -49,6 +49,24 @@
    return it); the blob's trips/bookings/parcels/commissions/payments stay
    as the offline fallback mirror until Stage 6. Nothing in this file
    changes: the same URL + anon key reach the new tables and RPCs through
+   PostgREST with the user's JWT.
+
+   FOUNDATION STAGE 5 (v37, 2026-12-05 — backend/stage5-money-misc.sql):
+   the lifecycle and subscription RPCs arrive (cancel_booking /
+   rate_booking / reject_parcel_suspicious / mark_parcel_in_transit /
+   grant_free_month / extend_subscription / apply_subscription_renewal),
+   complaints and notifications move to their tables (REST/RLS reads +
+   submit_complaint / resolve_complaint / mark_notification_read /
+   mark_all_notifications_read RPCs — no direct client writes), staff
+   gain table reads for support work, and the admin audit screen reads
+   admin_list_audit. The overlay guards that protected blob-only cancels
+   and suspicious-rejects are removed — the table is authoritative for
+   both now. Two in-app draft pages (privacy + terms, reachable from
+   «القائمة») are written from what the app actually does; every
+   undecided statement in them is a plainly-marked owner placeholder,
+   never a fact. The blob's complaints/notifications/audit stay as the
+   offline fallback mirror until Stage 6. Nothing in this file changes:
+   the same URL + anon key reach the new tables and RPCs through
    PostgREST with the user's JWT. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).

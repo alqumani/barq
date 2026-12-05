@@ -495,7 +495,15 @@
        itself: on ANY failure tripsMoney stays unloaded and the app behaves
        exactly as v35 (blob trips/money). byUuid maps the table PKs to rows
        so the overlay can resolve server-side references. */
-    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, _promise:null } };
+    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, _promise:null },
+    /* v37 (Stage 5): complaints / notifications / audit rows. Same
+       load-or-fallback contract as tripsMoney: on ANY failure the store
+       stays unloaded and the app behaves exactly as v36 (blob-only
+       complaints/notifications/audit). Rows are the raw table rows;
+       the overlays below merge them over the blob in memory only. */
+    complaints:{ loaded:false, rows:[], _promise:null },
+    notifs:{ loaded:false, rows:[], _promise:null },
+    auditRows:{ loaded:false, rows:[], _promise:null } };
   /* Public settings accessor — every pricing/display read goes through S(),
      never through state.settings directly (except the pre-cutover fallback
      inside S() itself and the legacy admin-editor fallback). */
@@ -652,6 +660,8 @@
       REF.identity.publicIdentity = pub || [];
       REF.identity.loaded = true;
       applyIdentityOverlay();
+      applyComplaintsOverlay(); // v37: the identity maps just landed — re-resolve any complaint/notif user UUIDs merged earlier
+      applyNotificationsOverlay();
       ensureIdentityRowForMe(); // a signed-in user with no table row yet gains one (see below)
       try { render(); } catch(e){}
       return true;
@@ -752,7 +762,26 @@
      receipt have NO Stage 4 RPC and stay blob-only (see TEST_RESULTS
      §42); the overlay therefore never overwrites a blob 'cancelled'
      booking or a blob 'rejected_suspicious' parcel with a live table
-     status, and never clears a blob rating the table does not carry. */
+     status, and never clears a blob rating the table does not carry.
+     v37 (Stage 5): the missing RPCs now exist — cancel_booking,
+     rate_booking, reject_parcel_suspicious, mark_parcel_in_transit,
+     grant_free_month, extend_subscription, apply_subscription_renewal,
+     submit_complaint, resolve_complaint, mark_notification_read,
+     mark_all_notifications_read, admin_list_audit — so the table IS
+     authoritative for cancel / suspicious-reject and BOTH overlay guards
+     above are REMOVED (the table status now wins). Staff screens read the
+     same tables now (Stage 5 staff RLS) through the same loadTripsMoney
+     + overlay path — no staff screen reads blob-only money any more.
+     Complaints/notifications load through REF.complaints / REF.notifs
+     (REST/RLS reads, in-memory merge over the blob, same fallback
+     contract); the audit screen reads admin_list_audit into
+     REF.auditRows when the caller is the admin, blob fallback otherwise.
+     Server notifications now exist for claim/pickup/deliver/complete/
+     approve/suspend/grant/renew/resolve/cancel, so the client's local
+     notify() for THOSE events is skipped on RPC success — otherwise the
+     same event would show twice (blob copy + table copy). The blob copies
+     v36 clients already wrote for such events have no server id to match
+     against and may still show twice until the blob retires (Stage 6). */
   function tmLoaded(){ return !!(REF.tripsMoney && REF.tripsMoney.loaded); }
   function tmUserAppId(tableUuid){ if (!tableUuid) return null; const row = (REF.identity && REF.identity.loaded) ? REF.identity.byTableId[tableUuid] : null; return row ? row.app_user_id : null; }
   function isServerPayment(p){ return !!p && (!!p.tableAppId || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(p.id||''))); }
@@ -882,9 +911,13 @@
       b.fromId = conv.fromId; b.toId = conv.toId; b.pickupZoneId = conv.pickupZoneId; b.dropoffZoneId = conv.dropoffZoneId;
       b.pickupPath = conv.pickupPath; b.deliveryPath = conv.deliveryPath; b.pickupLocality = conv.pickupLocality; b.deliveryLocality = conv.deliveryLocality;
       b.pickupAddress = conv.pickupAddress; b.pickupType = conv.pickupType; b.datetime = conv.datetime; b.seats = conv.seats;
-      /* No Stage 4 cancel RPC exists: a blob 'cancelled' booking is the
-         only record of the cancel — never resurrect it from the table. */
-      if (b.status!=='cancelled') b.status = conv.status;
+      /* v37 (Stage 5): cancel_booking exists now, so the table IS
+         authoritative for cancellations — the Stage 4 guard that kept a
+         blob 'cancelled' booking from being overwritten is REMOVED and
+         the table status wins. (Edge: a cancel that only reached the
+         blob — offline / RPC 404 during a partial cutover — is revived
+         by the next table load until the RPC succeeds; see §42 notes.) */
+      b.status = conv.status;
       b.paymentMethod = conv.paymentMethod; b.paymentStatus = conv.paymentStatus;
       if (conv.price_snapshot) b.price_snapshot = conv.price_snapshot;
       if (!(row.tried_driver_ids||[]).length || conv.triedDriverIds.length) b.triedDriverIds = conv.triedDriverIds;
@@ -906,10 +939,12 @@
       p.pickupPath = conv.pickupPath; p.deliveryPath = conv.deliveryPath; p.pickupLocality = conv.pickupLocality; p.deliveryLocality = conv.deliveryLocality;
       p.size = conv.size; p.weightKg = conv.weightKg; p.description = conv.description; p.category = conv.category;
       p.recipientName = conv.recipientName; p.recipientPhone = conv.recipientPhone;
-      /* No Stage 4 suspicious-reject RPC exists: a blob
-         'rejected_suspicious' parcel is the only record of the rejection —
-         never revive it from the table. */
-      if (p.status!=='rejected_suspicious'){ p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt; }
+      /* v37 (Stage 5): reject_parcel_suspicious exists now, so the table
+         IS authoritative for suspicious rejections — the Stage 4 guard
+         that kept a blob 'rejected_suspicious' parcel from being
+         overwritten is REMOVED and the table status wins (same
+         offline/partial-cutover edge as the cancel guard above). */
+      p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt;
       /* The delivery-code mirror is display-only for the sender; the
          pickup code is NEVER copied from a table row (it lives in the
          proof-code table the app never reads) and the blob proofCode is
@@ -969,6 +1004,139 @@
       return true;
     }).catch(() => { REF.tripsMoney._promise = null; return false; });
     return REF.tripsMoney._promise;
+  }
+  /* ----- Foundation Stage 5 (v37): complaints / notifications / audit -----
+     The Stage 4 tables are the money record; Stage 5 adds the three
+     remaining reads. Complaints and notifications are read with the
+     signed-in user's JWT through REST/RLS (a passenger sees only his own
+     rows, admin/staff see the whole queue; notifications are owner-only)
+     and merged over the blob IN MEMORY ONLY, exactly like
+     applyTripsMoneyOverlay — the blob is never rewritten by the overlay.
+     Every write goes through a Stage 5 RPC via tmCall (same seam as
+     Stage 4: server rejection = alert + NO blob change; network/404 =
+     v36 blob fallback; store unloaded = the old path untouched). There is
+     NO direct client write (POST/PATCH/DELETE) to the complaints,
+     notifications or audit tables anywhere in this file — the audit table
+     has no write path at all (append-only, RPCs only). */
+  function complaintsLoaded(){ return !!(REF.complaints && REF.complaints.loaded); }
+  function notifsLoaded(){ return !!(REF.notifs && REF.notifs.loaded); }
+  function auditRowsLoaded(){ return !!(REF.auditRows && REF.auditRows.loaded); }
+  /* Table row -> blob record (converters; overlay + creation share them).
+     The blob complaint keeps its blob id; the durable link to the table
+     row is tableAppId (set from the submit_complaint return). */
+  function tmComplaintRowToBlob(row){
+    const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
+      userId:tmUserAppId(row.user_id), userName:row.user_name||null,
+      text:row.text||'', status:row.status||'open', urgent:!!row.urgent,
+      category:row.category||null, refType:row.ref_type||null, refId:row.ref_id||null,
+      resolvedBy:row.resolved_by ? tmUserAppId(row.resolved_by) : null,
+      resolvedAt:row.resolved_at||null, resolutionNote:row.resolution_note||null,
+      at:tzNaive(row.created_at) }; hideClientKey(o, row.client_key); return o;
+  }
+  function applyComplaintsOverlay(){
+    if (!complaintsLoaded()) return;
+    (REF.complaints.rows||[]).forEach(row => {
+      const conv = tmComplaintRowToBlob(row);
+      let c = state.complaints.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
+      if (!c){ state.complaints.unshift(conv); return; }
+      c.tableId = row.id; c.tableAppId = row.app_id; hideClientKey(c, row.client_key);
+      if (conv.userId) c.userId = conv.userId;
+      if (conv.userName) c.userName = conv.userName;
+      c.text = conv.text; c.status = conv.status; c.urgent = conv.urgent;
+      c.category = conv.category; c.refType = conv.refType; c.refId = conv.refId;
+      c.resolvedBy = conv.resolvedBy; c.resolvedAt = conv.resolvedAt; c.resolutionNote = conv.resolutionNote;
+      if (conv.at) c.at = conv.at;
+    });
+  }
+  /* Load the complaints table. The identity load is awaited first (when it
+     is running) so the table user UUIDs resolve to blob user ids for the
+     merge; if identity failed, rows still merge with a null userId and the
+     next overlay re-run (after identity loads, or on remote adoption)
+     fills it in. */
+  function loadComplaints(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF.complaints._promise) return REF.complaints._promise;
+    REF.complaints._promise = Promise.all([
+      sbRest('GET', 'complaints?select=*'),
+      REF.identity._promise || Promise.resolve(null)
+    ]).then(([rows]) => {
+      if (!Array.isArray(rows)) throw new Error('complaints empty');
+      REF.complaints.rows = rows || [];
+      REF.complaints.loaded = true;
+      applyComplaintsOverlay();
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF.complaints._promise = null; return false; });
+    return REF.complaints._promise;
+  }
+  function tmNotifRowToBlob(row){
+    /* RLS returns ONLY the caller's own rows, so a row whose user UUID
+       cannot be mapped yet (identity still loading) still belongs to the
+       signed-in user. */
+    return { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
+      userId:tmUserAppId(row.user_id) || (me() ? me().id : null),
+      text:row.text||'', at:tzNaive(row.created_at), read:!!row.read };
+  }
+  function applyNotificationsOverlay(){
+    if (!notifsLoaded()) return;
+    (REF.notifs.rows||[]).forEach(row => {
+      const conv = tmNotifRowToBlob(row);
+      let n = state.notifications.find(x=>x.id===row.app_id || x.tableAppId===row.app_id);
+      if (!n){ state.notifications.unshift(conv); return; }
+      n.tableId = row.id; n.tableAppId = row.app_id;
+      if (conv.text) n.text = conv.text;
+      if (conv.at) n.at = conv.at;
+      /* Read is sticky: once the user has seen a notification (the blob
+         already records it read), a later table read must never un-read
+         it — the mark-read RPC may have failed while the blob already
+         recorded the read. */
+      n.read = !!(n.read || conv.read);
+    });
+  }
+  function loadNotifications(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF.notifs._promise) return REF.notifs._promise;
+    REF.notifs._promise = Promise.all([
+      sbRest('GET', 'notifications?select=*'),
+      REF.identity._promise || Promise.resolve(null)
+    ]).then(([rows]) => {
+      if (!Array.isArray(rows)) throw new Error('notifications empty');
+      REF.notifs.rows = rows || [];
+      REF.notifs.loaded = true;
+      applyNotificationsOverlay();
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF.notifs._promise = null; return false; });
+    return REF.notifs._promise;
+  }
+  /* Paged server audit read (admin only — the RPC returns an EMPTY set to
+     anyone else, so the caller is gated here too and staff keep the blob
+     audit view). Lazy like loadAdminSettings: the audit tab triggers it.
+     Rows are the raw audit_log rows; adminAudit() renders from them. */
+  function loadAuditRows(limit, offset, entity){
+    if (!CFG || !authSession || !isAdmin()) return Promise.resolve(false);
+    if (REF.auditRows._promise) return REF.auditRows._promise;
+    REF.auditRows._promise = sbRpc('admin_list_audit', { p_limit: limit||50, p_offset: offset||0, p_entity: entity||null })
+      .then(rows => {
+        if (!Array.isArray(rows)) throw new Error('audit empty');
+        REF.auditRows.rows = rows;
+        REF.auditRows.loaded = true;
+        try { render(); } catch(e){}
+        return true;
+      }).catch(() => { REF.auditRows._promise = null; return false; });
+    return REF.auditRows._promise;
+  }
+  /* Mirror a server-side subscription end into the blob WITHOUT the v35
+     dual-write: the Stage 5 subscription RPCs already wrote the
+     subscriptions table (and their ledger row) atomically — a client
+     PATCH here would be a second, direct write to the same table. The
+     fallback (blob-only) paths keep using applyPaidSubscription, which
+     still dual-writes. endStr is a 'YYYY-MM-DD' date. */
+  function setSubscriptionMirror(userId, endStr, price, extra){
+    const u = state.users.find(x=>x.id===userId); if (!u || !u.driver) return;
+    const cur = u.driver.subscription;
+    u.driver.subscription = Object.assign({ start: cur ? cur.start : new Date().toISOString().slice(0,10),
+      end: String(endStr||'').slice(0,10), price: price, founding: false, status: 'active' }, extra||{});
   }
   /* ---------- Supabase Storage for identity images (v35, Stage 3) ----------
      Uploads go to the PRIVATE barq-identity bucket under
@@ -1106,6 +1274,8 @@
     migrateState();
     applyIdentityOverlay(); // v35: the adopted blob is re-merged with the identity tables (in memory only)
     applyTripsMoneyOverlay(); // v36: the adopted blob is re-merged with the trips/money tables too (in memory only)
+    applyComplaintsOverlay(); // v37: same for the complaints table
+    applyNotificationsOverlay(); // v37: same for the notifications table
     persistLocal();
     noteRemoteRevision(state, updatedAt);
     syncDirtyOffline = false; // this session is now based on the remote — no stale local change is pending
@@ -1147,6 +1317,8 @@
     loadReferenceData(); // v34: reference tables load alongside the boot pull (same JWT; failure = v33 fallback)
     loadIdentityData(); // v35: identity tables load alongside (failure = v34 blob fallback)
     loadTripsMoney(); // v36: trips/money tables load alongside (failure = v35 blob fallback)
+    loadComplaints(); // v37: complaints table loads alongside (failure = v36 blob fallback)
+    loadNotifications(); // v37: notifications table loads alongside (failure = v36 blob fallback)
     sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) {
@@ -1173,6 +1345,8 @@
     loadReferenceData(); // v34: re-base the reference tables on the new session too
     loadIdentityData(); // v35: re-base the identity tables too (and re-apply the overlay after adoption below)
     loadTripsMoney(); // v36: re-base the trips/money tables too
+    loadComplaints(); // v37: re-base the complaints table too
+    loadNotifications(); // v37: re-base the notifications table too
     return sbPullState().then(row => {
       syncMode = 'live';
       if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
@@ -1994,8 +2168,24 @@
     setTab(t){ ui.tab=t;
       if (t==='notifs'){ const u=me(); let changed=false;
         (state.notifications||[]).forEach(n=>{ if (u && n.userId===u.id && !n.read){ n.read=true; changed=true; } });
-        if (changed) save(); }
+        if (changed) save();
+        /* v37 (Stage 5): the read state also lands server-side through
+           mark_all_notifications_read when the notifications table is
+           loaded. The blob mark above already happened, so a failed RPC
+           changes nothing locally — and the sticky merge in
+           applyNotificationsOverlay never un-reads the blob copy. */
+        if (notifsLoaded()) tmCall('mark_all_notifications_read', {}, { ok: ()=>{}, reject: ()=>{}, fallback: ()=>{} });
+      }
       render(); },
+    /* v37 (Stage 5): mark ONE notification read server-side (the tab-open
+       path above uses mark-all). The blob mark happens first and stays
+       whatever the RPC does — same sticky-merge reasoning as setTab. */
+    markNotifRead(appId){ const u=me(); if (!u) return;
+      const n=(state.notifications||[]).find(x=>x.tableAppId===appId || x.id===appId); if(!n || n.userId!==u.id || n.read) return;
+      n.read = true; save(); render();
+      if (notifsLoaded() && n.tableAppId)
+        tmCall('mark_notification_read', { p_notification: n.tableAppId }, { ok: ()=>{}, reject: ()=>{}, fallback: ()=>{} });
+    },
     setAdminTab(t){ ui.adminTab=t; render(); },
     /* v29: open the dedicated trip-tracking view for one booking (passenger:
        «🗺 تتبع الرحلة»; driver: «🗺 خريطة الرحلة» — same view, side-aware). */
@@ -2421,12 +2611,28 @@
       if (b.rating){ alert('سبق أن قيّمت هذه الرحلة — التقييم مرة واحدة لكل حجز'); return; }
       if (!(stars>=1 && stars<=5)) return;
       const drv = state.users.find(x=>x.id===b.driverId); if (!drv || !drv.driver) return;
-      b.rating = stars;
-      const d = drv.driver, count = d.ratingCount||0, newCount = count+1;
-      d.rating = Math.round((((d.rating||0)*count + stars)/newCount)*10)/10;
-      d.ratingCount = newCount;
-      audit(u.name, `تقييم السائق ${drv.name} بـ ${stars}/5 عن حجز ${id} — متوسط تقييمه الآن ${d.rating} (من ${newCount} تقييم)`);
-      save(); render();
+      /* v37 (Stage 5): rate_booking sets bookings.rating and moves the
+         driver's running average server-side; the mirror takes the
+         server's average + count when the RPC succeeds (the server keeps
+         two decimals; the blob math below is the v36 fallback only). */
+      const finish = (serverRes) => {
+        b.rating = stars;
+        const d = drv.driver;
+        if (serverRes && serverRes.driver_rating!=null){ d.rating = Number(serverRes.driver_rating); if (serverRes.driver_rating_count!=null) d.ratingCount = Number(serverRes.driver_rating_count); }
+        else { const count = d.ratingCount||0, newCount = count+1;
+          d.rating = Math.round((((d.rating||0)*count + stars)/newCount)*10)/10; d.ratingCount = newCount; }
+        audit(u.name, `تقييم السائق ${drv.name} بـ ${stars}/5 عن حجز ${id} — متوسط تقييمه الآن ${d.rating} (من ${d.ratingCount} تقييم)`);
+        save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('rate_booking', { p_booking: b.tableAppId || b.id, p_stars: stars }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر تسجيل التقييم — تحقق من حالة الحجز'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     /* Repeat booking (UX polish round — Uber/Careem "book again"): one tap on a
        completed/cancelled booking prefills the booking form with the same route,
@@ -2473,8 +2679,23 @@
     cancelBooking(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b || !u) return;
       if (!(u.role==='admin' || b.passengerId===u.id)) return;
       if (!['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)) return;
-      releaseTripSeats(b);
-      b.status='cancelled'; audit(u.name, `إلغاء حجز ${id}`); save(); render();
+      /* v37 (Stage 5): cancel_booking cancels + releases the seats
+         server-side (the driver is notified there). The local seat release
+         is the optimistic mirror — the overlay overwrites the absolute
+         seat counts from the table on the refresh below. */
+      const finish = (serverRes) => {
+        releaseTripSeats(b);
+        b.status='cancelled'; audit(u.name, `إلغاء حجز ${id}`); save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('cancel_booking', { p_booking: b.tableAppId || b.id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إلغاء الحجز — تحقق من حالته'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     /* Book seats on a published trip (method 2, passenger side).
        INLINE two-step flow — the old version relied on native prompt()/confirm()
@@ -2718,7 +2939,10 @@
          with {skipRpc:true}, and only when the RPC says points_awarded. */
       const applyMirror = (serverRes) => {
         b.status='completed';
-        notify(b.passengerId, `🏁 اكتملت رحلتك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — شكراً لاستخدامك برق. يمكنك تقييم سائقك من «حجوزاتي»`);
+        /* v37: complete_booking notifies the passenger server-side — the
+           local notify() runs ONLY on the blob fallback (serverRes null),
+           or the passenger would get the same event twice. */
+        if (!serverRes) notify(b.passengerId, `🏁 اكتملت رحلتك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — شكراً لاستخدامك برق. يمكنك تقييم سائقك من «حجوزاتي»`);
         const commAmt = addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4)
         if (serverRes && serverRes.commission_ref){ const crow = state.commissions.find(c=>c.kind==='passenger'&&c.refId===id); if (crow) crow.refCode = serverRes.commission_ref; }
         // Payment handshake (v23): completion alone does NOT settle the fare. The
@@ -3011,12 +3235,16 @@
               return;
             }
             if (stage==='pickup'){ p.status='picked_up'; p.pickupProof={ code_ok:true, at:nowISO() };
-              notify(p.senderId, `📦 تم استلام أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) من السائق ${u.name} — رمز الإثبات مؤكد، وهي في طريقها`); }
+              /* v37: pickup_parcel notifies the sender server-side — no
+                 local duplicate (see parcelClaim). */
+            }
             else { p.status='delivered'; p.deliveryProof={ code_ok:true, at:nowISO() };
               addCommission('parcel', id, p.driverId);
               const crow = state.commissions.find(c=>c.kind==='parcel'&&c.refId===id); if (crow && res.commission_ref) crow.refCode = res.commission_ref;
               addPayment('parcel', id, p.price_snapshot.total, 'cash', 'paid_to_driver');
-              notify(p.senderId, `✅ تم تسليم أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) إلى المستلم ${p.recipientName} بنجاح`); }
+              /* v37: deliver_parcel notifies the sender server-side — no
+                 local duplicate (see parcelClaim). */
+            }
             audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); tmRefresh();
           },
           reject: () => { if (errEl) errEl.textContent='⚠️ تعذّر التحقق من الرمز — تحقق من حالة الأمانة وحاول مجدداً'; },
@@ -3027,9 +3255,21 @@
     },
     parcelAdvance(id, stage){ const p=state.parcels.find(x=>x.id===id); const u=me();
       if (!p || p.driverId!==u.id) return;
-      if (stage==='transit'){ if (p.status!=='picked_up') return; p.status='in_transit'; }
+      if (stage==='transit'){ if (p.status!=='picked_up') return;
+        /* v37 (Stage 5): mark_parcel_in_transit moves picked_up ->
+           in_transit server-side; the refresh brings the table status
+           back (the overlay no longer has a transit exception). */
+        const finish = (serverRes) => { p.status='in_transit'; audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); if (serverRes) tmRefresh(); };
+        if (tmLoaded()){
+          tmCall('mark_parcel_in_transit', { p_parcel: p.tableAppId || p.id }, {
+            ok: res => finish(res),
+            reject: () => alert('تعذّر بدء النقل — تحقق من حالة الأمانة'),
+            fallback: () => finish(null) });
+          return;
+        }
+        finish(null);
+      }
       else return; // pickup/deliver go through parcelProof (inline code entry)
-      audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render();
     },
     parcelClaim(id){ const p=state.parcels.find(x=>x.id===id); const u=me(); if(!p || !u.driver) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers claim nothing
@@ -3043,7 +3283,10 @@
          wins; the loser is rejected and the blob is untouched. The table
          status becomes 'assigned' (the blob-only path keeps 'pending'). */
       const finish = (serverOk) => { p.driverId=u.id; if (serverOk) p.status='assigned';
-        notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
+        /* v37: claim_parcel notifies the sender server-side — the local
+           notify() runs ONLY on the blob fallback, or the sender would get
+           the same event twice (blob copy + table copy). */
+        if (!serverOk) notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
       if (tmLoaded()){
         tmCall('claim_parcel', { p_parcel: p.tableAppId || p.id }, {
           ok: () => finish(true),
@@ -3090,9 +3333,25 @@
       const reason=(input?String(input.value):'').trim();
       if (!reason){ alert('اكتب سبب الرفض أولاً — السبب إلزامي ويصل إلى المُرسل'); return; }
       ui.rejectParcelId=null;
-      p.status='rejected_suspicious'; p.rejectReason=reason; p.rejectedBy=u.name; p.rejectedAt=nowISO();
-      notify(p.senderId, `⛔ رُفضت أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) باعتبارها أمانة مشبوهة — السبب: ${reason} — إن كان هناك خطأ تواصل مع الدعم`);
-      audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); save(); render(); },
+      /* v37 (Stage 5): reject_parcel_suspicious sets the status + reason
+         server-side and notifies the sender WITH the reason — the local
+         notify() runs ONLY on the blob fallback, or the sender would get
+         the same rejection twice. */
+      const finish = (serverRes) => {
+        p.status='rejected_suspicious'; p.rejectReason=reason; p.rejectedBy=u.name; p.rejectedAt=nowISO();
+        if (!serverRes) notify(p.senderId, `⛔ رُفضت أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) باعتبارها أمانة مشبوهة — السبب: ${reason} — إن كان هناك خطأ تواصل مع الدعم`);
+        audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('reject_parcel_suspicious', { p_parcel: p.tableAppId || p.id, p_reason: reason }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر رفض الأمانة — تحقق من حالتها'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
+    },
     /* Emergency SOS (final spec batch): on an ACTIVE (accepted/assigned) booking,
        passenger and driver both see «🚨 طوارئ» + a tel:911 link (sosBtns). INLINE
        two-step confirm (ui.armed, same pattern as deletes): the second click files
@@ -3105,10 +3364,29 @@
       if (!ui.armed[key]){ ui.armed[key]=true; render(); return; }
       delete ui.armed[key];
       const text=`🚨 بلاغ طوارئ من ${u.name} (${u.phone}) — حجز ${id}: ${centerName(b.fromId)} ← ${centerName(b.toId)} — الموعد ${String(b.datetime).replace('T',' ')} — السائق: ${b.driverId?userName(b.driverId):'غير مُسند بعد'}`;
-      state.complaints.unshift({ id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', urgent:true, bookingId:id, at:nowISO() });
-      state.users.filter(x=>x.role==='admin'||x.role==='staff').forEach(a=>notify(a.id, text));
-      audit(u.name, `🚨 إرسال بلاغ طوارئ عن حجز ${id} — أُشعرت الإدارة فوراً داخل التطبيق`);
-      save(); render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911'); },
+      /* v37 (Stage 5): an SOS alert IS a complaint (urgent, linked to the
+         booking) — it goes through submit_complaint RPC-first so it lands
+         in the admin/staff queue server-side. The admin/staff in-app
+         notices below stay local in both paths: the RPC notifies nobody
+         itself. */
+      const finish = (serverRes) => {
+        const c = { id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', urgent:true, bookingId:id, at:nowISO() };
+        if (serverRes && serverRes.complaint_app_id) c.tableAppId = serverRes.complaint_app_id;
+        state.complaints.unshift(c);
+        state.users.filter(x=>x.role==='admin'||x.role==='staff').forEach(a=>notify(a.id, text));
+        audit(u.name, `🚨 إرسال بلاغ طوارئ عن حجز ${id} — أُشعرت الإدارة فوراً داخل التطبيق`);
+        save(); render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911');
+        if (serverRes) loadComplaints();
+      };
+      if (tmLoaded()){
+        tmCall('submit_complaint', { p_text: text, p_category: 'emergency', p_urgent: true, p_ref_type: 'booking', p_ref_id: id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إرسال بلاغ الطوارئ — اتصل بالطوارئ: 911'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
+    },
     /* Driver self-service work areas (feature audit items 8+9+12): the driver edits
        his base center + the zones he serves (grouped by center in the form). These
        feed dispatchPool() directly (base center + zonesServed drive route/zone
@@ -3146,8 +3424,27 @@
 
     /* ---------- Complaints ---------- */
     submitComplaint(ev){ ev.preventDefault(); const u=me();
-      state.complaints.unshift({ id:uid('complaint'), userId:u.id, userName:u.name, text:ev.target.text.value.trim(), status:'open', at:nowISO() });
-      save(); render(); alert('تم إرسال الشكوى — شكراً لك');
+      const text = ev.target.text.value.trim();
+      if (!text) return; // the form's required field covers this in the browser
+      if (text.length > 2000){ alert('نص الشكوى طويل جداً — الحد الأقصى 2000 حرف'); return; }
+      /* v37 (Stage 5): submit_complaint RPC-first (the server caps the
+         text at 2000 chars, as checked above); the blob mirror carries
+         the server's app id so the next table load merges onto it. */
+      const finish = (serverRes) => {
+        const c = { id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', at:nowISO() };
+        if (serverRes && serverRes.complaint_app_id) c.tableAppId = serverRes.complaint_app_id;
+        state.complaints.unshift(c);
+        save(); render(); alert('تم إرسال الشكوى — شكراً لك');
+        if (serverRes) loadComplaints();
+      };
+      if (tmLoaded()){
+        tmCall('submit_complaint', { p_text: text, p_category: null, p_urgent: false, p_ref_type: null, p_ref_id: null }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إرسال الشكوى — حاول مجدداً'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
 
     /* ---------- Admin ---------- */
@@ -3156,7 +3453,7 @@
       /* v36 (Stage 4): admin_approve_driver flips verification + the role
          in users AND profiles together server-side (no free month — the
          v28 rule stands; p_grant_free_month stays false). */
-      const finish = () => {
+      const finish = (serverOk) => {
         u.driver.verification = ok?'approved':'rejected';
         /* v28 (owner order): NO automatic free month at approval any more. A
            newly approved driver's subscription stays exactly as it is — null
@@ -3166,17 +3463,19 @@
            Founder periods granted BEFORE this change (seed/test data) are
            historical records and are never rewritten. */
         if (ok) u.driver.accepting = true;
-        notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
+        /* v37: admin_approve_driver notifies the user server-side — the
+           local notify() runs ONLY on the blob fallback (see parcelClaim). */
+        if (!serverOk) notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
         audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
       };
       if (tmLoaded()){
         tmCall('admin_approve_driver', { p_app_user_id: id, p_approve: !!ok, p_grant_free_month: false }, {
-          ok: finish,
+          ok: () => finish(true),
           reject: () => alert('تعذّر اعتماد/رفض السائق — حاول مجدداً'),
-          fallback: () => { finish(); idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); } });
+          fallback: () => { finish(false); idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); } });
         return;
       }
-      finish();
+      finish(false);
       idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); // v35: dual-write
     },
     /* Admin-granted free month (v28, owner order): the ONLY way a free month
@@ -3186,19 +3485,43 @@
        subscription itself (price 0, adminGrant flag), a zero-amount
        «منحة إدارة» subscription entry in the payments ledger (visible to
        the driver in «مستحقاتي»), an in-app notification, and the audit log.
-       Repeatable at admin discretion. Admin only. */
+       Repeatable at admin discretion. Admin only.
+       v37 (Stage 5): grant_free_month does it server-side in ONE
+       transaction — and extends an active period by 1 CALENDAR month, not
+       +30 days (the admin_approve_driver precedent; CONTRACT.md §7
+       deviation 3 — flagged for the owner's review, a day at most either
+       way). The mirror therefore takes the server's subscription_end and
+       skips the local ledger row + notification (the RPC writes the
+       zero-amount ledger row and notifies the driver itself); the
+       +30-day path below is the blob fallback only. */
     grantFreeMonth(userId){ if (me().role!=='admin'){ alert('صلاحية غير كافية: منح الشهر المجاني لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
-      const now=new Date();
-      const cur=u.driver.subscription;
-      const base=(cur && subActive(cur) && new Date(cur.end)>now) ? new Date(cur.end) : now;
-      const end=new Date(base); end.setDate(end.getDate()+30);
-      const endStr=end.toISOString().slice(0,10);
-      u.driver.subscription={ start:cur?cur.start:now.toISOString().slice(0,10), end:endStr, price:0, founding:false, adminGrant:true, status:'active' };
-      idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (plan 'admin_grant' preserves the grant flag in the table)
-      addPayment('subscription', userId, 0, 'admin_grant', 'granted', 'driver_to_platform');
-      notify(userId, `🎁 منحتك إدارة برق شهراً مجانياً (منحة إدارة) — اشتراكك مغطّى حتى ${endStr} دون أي مبلغ مستحق عن هذه الفترة`);
-      audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${endStr}`); save(); render();
+      const finish = (serverRes) => {
+        if (serverRes && serverRes.subscription_end){
+          setSubscriptionMirror(userId, serverRes.subscription_end, 0, { adminGrant:true });
+          audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${String(serverRes.subscription_end).slice(0,10)}`);
+          save(); render(); tmRefresh();
+          return;
+        }
+        const now=new Date();
+        const cur=u.driver.subscription;
+        const base=(cur && subActive(cur) && new Date(cur.end)>now) ? new Date(cur.end) : now;
+        const end=new Date(base); end.setDate(end.getDate()+30);
+        const endStr=end.toISOString().slice(0,10);
+        u.driver.subscription={ start:cur?cur.start:now.toISOString().slice(0,10), end:endStr, price:0, founding:false, adminGrant:true, status:'active' };
+        idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (plan 'admin_grant' preserves the grant flag in the table)
+        addPayment('subscription', userId, 0, 'admin_grant', 'granted', 'driver_to_platform');
+        notify(userId, `🎁 منحتك إدارة برق شهراً مجانياً (منحة إدارة) — اشتراكك مغطّى حتى ${endStr} دون أي مبلغ مستحق عن هذه الفترة`);
+        audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${endStr}`); save(); render();
+      };
+      if (tmLoaded()){
+        tmCall('grant_free_month', { p_app_user_id: userId }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر منح الشهر المجاني — حاول مجدداً'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     geoSave(ev, kind){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; } const f=ev.target;
       if (kind==='center'){ const id=f.cid.value||('c'+Date.now());
@@ -3402,9 +3725,29 @@
     },
     extendSub(userId){ if (!isAdmin()){ alert('صلاحية غير كافية: إدارة الاشتراكات لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
-      applyPaidSubscription(userId);
-      addPayment('subscription', userId, S().subscriptionPrice, 'cash', 'received');
-      audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
+      /* v37 (Stage 5): extend_subscription extends from max(current end,
+         today) by the months and writes the cash ledger row server-side
+         (and notifies the driver) — the mirror takes the server's
+         subscription_end and skips the local ledger row, which tmRefresh
+         brings from the table. The blob path below is unchanged. */
+      const finish = (serverRes) => {
+        if (serverRes && serverRes.subscription_end){
+          setSubscriptionMirror(userId, serverRes.subscription_end, (serverRes.amount!=null ? Number(serverRes.amount) : S().subscriptionPrice));
+        } else {
+          applyPaidSubscription(userId);
+          addPayment('subscription', userId, S().subscriptionPrice, 'cash', 'received');
+        }
+        audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('extend_subscription', { p_app_user_id: userId, p_months: 1 }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر تمديد الاشتراك — حاول مجدداً'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
     },
     /* Admin confirms a DRIVER's dues CliQ transfer to the platform (driver -> platform flow only).
        Passenger->driver CliQ fares are confirmed by the driver himself, never here.
@@ -3421,26 +3764,48 @@
          refs are marked settled to match. A renewal declaration (flagged
          forSubscription when the driver declared it from the dues card)
          also applies the paid month. Legacy subscription-kind rows have no
-         Stage 4 RPC and keep the blob confirm path. */
-      const finish = (serverRes) => {
+         Stage 4 RPC and keep the blob confirm path.
+         v37 (Stage 5): a renewal declaration goes through
+         apply_subscription_renewal instead of confirm_dues — it confirms
+         the payment AND applies the paid month in ONE transaction, and
+         settles NO commissions (CONTRACT.md §7 deviation 4: confirming a
+         renewal through plain confirm_dues by mistake would settle
+         commissions FIFO and NOT extend the subscription). The RPC also
+         notifies the driver, so the local notify() is skipped on that
+         path; the mirror takes the server's subscription_end with NO
+         client-side subscription write. */
+      const finish = (serverRes, renewalRpc) => {
         p.status='confirmed'; p.confirmedAt=nowISO(); p.confirmedBy=me().name;
         if (serverRes && Array.isArray(serverRes.settled_commissions))
           serverRes.settled_commissions.forEach(ref => { const c = state.commissions.find(x=>x.refCode===ref); if (c) c.status='settled'; });
-        if (p.kind==='subscription' || p.forSubscription){ applyPaidSubscription(p.refId);
-          notify(p.refId, `✔ أكدت إدارة برق استلام تحويل اشتراكك (${p.amount} د.أ) عبر CliQ — تم تفعيل/تمديد اشتراكك`);
+        if (p.kind==='subscription' || p.forSubscription){
+          if (renewalRpc && serverRes && serverRes.subscription_end){
+            setSubscriptionMirror(p.refId, serverRes.subscription_end, p.amount);
+          } else {
+            applyPaidSubscription(p.refId);
+            notify(p.refId, `✔ أكدت إدارة برق استلام تحويل اشتراكك (${p.amount} د.أ) عبر CliQ — تم تفعيل/تمديد اشتراكك`);
+          }
           audit(me().name, `تأكيد استلام اشتراك CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) وتفعيل اشتراكه`); }
         else { notify(p.refId, `✔ أكدت إدارة برق استلام تحويل مستحقاتك (${p.amount} د.أ) عبر CliQ — تمت تسويته في حسابك`);
           audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); }
         save(); render();
+        if (serverRes) tmRefresh();
       };
-      if (tmLoaded() && p.kind==='dues' && isServerPayment(p)){
-        tmCall('confirm_dues', { p_payment: p.tableAppId || p.id }, {
-          ok: res => { finish(res); tmRefresh(); },
-          reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
-          fallback: () => finish(null) });
+      if (tmLoaded() && isServerPayment(p)){
+        if (p.kind==='subscription' || p.forSubscription){
+          tmCall('apply_subscription_renewal', { p_payment: p.tableAppId || p.id }, {
+            ok: res => finish(res, true),
+            reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
+            fallback: () => finish(null, false) });
+        } else {
+          tmCall('confirm_dues', { p_payment: p.tableAppId || p.id }, {
+            ok: res => finish(res, false),
+            reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
+            fallback: () => finish(null, false) });
+        }
         return;
       }
-      finish(null); },
+      finish(null, false); },
     /* v32 (audit C6/F4): the missing REJECT path for driver→platform
        declarations. A rejected declaration settles nothing: the payment is
        marked 'rejected' (counted nowhere), the amount stays in the
@@ -3463,7 +3828,23 @@
       }
       finish(); },
     resolveComplaint(id){ if (!isStaffOrAdmin()){ alert('صلاحية غير كافية: حل الشكاوى للإدارة وفريق الدعم فقط'); return; }
-      const c=state.complaints.find(x=>x.id===id); if(!c) return; c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); },
+      const c=state.complaints.find(x=>x.id===id); if(!c) return;
+      /* v37 (Stage 5): resolve_complaint resolves open -> resolved
+         server-side (recording who resolved it and when, and notifying the
+         complainant) — the mirror only flips the blob status. A complaint
+         that exists only in the blob (never reached the table) is rejected
+         server-side ('no complaint'): alert, no blob change — the seam's
+         rule. The refresh re-reads the queue. */
+      const finish = (serverRes) => { c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); if (serverRes) loadComplaints(); };
+      if (tmLoaded()){
+        tmCall('resolve_complaint', { p_complaint: c.tableAppId || c.id, p_note: null }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر حل الشكوى — تحقق من حالتها'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
+    },
     /* Violations handling (feature audit item 19): admin suspends / reactivates any
        non-admin account. A suspended driver receives NO new requests (dispatch pool
        marks him ineligible + driverSeesRequest hides everything) and cannot accept,
@@ -3475,15 +3856,17 @@
       /* v36 (Stage 4): admin_suspend_user sets users.status + suspended_at/
          reason server-side (and refuses self/admin targets, as the client
          guards above already do). */
-      const finish = () => {
+      const finish = (serverOk) => {
         x.status = suspend ? 'suspended' : 'active';
         // v28: the structured suspension record rides alongside the legacy
         // status flag (both are maintained by every admin action), and the
         // user is notified in-app either way.
+        /* v37: admin_suspend_user notifies the user server-side — the local
+           notify() runs ONLY on the blob fallback (see parcelClaim). */
         if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' };
-          notify(id, '⛔ '+SUSP_MSG); }
+          if (!serverOk) notify(id, '⛔ '+SUSP_MSG); }
         else { x.suspended = null;
-          notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
+          if (!serverOk) notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
         audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
         save(); render();
       };
@@ -3494,12 +3877,12 @@
         if (sRow) sbRest('PATCH', 'users?id=eq.' + sRow.id, { status: x.status, suspended_at: suspend ? nowISO() : null, suspended_reason: suspend ? ((x.suspended&&x.suspended.reason)||'') : null }).catch(()=>{}); };
       if (tmLoaded()){
         tmCall('admin_suspend_user', { p_app_user_id: id, p_suspend: !!suspend, p_reason: (x.suspended&&x.suspended.reason)||'' }, {
-          ok: finish,
+          ok: () => finish(true),
           reject: () => alert('تعذّر تغيير حالة الحساب — لا يمكن إيقاف نفسك أو مديراً آخر'),
-          fallback: () => { finish(); patchUsersRow(); } });
+          fallback: () => { finish(false); patchUsersRow(); } });
         return;
       }
-      finish(); patchUsersRow(); },
+      finish(false); patchUsersRow(); },
     /* ---------- Warnings (v28, owner order) ----------
        «⚠️ إضافة إنذار» opens the INLINE reason dialog on the user's row
        (the app's established pattern — native prompt() never appears live);
@@ -3560,8 +3943,25 @@
     adminCancelBooking(id){ if (!isAdmin()){ alert('صلاحية غير كافية: الإلغاء الإداري لمدير النظام فقط'); return; }
       const b=state.bookings.find(x=>x.id===id); if(!b) return;
       if (!['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)) return;
-      releaseTripSeats(b);
-      b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); save(); render(); },
+      /* v37 (Stage 5): cancel_booking admits the admin too — the admin
+         cancel goes through the SAME RPC as the passenger cancel (CONTRACT
+         §6 lists cancelBooking, but a blob-only admin cancel would be
+         revived by the overlay now that the cancelled guard is removed,
+         so the admin path must use the RPC as well). */
+      const finish = (serverRes) => {
+        releaseTripSeats(b);
+        b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('cancel_booking', { p_booking: b.tableAppId || b.id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إلغاء الحجز — تحقق من حالته'),
+          fallback: () => finish(null) });
+        return;
+      }
+      finish(null);
+    },
     /* INLINE two-step confirm (native confirm() never appears live): first click
        turns the header button into «متأكد؟ تأكيد إعادة التعيين», second click resets. */
     resetDemo(){ if (!isAdmin()){ alert('صلاحية غير كافية: إعادة تعيين البيانات لمدير النظام فقط'); return; }
@@ -3681,6 +4081,26 @@
       board: JSON.parse(JSON.stringify(REF.tripsMoney.board))
     }),
     loadTripsMoney: () => loadTripsMoney(),
+    /* v37 (Stage 5): complaints / notifications / audit seams for tests —
+       loaded flags + row counts (+ the audit rows), and the loaders. */
+    complaints: () => ({
+      loaded: REF.complaints.loaded,
+      count: REF.complaints.rows.length,
+      rows: JSON.parse(JSON.stringify(REF.complaints.rows))
+    }),
+    loadComplaints: () => loadComplaints(),
+    notifs: () => ({
+      loaded: REF.notifs.loaded,
+      count: REF.notifs.rows.length,
+      rows: JSON.parse(JSON.stringify(REF.notifs.rows))
+    }),
+    loadNotifications: () => loadNotifications(),
+    auditRows: () => ({
+      loaded: REF.auditRows.loaded,
+      count: REF.auditRows.rows.length,
+      rows: JSON.parse(JSON.stringify(REF.auditRows.rows))
+    }),
+    loadAudit: (limit, offset, entity) => loadAuditRows(limit, offset, entity),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
@@ -3998,9 +4418,9 @@
      manual راكب/سائق toggle any more — render() derives ui.mode from the
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
-  const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support'];
+  const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support','privacy','terms'];
   const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','track'].concat(PASS_MENU_TABS);
-  const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support'];
+  const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support','privacy','terms'];
   const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','track'].concat(DRV_MENU_TABS);
 
   function userShell(u){
@@ -4029,6 +4449,8 @@
     else if (ui.tab==='notifs') body=notifView(u);
     else if (ui.tab==='driver') body=driverView(u);
     else if (ui.tab==='support') body=supportView(u);
+    else if (ui.tab==='privacy') body=privacyView();
+    else if (ui.tab==='terms') body=termsView();
     else if (ui.tab==='menu') body=menuView(u);
     else if (ui.tab==='profile') body=profileView(u);
     else if (ui.tab==='points') body=pointsView(u);
@@ -4060,6 +4482,9 @@
       ${menuRow(ic('bell'),'الإشعارات',"A.setTab('notifs')",notifTail)}
       <h3 class="menu-sec">الدعم</h3>
       ${menuRow(ic('help'),'الدعم والمساعدة',"A.setTab('support')")}
+      <h3 class="menu-sec">قانوني</h3>
+      ${menuRow(ic('receipt'),'سياسة الخصوصية',"A.setTab('privacy')")}
+      ${menuRow(ic('receipt'),'الشروط والأحكام',"A.setTab('terms')")}
       <p></p>
       ${menuRow(ic('logout'),'تسجيل الخروج',"A.logout()")}
       </div>`;
@@ -4075,6 +4500,9 @@
     ${menuRow(ic('car'),'التقديم كسائق',"A.setTab('driver')")}
     <h3 class="menu-sec">الدعم</h3>
     ${menuRow(ic('help'),'الدعم والمساعدة',"A.setTab('support')")}
+    <h3 class="menu-sec">قانوني</h3>
+    ${menuRow(ic('receipt'),'سياسة الخصوصية',"A.setTab('privacy')")}
+    ${menuRow(ic('receipt'),'الشروط والأحكام',"A.setTab('terms')")}
     <p></p>
     ${menuRow(ic('logout'),'تسجيل الخروج',"A.logout()")}
     </div>`;
@@ -4533,7 +4961,7 @@
   function notifView(u){
     const mine = (state.notifications||[]).filter(n=>n.userId===u.id);
     return `<div class="card"><h2>🔔 إشعاراتي</h2>
-    ${mine.length? mine.map(n=>`<p>${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span></p>`).join('') : emptyStateHtml('bell','لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك','تصفح الرحلات المنشورة',"A.setTab('trips')")}</div>`;
+    ${mine.length? mine.map(n=>`<p>${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span>${n.read?'':` <button type="button" class="btn-sm btn-ghost" onclick="A.markNotifRead('${n.tableAppId||n.id}')">تحديد كمقروء</button>`}</p>`).join('') : emptyStateHtml('bell','لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك','تصفح الرحلات المنشورة',"A.setTab('trips')")}</div>`;
   }
 
   /* v17 cascading location selects (محافظة ← لواء ← منطقة ← حي/تجمع سكني):
@@ -4896,6 +5324,74 @@
     return `<div class="card"><h2>الدعم والشكاوى</h2><form onsubmit="A.submitComplaint(event)"><label>نص الشكوى / طلب الدعم</label>
     <textarea name="text" required rows="3"></textarea><p><button class="btn">إرسال</button></p></form>
     ${mine.map(c=>`<p><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'قيد المعالجة'}</span> ${esc(c.text)} <span class="muted">${esc(c.at)}</span></p>`).join('')}</div>`;
+  }
+
+  /* ---------- Privacy + Terms (v37, Stage 5 — DRAFTS for the owner) ----------
+     Both pages are written ONLY from what the app ACTUALLY does today
+     (phones visible to the trip's parties, CliQ aliases, documents in a
+     private bucket, the money flows, the audit log) plus the audit §13
+     open questions. Anything the owner has NOT decided is a plainly
+     marked placeholder block («بانتظار قرار المالك — مسودة»), NEVER
+     stated as fact. Neither page claims any licensing or registration
+     status. The owner reviews and decides every placeholder before
+     these pages become the app's settled position. */
+  function legalDraftBanner(){
+    return `<div class="notice warn"><b>مسودة للمراجعة:</b> هذه الصفحة مسودة بانتظار قرارات المالك — ليست نصاً قانونياً نهائياً، ولا تعني أي وضع ترخيص أو تسجيل لبرق.</div>`;
+  }
+  function legalPlaceholder(text){
+    return `<div class="notice warn"><b>بانتظار قرار المالك — مسودة:</b> ${text}</div>`;
+  }
+  function privacyView(){
+    return `<div class="card"><h2>🔒 سياسة الخصوصية</h2>
+    ${legalDraftBanner()}
+    <h3>١. ما البيانات التي نجمعها ولماذا</h3>
+    <p>نطلب منك عند التسجيل: الاسم الكامل، رقم الهاتف، والبريد الإلكتروني — الهاتف هو معرّف حسابك لتسجيل الدخول. تاريخ الميلاد والجنس والصورة الشخصية اختيارية وتُعدَّل من «المعلومات الشخصية». إن تقدمت كسائق نطلب أيضاً: صورة الهوية ورخصة القيادة وصورة المركبة وبياناتها، ومركز عملك الأساسي والمناطق التي تخدمها وحدود الأمانات التي تقبلها.</p>
+    <p>عند استخدام الخدمة نحفظ: تفاصيل حجوزاتك وأماناتك (المسار، المحافظة/اللواء/المنطقة/الحي، العنوان الذي كتبته، اسم المستلم ورقمه للأمانات)، ونقاط الولاء، وإشعاراتك داخل التطبيق، ومراجع تحويلات CliQ التي يعلنها السائقون (رقم العملية فقط). موقعك الحي يُشارك فقط عندما يفعّل السائق مشاركته بنفسه أثناء رحلة نشطة، ويتوقف بإيقافه لها.</p>
+    <h3>٢. من يرى بياناتك</h3>
+    <p>رقم هاتفك يظهر للطرف الآخر في حجزك أو أمانتك فقط: الراكب يرى هاتف سائقه، والسائق يرى هاتف راكبه، والسائق الذي يتولّى أمانتك يرى هاتفك وهاتف المستلم — ولا يظهر رقمك في لوحة الرحلات المنشورة، التي تعرض اسم السائق وتقييمه ومركبته فقط، بلا هاتف أو بريد أو اسم CliQ. الإدارة وفريق الدعم يرون بيانات الحسابات لأغراض الاعتماد والدعم وحل الشكاوى فقط.</p>
+    <p>الدفع: اسم CliQ الخاص بالسائق يظهر للراكب بعد إسناد الحجز إليه ليدفع له مباشرة؛ وأسماء CliQ الخاصة بالمنصة تظهر للسائقين فقط في شاشة «مستحقاتي» وللإدارة، ولا تظهر للركاب. المنصة لا تحتفظ بأموال العملاء ولا تدير محفظة.</p>
+    <h3>٣. أين تُحفظ بياناتك</h3>
+    <p>تُحفظ البيانات في قاعدة بيانات التطبيق (Supabase) مع نسخة محلية على جهازك للمزامنة والعمل دون اتصال. وثائق السائق وصوره تُحفظ في تخزين خاص (روابط موقعة مؤقتة) ولا تُعرض إلا للإدارة — ولا تُحفظ كصور مضمّنة في بيانات التطبيق. الخرائط تُحمَّل من Google (بلاطات الخريطة وخدمة قياس المسافات عند توفرها).</p>
+    <h3>٤. سجل العمليات</h3>
+    <p>كل عملية مالية أو إدارية (حجز، إكمال، دفع، اعتماد، إيقاف، حل شكوى…) تُسجَّل في سجل تدقيق مع اسم الفاعل ووقتها، ولا يمكن تعديل السجل أو حذفه — ويراه المدير فقط.</p>
+    <h3>٥. ما تتحكم فيه</h3>
+    <p>تعدّل اسمك وبريدك وهاتفك وتاريخ ميلادك وجنسك وصورتك من «المعلومات الشخصية»، وتوقف مشاركة موقعك الحي في أي وقت، وتوقف استقبال الأمانات من «إعدادات عملي» إن كنت سائقاً. التحليلات الظاهرة للإدارة تُحسب داخل التطبيق من بياناته نفسها، ولا تُرسل بياناتك إلى جهات تحليلات خارجية.</p>
+    <h3>٦. أمور لم تُحسم بعد</h3>
+    ${legalPlaceholder('مدة الاحتفاظ ببياناتك بعد حذف الحساب أو انتهاء العلاقة، وحقوق الحذف والتصحيح والاطلاع بموجب قانون حماية البيانات الشخصية الأردني، وآلية تقديم طلب حذف أو تصحيح — لم يحددها المالك بعد.')}
+    ${legalPlaceholder('مشاركة البيانات مع أي جهة خارج مزودي الخدمة التقنية (الاستضافة والخرائط) — لا مشاركة حالياً خارجهم، وأي مشاركة مستقبلية تحتاج قراراً صريحاً من المالك.')}
+    ${legalPlaceholder('الحد الأدنى لعمر مستخدم الخدمة — لم يحدده المالك بعد.')}
+    ${legalPlaceholder('موافقات التتبع: هل يتطلب تشغيل GPS وتتبع السائقين موافقات أو إفصاحات خاصة تتجاوز الموافقة داخل التطبيق — سؤال مفتوح من التدقيق (§13 بند 15).')}
+    </div>`;
+  }
+  function termsView(){
+    return `<div class="card"><h2>📜 الشروط والأحكام</h2>
+    ${legalDraftBanner()}
+    <h3>١. ما خدمة برق</h3>
+    <p>برق تطبيق يربط بين الركاب والسائقين لنقل الركاب والأمانات بين محافظات الأردن (المفرق، عمّان، الزرقاء، إربد، الرمثا، جرش، عجلون). الراكب يحجز مقعداً في رحلة منشورة أو يطلب رحلة، والسائق ينشر رحلاته ويقبل الطلبات ويتولّى الأمانات المعلنة.</p>
+    ${legalPlaceholder('الطبيعة القانونية للعلاقة: هل برق وسيط حجز فقط أم ناقل، وما مسؤوليتها القانونية عن أفعال السائقين (حوادث، فقدان أمانات) — لم يقررها المالك بعد، وهي من أسئلة التدقيق (§13 بنود 1–3).')}
+    <h3>٢. الأسعار والدفع</h3>
+    <p>الأجرة الأساسية 5 د.أ للمقعد، ويُضاف رسم مسافة حسب بُعد نقطة الاستلام/التسليم عن المركز: حتى 7 كم بلا إضافة، حتى 15 كم +1 د.أ، حتى 30 كم +2 د.أ، وفوق 30 كم يكون السعر عرض سعر مخصصاً يوافق عليه المدير قبل تأكيد الحجز. أجرة الأمانة = أجرة المسار × معامل الحجم + رسم الوزن. عمولة المنصة 0.50 د.أ عن كل مقعد مكتمل وكل أمانة مسلّمة، واشتراك السائق الشهري 10 د.أ.</p>
+    <p>الراكب يدفع أجرته للسائق مباشرة — نقداً، أو عبر CliQ إلى اسم CliQ الخاص بالسائق نفسه الذي يظهر له بعد الإسناد — ويؤكد السائق استلامه بـ«موافق — استلمت الدفع». لا تُحتسب الأجرة مُسوّاة إلا بعد موافقة السائق، مهما أكّد الراكب الدفع من جهته. مستحقات المنصة (العمولات والاشتراكات) يحوّلها السائق إلى إدارة برق عبر CliQ، وتؤكد الإدارة استلامها؛ ولا يوجد تكامل CliQ تلقائي ولا محفظة منصة.</p>
+    <h3>٣. الحجز والإلغاء والتقييم</h3>
+    <p>يمكن إلغاء الحجز من الحالات الحية فقط (بانتظار التوزيع، بانتظار التسعيرة، مُسند، مقبول) — ويُعاد المقعد إلى الرحلة المنشورة فور الإلغاء. بعد إكمال الرحلة يقيّم الراكب سائقه مرة واحدة من 1 إلى 5. نقاط الولاء: +10 نقاط ترحيبية عند التسجيل و+1 عن كل رحلة مكتملة؛ واستبدال النقاط برحلة مجانية فكرة مستقبلية غير مفعّلة حالياً.</p>
+    ${legalPlaceholder('سياسة الاسترداد والتعويض عند الإلغاء أو عدم الحضور، وأي رسوم إلغاء — لم يقررها المالك بعد (التدقيق F8/G-07). حالياً: الإلغاء لا ينشئ أي دفعة ولا يسترد أي مبلغ تلقائياً.')}
+    <h3>٤. الأمانات</h3>
+    <p>للأمانة رمزان منفصلان من 4 أرقام: رمز استلام ورمز تسليم، يصلان إلى المُرسل فقط، ولكل رمز 5 محاولات تحقق. السائق يتولّى الأمانات المعلنة ضمن مناطق عمله وحدوده، ويمكنه أو للإدارة رفض أمانة مشبوهة مع ذكر السبب إلزاماً، ويُشعر المُرسل بالسبب.</p>
+    ${legalPlaceholder('المواد المحظور نقلها، ومسؤولية المحتوى المجهول، وواجب المنصة في الفحص أو الإقرار — لم يقررها المالك بعد (التدقيق §13 بند 13).')}
+    <h3>٥. السائقون</h3>
+    <p>العمل كسائق يتطلب اعتماد الإدارة بعد تقديم الوثائق، واشتراكاً شهرياً فعّالاً. الشهر المجاني لا يُمنح تلقائياً عند الاعتماد — يمنحه المدير صراحة فقط. الإنذارات لا توقف أي حساب تلقائياً مهما بلغ عددها؛ قرار الإيقاف أو إعادة التفعيل للمدير وحده. عند حذف حساب تبقى سجلاته التاريخية (رحلات/حجوزات/أمانات/عمولات) منسوبة لاسمه.</p>
+    ${legalPlaceholder('تصنيف علاقة السائق (مستقل أم عامل) وآثارها على الضمان الاجتماعي والمسؤولية — لم يقررها المالك بعد (التدقيق §13 بند 9).')}
+    <h3>٦. السلامة</h3>
+    <p>في الحجز النشط يظهر للراكب والسائق زر طوارئ (اتصال 911) وزر بلاغ طوارئ داخل التطبيق يُشعر الإدارة فوراً. مشاركة الموقع الحي أثناء الرحلة اختيارية ويفعّلها السائق بنفسه.</p>
+    <h3>٧. أمور لم تُحسم بعد</h3>
+    ${legalPlaceholder('الترخيص: ما الترخيص المطلوب من هيئة تنظيم النقل البري لتشغيل منصة حجز، وهل تستطيع سيارات خاصة بملكية فردية نقل ركاب بأجر، والشكل القانوني للشركة والتزامات ضريبة الدخل/المبيعات والفوترة الإلكترونية (JoFotara) — كلها أسئلة مفتوحة (التدقيق §13 بنود 1–2، 4).')}
+    ${legalPlaceholder('تدفقات CliQ: هل يثير قبض العمولات والاشتراكات عبر أسماء مستعارة شخصية أسئلة ترخيص نشاط مالي لدى البنك المركزي، ومتى يلزم حساب تجاري أو بوابة دفع مرخصة (التدقيق §13 بند 5).')}
+    ${legalPlaceholder('التأمين: ما التغطيات الإلزامية (مسؤولية ركاب، بضائع) وعلى من تقع — لم يقررها المالك بعد (التدقيق §13 بند 8).')}
+    ${legalPlaceholder('حماية المستهلك: التزامات الاسترداد والتعويض والإفصاح السعري المسبق للخدمات المحجوزة إلكترونياً (التدقيق §13 بند 6).')}
+    ${legalPlaceholder('العلامة التجارية: اسم «BARQ/برق» ونطاق barq.jo محجوز لشركة أخرى — مخاطر التعدي وخيارات الاسم/النطاق (التدقيق §13 بند 10).')}
+    ${legalPlaceholder('الاحتفاظ بالسجلات المالية ومدده لأغراض ضريبية/رقابية (التدقيق §13 بند 14)، وصحة العقود الإلكترونية وإثباتها (بند 12)، وآلية قبول هذه الشروط بشكل ملزم داخل التطبيق (بند 11).')}
+    <p class="muted">هذه الصفحة مسودة أُعدّت من سلوك التطبيق الفعلي وأسئلة التدقيق المفتوحة (§13) — لا تُقرأ استشارة قانونية ولا موقفاً نهائياً للشركة.</p>
+    </div>`;
   }
 
   /* ================= ADMIN ================= */
@@ -5495,7 +5991,19 @@
     <h3>🌍 توصية توسّع</h3><div class="notice info">${esc(exp.recommendation)}</div>
     <p class="muted">اقتراح أفضل سائق لكل طلب يعمل فعلياً عبر BARQ Smart Dispatch (نقاط: اعتماد + اشتراك + تطابق مسار/منطقة + قرب الموعد + المقاعد) — جرّبه بإنشاء حجز جديد. القرارات المالية والقانونية لا تُترك لأي نموذج غير مقيد: كل القواعد هنا حتمية وقابلة للاختبار.</p></div>`;
   }
+  /* v37 (Stage 5): the audit screen reads the server audit log through
+     admin_list_audit (paged, newest first) when the caller is the admin
+     — the server log is append-only and actor-stamped by Auth, never by
+     a client-sent name. Staff keep the blob audit view below (the RPC
+     returns an empty set to non-admins). On ANY load failure the blob
+     fallback renders exactly as v36. */
   function adminAudit(){
+    if (isAdmin() && !auditRowsLoaded() && !REF.auditRows._promise) loadAuditRows();
+    if (auditRowsLoaded()){
+      const rows = REF.auditRows.rows||[];
+      return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><p class="muted">سجل الخادم — كل عملية موثقة بفاعلها ووقتها، ولا يمكن تعديله أو حذفه.</p><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
+      ${rows.map(a=>`<tr><td>${esc(String(a.created_at||'').replace('T',' ').slice(0,16))}</td><td>${esc(a.actor_name || a.actor_app_id || '—')}</td><td>${esc(a.action||'')}${a.entity?` <span class="muted">(${esc(a.entity)}${a.entity_id?(' '+esc(a.entity_id)):''})</span>`:''}</td></tr>`).join('')}</table>${rows.length?'':'<p class="muted">لا عمليات مسجلة بعد</p>'}</div>`;
+    }
     return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
     ${state.audit.map(a=>`<tr><td>${esc(a.at)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`).join('')}</table></div>`;
   }
