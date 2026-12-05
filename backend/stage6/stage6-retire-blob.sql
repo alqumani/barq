@@ -295,9 +295,14 @@ revoke all on sequence public.app_state_history_id_seq from anon, authenticated;
 -- (every client carried every booking); with the blob retired, drivers
 -- would see NO incoming requests at all. This section recreates both
 -- policies in the Stage 4 shape with two widenings, nothing else:
---   * staff read via public.is_staff() (Stage 5 s1: admin or staff) —
---     the Stage 4 policies named is_admin() only, so staff inboxes were
---     parties-only too, also masked by the blob;
+--   * staff read via public.is_staff() — the Stage 4 policies named
+--     is_admin() only, so staff inboxes were parties-only too, also
+--     masked by the blob. CUTOVER CORRECTION (main session, before this
+--     section ran live): the original Stage 6 draft wrote is_staff()
+--     ALONE, assuming it meant admin-or-staff — but the live is_staff()
+--     (Stage 5 s2) is staff-ONLY, so the draft would have stripped the
+--     ADMIN's bookings/parcels reads. The policies below therefore keep
+--     is_admin() AND add is_staff();
 --   * bookings gain the parcels-style pool clause: driver_id is null
 --     AND status = 'pending_dispatch' AND public.is_driver().
 -- pending_quote bookings stay OUT of the pool (no price yet — the admin
@@ -307,7 +312,7 @@ alter table public.bookings enable row level security;
 drop policy if exists bookings_read_parties_admin on public.bookings;
 create policy bookings_read_parties_admin on public.bookings
   for select to authenticated
-  using (public.is_staff() or exists (
+  using (public.is_admin() or public.is_staff() or exists (
     select 1 from public.profiles p
     join public.users u on u.app_user_id = p.app_user_id
     where p.id = auth.uid() and (u.id = bookings.passenger_id or u.id = bookings.driver_id))
@@ -321,7 +326,7 @@ alter table public.parcels enable row level security;
 drop policy if exists parcels_read_parties_admin on public.parcels;
 create policy parcels_read_parties_admin on public.parcels
   for select to authenticated
-  using (public.is_staff() or exists (
+  using (public.is_admin() or public.is_staff() or exists (
     select 1 from public.profiles p
     join public.users u on u.app_user_id = p.app_user_id
     where p.id = auth.uid() and (u.id = parcels.sender_id or u.id = parcels.driver_id))
