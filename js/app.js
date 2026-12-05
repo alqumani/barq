@@ -1,25 +1,26 @@
-/* BARQ app — unified Passenger/Driver PWA + Admin. State: localStorage 'barq_state_v1' (offline cache)
-   + live sync to Supabase via the app_state bridge (js/config.js + backend/INTEGRATION.md stage 1)
-   + reference data (geo / route_pricing / settings) from relational tables (stage 2, v34).
-   + trips/bookings/parcels + the money ledgers from relational tables
-   through the Stage 4 RPCs (stage 4, v36): the server price is
-   authoritative, proof codes are verified server-side, and the blob
-   stays as the offline fallback mirror until Stage 6. */
+/* BARQ app — unified Passenger/Driver PWA + Admin.
+   v38 (Foundation Stage 6 — audit §14): THE BLOB IS RETIRED. There is
+   no app_state sync, no localStorage state and no seed-on-boot: every
+   read comes from the relational tables (reference data — Stage 2,
+   identity — Stage 3, trips/bookings/parcels/money — Stage 4,
+   complaints/notifications/audit — Stage 5, centers/zones — Stage 6)
+   and every write goes through their REST endpoints or SECURITY
+   DEFINER RPCs. The in-memory `state` is a per-session view assembled
+   by the loaders' overlays; it is never persisted. Where a core table
+   cannot be loaded the app shows an honest connection-error state
+   (bootError) instead of resurrecting stale data. */
 (function () {
   'use strict';
   const P = window.BARQ_PRICING, D = window.BARQ_DISPATCH, AI = window.BARQ_AI;
-  const LS = 'barq_state_v1', SES = 'barq_session_v1';
-  /* v33 (Foundation Stage 1 — audit §14): Supabase Auth is the ONLY
-     authority for sign-in. The Auth session (access/refresh tokens + expiry
-     + the Auth user) lives under its OWN key, separate from the UI session
-     pointer (SES, which merely names the blob user whose shell is shown).
-     AUTH_FALLBACK_LOCAL is an emergency kill-switch and MUST stay false:
-     while false, the blob-era in-app password comparison is never used —
-     a correct blob password with a rejected Auth sign-in does NOT log in.
-     (Flipping it to true would restore the v32 blob check in A.login's
-     catch path — an outage escape hatch, not a silent fallback.) */
+  const SES = 'barq_session_v1';
+  /* v33 (Foundation Stage 1 — audit §14), kept in v38: Supabase Auth is
+     the ONLY authority for sign-in — there is no local password
+     comparison anywhere in this file (the blob-era fallback branch and
+     its kill-switch were deleted in Stage 6). The Auth session (access/
+     refresh tokens + expiry + the Auth user) lives under its OWN key,
+     separate from the UI session pointer (SES, which merely names the
+     app user whose shell is shown). */
   const AUTH_LS = 'barq_auth_v1';
-  const AUTH_FALLBACK_LOCAL = false;
   let state, session = JSON.parse(localStorage.getItem(SES) || 'null');
   let authSession = loadAuthSession();
   function loadAuthSession(){
@@ -38,129 +39,27 @@
              resetOpen:false, resetMsg:null, // v33: «نسيت كلمة المرور؟» inline recovery form on the login card (session-only)
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
-             warnFor:null, duesMode:null }; // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
+             warnFor:null, duesMode:null, bootError:false }; // v38: bootError = signed in but the core tables failed to load (honest error state, no stale fallback) // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
 
-  function load() {
-    try { state = JSON.parse(localStorage.getItem(LS)); } catch(e){ state = null; }
-    if (!state || state.v !== 1) { state = window.BARQ_seedState(); persistLocal(); }
-    migrateState();
+  /* v38 (Stage 6): the in-memory state starts EMPTY — no localStorage
+     read, no demo seed. The loaders (bootSync → loadAllTables) fill it
+     from the tables; settings start as the pricing module's built-in
+     defaults purely so pre-load renders never crash (they are display
+     defaults, replaced by public_config the moment it lands — the
+     server re-prices every mutation anyway). seq is an in-memory id
+     counter for app ids (bookings/parcels/complaints still carry
+     client-generated app ids — the tables' client_key/app_id columns
+     were designed for exactly that in Stages 4–5). */
+  function emptyState(){
+    return { v:1, settings: JSON.parse(JSON.stringify(P.DEFAULT_SETTINGS)), centers:[], zones:[],
+      users:[], trips:[], bookings:[], parcels:[], commissions:[], payments:[], complaints:[],
+      notifications:[], audit:[], pointsLog:[], geoDistances:{}, seq:{} };
   }
+  function load() { state = emptyState(); }
   /* Governorate-center coordinates (Google Maps integration, 2026-12-04) — used ONLY
      to fill centers that predate the lat/lng fields; admin edits are preserved. */
   const CENTER_COORDS = { mafraq:[32.3436,36.2080], amman:[31.9539,35.9106], zarqa:[32.0728,36.0880],
     irbid:[32.5556,35.8500], ramtha:[32.5594,36.0069], jerash:[32.2728,35.8964], ajloun:[32.3326,35.7517] };
-  function migrateState() {
-    /* v29: the shared blob carries a monotonically increasing sync revision
-       (see the sync-integrity notes at the bridge). Older blobs default to 0. */
-    if (typeof state.rev !== 'number' || !(state.rev >= 0)) state.rev = 0;
-    /* v34 (Foundation Stage 2 — audit §14): the blob's geo/settings sections
-       are READ-IGNORED after cutover — the app reads geography, route
-       overrides and settings from the relational tables (REF, below) and
-       never writes the blob's settings/geoDistances either, so the blob
-       keeps its last v33 values untouched and a rollback to the v33 build
-       still works. The CliQ defaults below are therefore DELETED (the
-       platform aliases now live only in the admin-only settings table);
-       the other fills stay: they keep the blob self-consistent for a
-       rollback build, and S() still falls back to them pre-cutover. */
-    if (!state.settings) state.settings = {};
-    // Migration: distance-based pricing tiers (owner policy 2026-12-04) — fill defaults when missing, keep admin edits
-    state.settings.distanceTiers = Object.assign({}, P.DEFAULT_SETTINGS.distanceTiers, state.settings.distanceTiers||{});
-    // Migration: corrected payment model (owner, 2026-12-04) — payments carry a direction;
-    // passenger fares flow passenger_to_driver, platform dues flow driver_to_platform.
-    (state.payments||[]).forEach(p=>{ if(!p.direction) p.direction = (p.kind==='subscription'||p.kind==='dues') ? 'driver_to_platform' : 'passenger_to_driver';
-      if (p.status==='pending_cliq_confirmation'){ p.status = p.direction==='driver_to_platform' ? 'pending_admin_confirmation' : 'pending_driver_confirmation'; } });
-    (state.bookings||[]).forEach(b=>{ if (b.paymentStatus==='pending_cliq_confirmation') b.paymentStatus='pending_driver_confirmation'; });
-    state.users.forEach(u=>{ if (u.driver && u.driver.driverCliqAlias===undefined) u.driver.driverCliqAlias=''; });
-    // Migration: account status (violations/suspension, feature audit 2026-12-04) — everyone active unless admin suspended them
-    state.users.forEach(u=>{ if (!u.status) u.status='active'; });
-    // Migration: warnings + structured suspension (v28, owner order 2026-12-05) —
-    // every user gains a warnings list (empty = no warnings, nothing invented);
-    // `suspended` mirrors the legacy status flag: an account already suspended
-    // under the old flag gains the object with unknown at/reason (null/''),
-    // everyone else gets null. The admin's explicit actions maintain both.
-    state.users.forEach(u=>{ if (!Array.isArray(u.warnings)) u.warnings = [];
-      if (u.suspended===undefined) u.suspended = (u.status==='suspended') ? { at:null, reason:'' } : null; });
-    // Migration: favourite addresses (v24) — every user carries a favorites list
-    state.users.forEach(u=>{ if (!Array.isArray(u.favorites)) u.favorites=[]; });
-    // Migration: driver rating bookkeeping (running average + count) and the parcel opt-in flag.
-    // ratingCount seeds at 1 when a (demo) rating already exists so the stored average is
-    // treated as one rating's worth and real passenger ratings keep averaging from there.
-    state.users.forEach(u=>{ if (!u.driver) return;
-      if (u.driver.ratingCount===undefined) u.driver.ratingCount = u.driver.rating ? 1 : 0;
-      if (u.driver.acceptsParcels===undefined) u.driver.acceptsParcels = true; // existing drivers keep receiving parcels by default
-    });
-    // Migration: every parcel needs a proofCode for the inline proof flow (older/demo parcels may lack one)
-    (state.parcels||[]).forEach(p=>{ if(!p.proofCode) p.proofCode=String(Math.floor(1000+Math.random()*9000)); });
-    // Migration: in-app notifications (spec round 2026-12-04) — the list + its id sequence
-    if (!Array.isArray(state.notifications)) state.notifications = [];
-    if (!state.seq) state.seq = {};
-    if (state.seq.notification===undefined) state.seq.notification = 100;
-    // Migration: per-trip parcel acceptance (spec round 2026-12-04) — trips published
-    // before the per-trip checkbox existed default to accepting parcels (display + storage)
-    (state.trips||[]).forEach(t=>{ if (t.acceptsParcels===undefined) t.acceptsParcels = true; });
-    // Migration: driver parcel limits + uploaded images (final spec batch 2026-12-04) —
-    // defaults keep existing drivers unlimited (largest size, no weight cap, no photo)
-    state.users.forEach(u=>{ if (!u.driver) return;
-      if (u.driver.maxParcelSize===undefined) u.driver.maxParcelSize='large';
-      if (u.driver.maxParcelWeightKg===undefined) u.driver.maxParcelWeightKg=null;
-      if (u.driver.photo===undefined) u.driver.photo='';
-      if (u.driver.docs && u.driver.docs.images===undefined) u.driver.docs.images={ license:'', vehicleLicense:'', insurance:'' };
-    });
-    // Migration: parcel category + uploaded photo — older parcels default to a general parcel, no photo
-    (state.parcels||[]).forEach(p=>{ if(!p.category) p.category='طرد عام'; if(p.photo===undefined) p.photo=''; });
-    // Migration: center coordinates (Google Maps integration, 2026-12-04) — fill from
-    // the known governorate centers only when missing; admin-entered values win.
-    (state.centers||[]).forEach(c=>{ const co = CENTER_COORDS[c.id];
-      if (co){ if (c.lat==null) c.lat=co[0]; if (c.lng==null) c.lng=co[1]; } });
-    // Migration: driver live-location sharing (Google Maps integration, 2026-12-04) —
-    // nobody shares until he turns the toggle on during an active trip.
-    state.users.forEach(u=>{ if (!u.driver) return;
-      if (u.driver.liveLocation===undefined) u.driver.liveLocation=null;
-      if (u.driver.sharingLocation===undefined) u.driver.sharingLocation=false; });
-    // Migration: official administrative hierarchy (v17, 2026-12-04) — admin distance
-    // overrides per locality live in state.geoDistances (pathKey -> km) in the
-    // v33 blob; v34 (Stage 2) reads/writes them in the geo_localities table
-    // instead and never touches this field — it is kept only so a rollback
-    // build still finds the shape it expects. Drivers gain localitiesServed
-    // (picked hierarchy localities for «إعدادات عملي») alongside the legacy
-    // zonesServed zone ids.
-    if (!state.geoDistances || typeof state.geoDistances!=='object' || Array.isArray(state.geoDistances)) state.geoDistances = {};
-    state.users.forEach(u=>{ if (u.driver && !Array.isArray(u.driver.localitiesServed)) u.driver.localitiesServed=[]; });
-    // Migration: loyalty points (owner v23 package, 2026-12-05) — settings knobs
-    // filled from the pricing defaults ONLY when missing (admin edits preserved);
-    // every user gains a pointsBalance of 0 (a DEFAULT, not an award — seed/demo
-    // accounts are NOT retroactively granted welcome points; the +welcome award
-    // happens only inside A.register). The points history lives in state.pointsLog.
-    if (S().welcomePoints===undefined) S().welcomePoints = P.DEFAULT_SETTINGS.welcomePoints;
-    if (S().pointsPerTrip===undefined) S().pointsPerTrip = P.DEFAULT_SETTINGS.pointsPerTrip;
-    // Migration: departure-board viability threshold (v25) — default from the
-    // pricing defaults ONLY when missing (admin edits preserved).
-    if (S().viabilityMinSeats===undefined) S().viabilityMinSeats = P.DEFAULT_SETTINGS.viabilityMinSeats;
-    state.users.forEach(u=>{ if (u.pointsBalance===undefined) u.pointsBalance = 0; });
-    // Migration: profile-screen fields (v25) — personal photo + date of birth +
-    // gender live on the user record; empty string = «غير مضاف» on the screen.
-    state.users.forEach(u=>{ if (u.photo===undefined) u.photo=''; if (u.dob===undefined) u.dob=''; if (u.gender===undefined) u.gender=''; });
-    if (!Array.isArray(state.pointsLog)) state.pointsLog = [];
-    if (state.seq.points===undefined) state.seq.points = 100;
-    // Migration: payment handshake (v23) — bookings completed BEFORE the handshake
-    // existed whose fare payment record is already settled ('paid_to_driver' under
-    // the old cash flow, or 'confirmed') are stamped paymentStatus 'confirmed', so
-    // the revenue report's settled/pending split treats legacy data consistently.
-    // The handshake fields themselves (paymentPassengerMarkedAt /
-    // paymentDriverConfirmedAt) stay null on those records — nothing is invented.
-    (state.bookings||[]).forEach(b=>{ if (b.status==='completed' && !b.paymentStatus){
-      const p = (state.payments||[]).find(x=>x.kind==='booking' && x.refId===b.id && x.direction!=='driver_to_platform');
-      if (p && (p.status==='paid_to_driver' || p.status==='confirmed')) b.paymentStatus = 'confirmed'; } });
-  }
-  /* ----- Payment model (owner correction, 2026-12-04) -----
-     Flow A: passenger pays the DRIVER directly — cash, or CliQ to the DRIVER's OWN alias
-             (driver.driverCliqAlias). The DRIVER confirms CliQ receipt on his own screen.
-     Flow B: the DRIVER settles platform dues (commissions + subscriptions) to the
-             PLATFORM CliQ (settings.cliq_alias / cliq_alias_alt) — shown ONLY to drivers/admin.
-     platformCliqText() must NEVER be rendered on a passenger-facing screen.
-     v34 (Stage 2): the aliases come from the admin-only settings TABLE
-     (REF.adminSettings, loaded lazily) — NEVER from the blob's settings
-     object, which no longer carries them after cutover. */
   function platformCliqText(){
     const a = REF.adminSettings;
     if (!a){
@@ -240,70 +139,31 @@
      رحلة). NO redemption/spending exists yet by design. awardPoints is the
      single award path; the per-booking award is guarded by refId in the log so
      a booking can never earn twice, however completion is reached. */
+  /* v38 (Stage 6): points are awarded ONLY through the award_points RPC
+     (Stage 3, redefined blob-free in Stage 6 s2) and the balance is
+     reconciled from its return — the pre-Stage-6 optimistic local award
+     and the state.pointsLog mirror are gone (points history reads
+     REF.identity.pointsLog, loaded from the points_log table). Callers
+     that run inside a money RPC (complete_booking writes points_log
+     itself) pass {skipRpc:true} and only the in-memory balance moves;
+     the next identity reload reconciles it. */
   function awardPoints(userId, delta, reason, refId, opts){
-    const u = state.users.find(x=>x.id===userId); if (!u) return 0;
-    delta = Number(delta)||0; if (!delta) return u.pointsBalance||0;
-    if (refId && (state.pointsLog||[]).some(e=>e.refId===refId && e.reason===reason)) return u.pointsBalance||0; // already awarded for this ref (blob mirror)
-    const refType = reason==='نقاط ترحيبية' ? 'welcome' : 'trip';
-    const ref = refId || ('welcome:'+userId);
-    /* v35 (Stage 3): the award_points RPC is the ledger authority — it
-       inserts the points_log row (its unique index makes a duplicate
-       award impossible even across devices) and bumps
-       users.points_balance in one transaction, returning
-       {balance, awarded}. The blob award below is the mirror: applied
-       optimistically so the UI shows the award at once; the RPC result
-       then replaces the balance with the table value (a duplicate RPC
-       answer aligns the blob instead of double-awarding it). When the
-       identity tables are unreachable (pre-cutover / offline) the RPC
-       is skipped entirely and the blob award is the whole award, exactly
-       as v34 behaved. */
-    /* v36 (Stage 4): complete_booking awards the trip points itself in the
-       same server transaction — its caller passes {skipRpc:true} so the award
-       is NOT sent through award_points a second time (that RPC authorises a
-       driver only by looking the booking up in the BLOB and cannot authorise
-       table bookings; see CONTRACT.md §4 note). The blob award below is then
-       the mirror only. */
-    if (REF.identity && REF.identity.loaded && !(opts && opts.skipRpc)){
-      const payload = { p_app_user_id:userId, p_delta:delta, p_reason:reason, p_ref_type:refType, p_ref_id:ref };
-      const applyResult = res => {
-        if (!res || typeof res.balance !== 'number') return;
-        u.pointsBalance = res.balance;
-        if (!res.awarded){
-          // Duplicate: the table already holds this award (another device
-          // awarded it) — drop the optimistic blob log entry so history
-          // does not show it twice; the balance is already the table's.
-          // (The blob welcome entry stores refId null, the RPC ref is
-          // 'welcome:<id>' — match that case by user + reason.)
-          const i = (state.pointsLog||[]).findIndex(e=>e.reason===reason && e.userId===userId && (e.refId===ref || (refType==='welcome' && e.refId==null)));
-          if (i>=0) state.pointsLog.splice(i,1);
-        }
-        save(); try { render(); } catch(e){}
-      };
-      sbRest('POST', 'rpc/award_points', payload).then(applyResult).catch(() => {
-        /* No table row yet (a new registration racing the ensure call)?
-           Create the row, then retry the award once. The retry only helps
-           self-awards — a driver cannot create his passenger's row (the
-           ensure RPC refuses a blob email that differs from the caller's
-           Auth email), so a failed trip-award retry simply leaves the
-           blob award standing until the passenger's own next login. */
-        sbRest('POST', 'rpc/ensure_my_identity_row', { p_app_user_id: userId, p_name: u.name || '', p_phone: u.phone || '' })
-          .then(() => sbRest('POST', 'rpc/award_points', payload)).then(applyResult).catch(()=>{});
-      });
-    }
-    u.pointsBalance = (u.pointsBalance||0) + delta;
-    state.pointsLog.unshift({ id:uid('points'), userId, delta, reason, at:nowISO(), refId:refId||null });
-    return u.pointsBalance;
+    const u = state.users.find(x=>x.id===userId); if (!u) return;
+    if (opts && opts.skipRpc){ u.pointsBalance = (u.pointsBalance||0) + delta; return; }
+    sbRpc('award_points', { p_app_user_id: userId, p_delta: delta, p_reason: reason,
+      p_ref_type: refId ? 'trip' : 'welcome', p_ref_id: refId || 'welcome' }).then(res => {
+      const r = Array.isArray(res) ? res[0] : res;
+      if (r && typeof r.balance === 'number') u.pointsBalance = r.balance;
+      REF.identity._promise = null; loadIdentityData();
+      try { render(); } catch(e){}
+    }).catch(()=>{});
   }
-  const FAVORITES_MAX = 10; // favourite addresses per user (v24 cap)
-  /* v35 (Stage 3): points read from the identity tables when loaded
-     (users.points_balance / points_log via REF.identity), else the blob
-     mirror — the same fallback contract as S(). */
   function pointsOf(u){ if (!u) return 0;
     if (REF.identity && REF.identity.loaded){ const row = REF.identity.byAppId[u.id]; if (row && row.points_balance != null) return row.points_balance; }
     return u.pointsBalance||0; }
   function pointsHistory(userId){
-    if (REF.identity && REF.identity.loaded){ const rows = (REF.identity.pointsLog||[]).filter(e=>e.userId===userId); if (rows.length) return rows; }
-    return (state.pointsLog||[]).filter(e=>e.userId===userId); }
+    if (REF.identity && REF.identity.loaded) return (REF.identity.pointsLog||[]).filter(e=>e.userId===userId);
+    return []; }
   /* ---------- Payment handshake (owner v23 package, 2026-12-05) ----------
      ONE state machine on the booking for BOTH methods (cash + CliQ):
        paymentStatus: null → 'pending_driver_confirmation' → 'confirmed'
@@ -316,7 +176,8 @@
      (kind 'booking') exists per booking and mirrors booking.paymentStatus.
      'Settled' (for earnings splits + the revenue report) = paymentStatus
      'confirmed'; legacy records settled under the old 'paid_to_driver' cash
-     flow are migrated to 'confirmed' at load (see migrateState). */
+     flow were renamed by the Stage 4 server seed (the client migrates
+     nothing at load from v38 — there is no local state to migrate). */
   function bookingPaymentRecord(b){ return b ? (state.payments||[]).find(p=>p.kind==='booking' && p.refId===b.id && p.direction!=='driver_to_platform') || null : null; }
   function paymentSettled(b){
     if (!b) return false;
@@ -336,45 +197,21 @@
     else if (p.status!==target && !(p.status==='paid_to_driver' && target==='confirmed')) p.status = target;
     if (p && target==='confirmed' && !p.confirmedAt){ p.confirmedAt = b.paymentDriverConfirmedAt || nowISO(); p.confirmedBy = b.driverId ? userName(b.driverId) : ''; }
   }
-  function persistLocal(){ try { localStorage.setItem(LS, JSON.stringify(state)); } catch(e){} }
-  function save(){ persistLocal(); scheduleSyncPush(); }
+  /* v38 (Stage 6): nothing is persisted locally — every durable write
+     already went to its table/RPC inside the handler that made it, and
+     the in-memory overlays were refreshed from the server. save() stays
+     as the handlers' familiar commit call and is now a no-op. */
+  function save(){}
 
-  /* ----- Supabase live sync (app_state blob behind Auth + RPCs) -----
-     localStorage remains the offline cache; the same state blob also syncs
-     to the app_state row (js/config.js) so all devices share one world.
-     Plain fetch only (no supabase-js).
-
-     v29 SYNC INTEGRITY (kept verbatim in v33): the bridge is REVISION-
-     GUARDED — the blob carries a monotonic `rev`; every write is based on
-     the (rev, updated_at) pair this client loaded/last wrote; a write based
-     on a stale base is rejected and the client ADOPTS the newer remote
-     (never retries blind, never merges) with a subtle toast; no push can
-     fire before the boot pull resolves (boot gate); a session whose boot
-     pull fails is LOCAL-ONLY and never pushes (a clean one may recover by
-     re-pulling and adopting; a locally-dirty one stays local all session);
-     the local state is written up ONLY when the remote row's state is
-     genuinely NULL (seed protection); poll/focus refresh never echoes a
-     save (applying a remote state goes through persistLocal() only, and
-     the applyingRemote guard blocks pushes during adoption).
-
-     v33 (Foundation Stage 1 — audit §14): the bridge no longer touches the
-     app_state TABLE directly. Reads are the pull_state() RPC and writes
-     are the push_state(p_state, p_rev, p_updated_at) RPC (backend/
-     stage1-auth-rls.sql), which enforces the SAME revision contract
-     server-side, archives the previous state into app_state_history, and
-     stamps rev = p_rev + 1 itself. Both RPCs are granted to the
-     `authenticated` role ONLY, and the app_state table's direct privileges
-     are revoked — so this bridge runs exclusively on the signed-in user's
-     JWT: with NO Auth session it does not pull or push at all (syncMode
-     stays 'local'), and sign-in starts it (startSync/syncAdoptRemote). */
+  /* ----- Supabase data layer (v38, Stage 6) -----
+     Plain fetch only (no supabase-js). The blob bridge that used to
+     live here (the blob sync RPCs, revision guard, conflict
+     adoption) is DELETED: the functions are dropped server-side in
+     backend/stage6 s5 and nothing in this file calls them. What
+     remains is the Auth session (below) plus the table loaders and
+     RPC seams the handlers use. CFG.appStateId is unused from v38. */
   const CFG = window.BARQ_CONFIG || null;
-  let syncMode = 'booting';       // 'booting' | 'live' | 'local' (see above)
-  let applyingRemote = false;     // echo guard while applying a remote state
-  let lastRemoteUpdatedAt = null; // updated_at of the newest remote row we wrote/loaded
-  let syncRev = 0;                // state.rev of the remote blob this client is based on
-  let syncBaseUpdatedAt = null;   // updated_at of that same remote revision — the push guard
-  let syncDirtyOffline = false;   // a save() happened while not 'live' (taint latch in 'local')
-  let syncTimer = null, syncInFlight = false, syncDirty = false;
+  let pollTimer = null; // table-refresh interval (bootSync)
 
   /* ----- Supabase Auth (Stage 1) — plain fetch against the Auth REST API.
      The Auth session is the sign-in authority AND the sync credential:
@@ -458,9 +295,6 @@
       .then(r => { if (r.status === 401) return authRefresh().then(ok2 => { if (!ok2) throw new Error('RPC ' + name + ' 401'); return call(); }); return r; })
       .then(r => { if (!r.ok) throw new Error('RPC ' + name + ' ' + r.status); return r.json(); });
   }
-  function sbPullState(){
-    return sbRpc('pull_state', {}).then(rows => (rows && rows[0]) ? rows[0] : null);
-  }
   /* ----- Foundation Stage 2 (v34 — audit §14): reference data out of the blob -----
      Geography (geo_govs/liwas/areas/localities), route_pricing and settings
      now live in relational tables (backend/stage2-reference-data.sql). The
@@ -481,6 +315,13 @@
      and the app falls back to the bundled BARQ_GEO + blob settings EXACTLY
      as v33 behaved — never a crash, never a half load; the admin editors
      then keep their legacy blob write as a pre-cutover fallback. */
+  /* v38 (Stage 6) SUPERSESSION NOTE for the Stage 2–5 comments in this
+     section: the "load-or-fallback" contract they describe is RETIRED.
+     A failed load no longer falls back to any local copy — the store
+     stays unloaded, boot shows the honest error state when a core store
+     (identity / tripsMoney) is missing, and failed writes route to
+     connFail(). The overlays merge table rows into the in-memory view
+     (creating records the tables carry), never into a persisted blob. */
   let REF = { loaded:false, settings:null, geo:null, routeOverrides:{}, adminSettings:null, adminLoaded:false, _promise:null, _adminPromise:null,
     /* v35 (Stage 3): identity tables (users / driver_profiles / vehicles /
        documents / subscriptions / points_log + the public_identity view).
@@ -489,7 +330,7 @@
        identity). byAppId/byTableId map the table rows to the blob user
        ids (users.app_user_id) — the table PKs are seed-era surrogates,
        NOT the Auth UUIDs (see backend/stage3-identity.sql §1). */
-    identity:{ loaded:false, users:[], byAppId:{}, byTableId:{}, driverProfiles:{}, vehicles:{}, documents:{}, subscriptions:{}, pointsLog:[], publicIdentity:[], _promise:null },
+    identity:{ loaded:false, users:[], byAppId:{}, byTableId:{}, driverProfiles:{}, vehicles:{}, documents:{}, subscriptions:{}, pointsLog:[], publicIdentity:[], authProfiles:[], byAuthId:{}, _promise:null },
     /* v36 (Stage 4): trips / bookings / parcels / commissions / payments
        + the published_trips view. Same load-or-fallback contract as REF
        itself: on ANY failure tripsMoney stays unloaded and the app behaves
@@ -503,10 +344,13 @@
        the overlays below merge them over the blob in memory only. */
     complaints:{ loaded:false, rows:[], _promise:null },
     notifs:{ loaded:false, rows:[], _promise:null },
-    auditRows:{ loaded:false, rows:[], _promise:null } };
+    auditRows:{ loaded:false, rows:[], _promise:null },
+    /* v38 (Stage 6): centers/zones — the last lists that lived only in
+       the blob; loaded from their tables (backend/stage6 s3). */
+    centersZones:{ loaded:false, _promise:null } };
   /* Public settings accessor — every pricing/display read goes through S(),
-     never through state.settings directly (except the pre-cutover fallback
-     inside S() itself and the legacy admin-editor fallback). */
+     never through state.settings directly. (v38: state.settings is only
+     the pre-load display default; REF.settings replaces it on load.) */
   function S(){ return (REF.loaded && REF.settings) ? REF.settings : state.settings; }
   /* Authenticated REST call with the v33 401-refresh-and-retry behaviour.
      path is the PostgREST path after /rest/v1/ (query string included). */
@@ -631,7 +475,7 @@
      only his own users row (+ the public view); an admin sees all eight.
      applyIdentityOverlay() then merges the table fields onto the blob
      user records IN MEMORY ONLY — the blob is never rewritten by the
-     overlay (it stays the offline fallback and the rollback path), and
+     overlay (v38: into the in-memory view only — nothing is persisted), and
      blob-only fields (warnings, favorites, liveLocation, ratingCount,
      sharingLocation, the structured suspended record) are NEVER touched
      by it. On ANY failure the promise resolves false and REF.identity
@@ -640,6 +484,7 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF.identity._promise) return REF.identity._promise;
     REF.identity._promise = Promise.all([
+      sbRest('GET', 'profiles?select=id,app_user_id,role,email'),
       sbRest('GET', 'users?select=*'),
       sbRest('GET', 'driver_profiles?select=*'),
       sbRest('GET', 'vehicles?select=*'),
@@ -647,7 +492,7 @@
       sbRest('GET', 'subscriptions?select=*'),
       sbRest('GET', 'points_log?select=*&order=created_at.desc&limit=500'),
       sbRest('GET', 'public_identity?select=*')
-    ]).then(([users, profiles, vehicles, documents, subs, points, pub]) => {
+    ]).then(([authProfiles, users, profiles, vehicles, documents, subs, points, pub]) => {
       if (!Array.isArray(users)) throw new Error('identity empty');
       REF.identity.users = users || [];
       REF.identity.byAppId = {}; REF.identity.byTableId = {};
@@ -658,6 +503,8 @@
       REF.identity.subscriptions = {}; (subs||[]).forEach(r => { REF.identity.subscriptions[r.driver_id] = r; });
       REF.identity.pointsLog = (points||[]).map(r => ({ id:r.id, userId:(REF.identity.byTableId[r.user_id]||{}).app_user_id || null, delta:r.delta, reason:r.reason, refType:r.ref_type, refId:r.ref_id, at:r.created_at }));
       REF.identity.publicIdentity = pub || [];
+      REF.identity.authProfiles = authProfiles || [];
+      REF.identity.byAuthId = {}; (authProfiles || []).forEach(p => { if (p.id) REF.identity.byAuthId[p.id] = p; });
       REF.identity.loaded = true;
       applyIdentityOverlay();
       applyComplaintsOverlay(); // v37: the identity maps just landed — re-resolve any complaint/notif user UUIDs merged earlier
@@ -668,19 +515,81 @@
     }).catch(() => { REF.identity._promise = null; return false; });
     return REF.identity._promise;
   }
-  /* A signed-in user whose blob record has no users-table row yet (he
-     registered through the app — Stage 1 left him without a profiles
-     row) gains both rows via the ensure RPC, then the load repeats so
-     the overlay sees them. Fire-and-forget and idempotent: the blob is
-     the fallback until the rows exist. */
+  /* A signed-in user with no users-table row yet gains both rows via
+     the ensure RPC, then the load repeats so the overlay sees them.
+     Fire-and-forget and idempotent. (v38: login/register create the
+     rows explicitly through ensureServerIdentity; this stays as the
+     safety net for sessions restored at boot.) */
   function ensureIdentityRowForMe(){
     const mine = (typeof me === 'function') ? me() : null;
     if (!mine || !REF.identity.loaded || REF.identity.byAppId[mine.id]) return;
     sbRest('POST', 'rpc/ensure_my_identity_row', { p_app_user_id: mine.id, p_name: mine.name || '', p_phone: mine.phone || '' })
       .then(() => { REF.identity._promise = null; return loadIdentityData(); }).catch(()=>{});
   }
+  /* v38 (Stage 6): build a full in-memory user record from a users-table
+     row (+ its driver_profiles/vehicle/documents/subscriptions maps).
+     v35–v37 never needed this — the blob always carried every user and
+     the overlay only merged onto it. With the blob retired the tables
+     are the only user store, so a row with no record CREATES it. */
+  function userRecordFromTables(row){
+    const prof = REF.identity.driverProfiles[row.id] || null;
+    const u = { id: row.app_user_id, name: row.name || '', email: row.email || '', password: '', phone: row.phone || '',
+      role: row.role === 'admin' ? 'admin' : (row.role === 'staff' ? 'staff' : 'user'),
+      status: row.status || 'active', driver: null,
+      pointsBalance: row.points_balance || 0,
+      favorites: Array.isArray(row.favorites) ? row.favorites : [],
+      warnings: Array.isArray(row.warnings) ? row.warnings : [],
+      photo: row.photo_path ? 'storage:barq-identity/' + row.photo_path : '',
+      dob: row.dob || '', gender: row.gender || '',
+      suspended: row.suspended_at ? { at: row.suspended_at, reason: row.suspended_reason || '' } : null,
+      authId: null };
+    if (row.role === 'driver' || prof){
+      u.driver = { verification: prof ? (prof.verification || 'pending') : 'pending',
+        rating: prof && prof.rating != null ? Number(prof.rating) : null,
+        ratingCount: prof ? (prof.rating_count || 0) : 0,
+        accepting: prof ? !!prof.accepting : true,
+        baseCenterId: prof ? (prof.base_center_id || '') : '',
+        zonesServed: prof && Array.isArray(prof.zones_served) ? prof.zones_served : [],
+        localitiesServed: prof && Array.isArray(prof.localities_served) ? prof.localities_served : [],
+        acceptsParcels: prof ? (prof.accepts_parcels !== false) : true,
+        maxParcelSize: prof ? (prof.max_parcel_size || '') : '',
+        maxParcelWeightKg: prof ? prof.max_parcel_weight_kg : null,
+        driverCliqAlias: prof ? (prof.cliq_alias || '') : '',
+        photo: prof && prof.photo_path ? 'storage:barq-identity/' + prof.photo_path : '',
+        vehicle: null, docs: {}, subscription: null, sharingLocation: false, liveLocation: null };
+    }
+    return u;
+  }
+  /* A public_identity row (the ONLY view a non-admin has of other users):
+     name/status/photo + the public driver card — no phone, email, dob or
+     CliQ alias, by the view's design (Stage 3 s7). Enough for the
+     departure board, trip cards and parcel screens. */
+  function publicRecordFromTables(pr){
+    const u = { id: pr.app_user_id, name: pr.name || '', email: '', password: '', phone: '',
+      role: 'user', status: pr.status || 'active', driver: null, pointsBalance: 0,
+      favorites: [], warnings: [], photo: pr.photo_path ? 'storage:barq-identity/' + pr.photo_path : '',
+      dob: '', gender: '', suspended: null, authId: null };
+    if (pr.driver_verification){
+      u.driver = { verification: pr.driver_verification,
+        rating: pr.driver_rating != null ? Number(pr.driver_rating) : null, ratingCount: 0,
+        accepting: true, baseCenterId: '', zonesServed: [], localitiesServed: [],
+        acceptsParcels: true, maxParcelSize: '', maxParcelWeightKg: null,
+        driverCliqAlias: '', photo: '',
+        vehicle: pr.vehicle_make ? { make: pr.vehicle_make, plate: pr.vehicle_plate || '', year: null, capacity: null } : null,
+        docs: {}, subscription: null, sharingLocation: false, liveLocation: null };
+    }
+    return u;
+  }
   function applyIdentityOverlay(){
     if (!REF.identity.loaded) return;
+    /* v38 creation pass: users rows first (full data), then
+       public_identity rows for app ids the users table did not cover. */
+    (REF.identity.users || []).forEach(row => {
+      if (row.app_user_id && !state.users.some(u => u.id === row.app_user_id)) state.users.push(userRecordFromTables(row));
+    });
+    (REF.identity.publicIdentity || []).forEach(pr => {
+      if (pr.app_user_id && !state.users.some(u => u.id === pr.app_user_id)) state.users.push(publicRecordFromTables(pr));
+    });
     state.users.forEach(u => {
       const row = REF.identity.byAppId[u.id];
       if (!row) return; // no table row (new registration, or a limited RLS view) — blob values stand
@@ -741,7 +650,7 @@
      bookings, a driver his own trips/bookings/parcels/commissions, an
      admin everything) and applyTripsMoneyOverlay() merges the rows over
      the blob records IN MEMORY ONLY — the blob is never rewritten by the
-     overlay (it stays the offline fallback and the rollback path), and
+     overlay (v38: into the in-memory view only — nothing is persisted), and
      blob-only fields (proof codes, dispatch hints, warnings/favorites)
      are NEVER touched by it. Rows are matched by app_id first, then by
      client_key (the RPC idempotency key the app stamps on every create);
@@ -775,7 +684,7 @@
      Complaints/notifications load through REF.complaints / REF.notifs
      (REST/RLS reads, in-memory merge over the blob, same fallback
      contract); the audit screen reads admin_list_audit into
-     REF.auditRows when the caller is the admin, blob fallback otherwise.
+     REF.auditRows when the caller is the admin (v38: the ONLY audit source).
      Server notifications now exist for claim/pickup/deliver/complete/
      approve/suspend/grant/renew/resolve/cancel, so the client's local
      notify() for THOSE events is skipped on RPC success — otherwise the
@@ -798,11 +707,16 @@
     } catch(e){ return String(iso).slice(0,16); }
   }
   /* One Stage 4 RPC round-trip. handlers: { ok(res), reject(err), fallback() }.
-     A server rejection (400/403/409/422) changes NOTHING in the blob — the
-     caller shows an alert; any other failure (endpoint missing pre-cutover,
-     offline, token trouble) runs the caller's v35 blob fallback instead. */
+     A server rejection (400/403/409/422) changes NOTHING locally — the
+     caller shows an alert; any other failure (offline, token trouble)
+     runs the caller's fallback, which from v38 is connFail() — an honest
+     alert and no local write (the v35-era blob fallback is deleted). */
   function tmCall(name, body, handlers){
-    if (!tmLoaded()) return Promise.resolve('skipped');
+    if (!tmLoaded()){ /* v38: no tables loaded = no silent skip — the
+         fallback reports the connection failure (connFail) and nothing
+         is written anywhere. */
+      if (handlers && handlers.fallback) handlers.fallback();
+      return Promise.resolve('fallback'); }
     return sbRpc(name, body).then(res => { if (handlers && handlers.ok) handlers.ok(res); return true; })
       .catch(e => { const m = String((e && e.message) || '');
         if (/\b(400|403|409|422)\b/.test(m)){ if (handlers && handlers.reject) handlers.reject(e); return false; }
@@ -812,6 +726,12 @@
      (commissions, fare records, settled statuses, server snapshots) land in
      the blob mirror instead of waiting for the next poll. */
   function tmRefresh(){ if (!tmLoaded()) return; REF.tripsMoney._promise = null; loadTripsMoney(); }
+  /* v38 (Stage 6): the ONE answer to a failed table/RPC write — an honest
+     alert and NO local change. Every tmCall fallback and every
+     tables-not-loaded fallthrough routes here; the pre-Stage-6 local
+     write that used to stand in these spots is deleted, so a failed
+     write can never resurrect stale state. */
+  function connFail(){ alert('تعذّر الاتصال بخادم برق — لم يُحفظ أي تغيير. تحقق من الاتصال وحاول مجدداً.'); try { render(); } catch(e){} }
   /* v36: the idempotency clientKey must stay readable for table matching
      but must NOT change the blob record shape (Z1 pins the booking keys
      exactly) and must NOT persist into the saved blob — so it lives as a
@@ -1126,12 +1046,11 @@
       }).catch(() => { REF.auditRows._promise = null; return false; });
     return REF.auditRows._promise;
   }
-  /* Mirror a server-side subscription end into the blob WITHOUT the v35
-     dual-write: the Stage 5 subscription RPCs already wrote the
-     subscriptions table (and their ledger row) atomically — a client
-     PATCH here would be a second, direct write to the same table. The
-     fallback (blob-only) paths keep using applyPaidSubscription, which
-     still dual-writes. endStr is a 'YYYY-MM-DD' date. */
+  /* Mirror a server-side subscription end into the in-memory record
+     WITHOUT a client table write: the Stage 5 subscription RPCs already
+     wrote the subscriptions table (and their ledger row) atomically —
+     a client PATCH here would be a second, direct write to the same
+     table. endStr is a 'YYYY-MM-DD' date. */
   function setSubscriptionMirror(userId, endStr, price, extra){
     const u = state.users.find(x=>x.id===userId); if (!u || !u.driver) return;
     const cur = u.driver.subscription;
@@ -1204,164 +1123,67 @@
      Admin-only RLS allows both; NOT atomic — if the insert fails the blob
      still holds the subscription and the next load re-syncs it. Stage 4's
      subscription RPC makes this atomic. */
-  function idUpsertSubscription(appUserId, sub){
-    const row = identityRowFor(appUserId); if (!row) return;
-    if (!sub){ sbRest('DELETE', 'subscriptions?driver_id=eq.' + row.id).catch(()=>{}); return; }
-    const body = { driver_id: row.id, plan: sub.adminGrant ? 'admin_grant' : 'monthly', price: Number(sub.price)||0, start_date: sub.start, end_date: sub.end, founding_free: !!sub.founding, status: sub.status || 'active' };
-    sbRest('DELETE', 'subscriptions?driver_id=eq.' + row.id)
-      .then(() => sbRest('POST', 'subscriptions', body)).catch(()=>{});
+  /* ---------- v38 (Stage 6): boot + refresh — the blob bridge is gone ----------
+     loadAllTables() is the single "make the in-memory view current"
+     operation: reference data (Stage 2), identity (Stage 3), trips/
+     money (Stage 4), complaints + notifications (Stage 5) and
+     centers/zones (Stage 6). bootSync() runs it once at boot for a
+     restored Auth session and then on an interval/focus poll. The core
+     stores (identity + tripsMoney) decide ui.bootError: signed in with
+     no core data = the honest error card, never a stale local copy. */
+  function loadCentersZones(){
+    if (!CFG || !authSession) return Promise.resolve(false);
+    if (REF.centersZones._promise) return REF.centersZones._promise;
+    REF.centersZones._promise = Promise.all([
+      sbRest('GET', 'centers?select=*&order=id'),
+      sbRest('GET', 'zones?select=*&order=id')
+    ]).then(([centers, zones]) => {
+      if (!Array.isArray(centers) || !centers.length || !Array.isArray(zones)) throw new Error('centers/zones empty');
+      state.centers = centers.map(c => ({ id: c.id, name: c.name, active: c.active !== false,
+        lat: (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[1] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][0] : null),
+        lng: (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[0] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][1] : null) }));
+      state.zones = zones.map(z => ({ id: z.id, centerId: z.center_id, name: z.name, type: z.type,
+        surcharge: z.surcharge == null ? null : Number(z.surcharge),
+        distanceKm: z.distance_km == null ? null : Number(z.distance_km), active: z.active !== false }));
+      REF.centersZones.loaded = true;
+      try { render(); } catch(e){}
+      return true;
+    }).catch(() => { REF.centersZones._promise = null; return false; });
+    return REF.centersZones._promise;
   }
-  /* Record the remote revision an adopted/written row represents, so the next
-     PATCH is based on exactly it. */
-  function noteRemoteRevision(remoteState, updatedAt){
-    syncRev = (remoteState && typeof remoteState.rev === 'number' && remoteState.rev >= 0) ? remoteState.rev : 0;
-    if (updatedAt){ syncBaseUpdatedAt = updatedAt; lastRemoteUpdatedAt = updatedAt; }
-  }
-  function showSyncToast(msg){
-    try {
-      let t = document.getElementById('barq-sync-toast');
-      if (!t){ t = document.createElement('div'); t.id = 'barq-sync-toast'; t.className = 'sync-toast'; document.body.appendChild(t); }
-      t.textContent = msg;
-      t.style.display = 'block';
-      setTimeout(() => { try { t.style.display = 'none'; } catch(e){} }, 3500);
-    } catch(e){ /* the toast is a courtesy — never break the app over it */ }
-  }
-  /* A write conflict: our base revision is stale — someone else wrote first.
-     Adopt the newer remote wholesale (no blind retry, no merge) and say so. */
-  function handleSyncConflict(conflictRow){
-    try { console.warn('[BARQ sync] write conflict: a newer remote state exists — adopting it; the local change was NOT pushed.'); } catch(e){}
-    syncDirty = false;
-    /* The push_state RPC already returns the CURRENT row on a conflict —
-       adopt it directly; fall back to a fresh pull when it is not given. */
-    if (conflictRow && conflictRow.state){ applyRemoteState(conflictRow.state, conflictRow.updated_at); showSyncToast('تمت مزامنة بيانات أحدث'); return Promise.resolve(); }
-    return sbPullState().then(row => {
-      if (row && row.state){ applyRemoteState(row.state, row.updated_at); showSyncToast('تمت مزامنة بيانات أحدث'); }
-    }).catch(() => {});
-  }
-  function sbPushState(){
-    if (!CFG || applyingRemote || syncMode !== 'live' || !authSession) return Promise.resolve();
-    syncInFlight = true;
-    persistLocal();
-    /* The RPC stamps rev = p_rev + 1 server-side; we send our BASE revision
-       and adopt the returned (rev, updated_at) as the new base. */
-    return sbRpc('push_state', { p_state: state, p_rev: syncRev, p_updated_at: syncBaseUpdatedAt })
-      .then(rows => {
-        const row = rows && rows[0];
-        if (!row) throw new Error('push_state: empty result');
-        if (row.conflict) return handleSyncConflict(row); // the row moved first — adopt the returned current row
-        state.rev = row.rev; // the blob as stored (identical except the server-stamped rev)
-        persistLocal();
-        noteRemoteRevision(state, row.updated_at);
-        return null;
-      })
-      .catch(() => { /* offline / transient — stay local; the next save retries against the SAME base revision */ })
-      .then(() => { syncInFlight = false; if (syncDirty) { syncDirty = false; scheduleSyncPush(); } });
-  }
-  function scheduleSyncPush(){
-    if (!CFG || applyingRemote) return;
-    if (syncMode !== 'live'){ syncDirtyOffline = true; return; } // booting/local: NEVER push — latch the taint
-    if (syncInFlight) { syncDirty = true; return; }
-    if (syncTimer) clearTimeout(syncTimer);
-    syncTimer = setTimeout(() => { syncTimer = null; sbPushState(); }, 800);
-  }
-  function userIsTyping(){
-    const ae = document.activeElement;
-    return !!(ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.tagName === 'SELECT' || ae.isContentEditable));
-  }
-  function applyRemoteState(remoteState, updatedAt){
-    applyingRemote = true;
-    state = remoteState;
-    migrateState();
-    applyIdentityOverlay(); // v35: the adopted blob is re-merged with the identity tables (in memory only)
-    applyTripsMoneyOverlay(); // v36: the adopted blob is re-merged with the trips/money tables too (in memory only)
-    applyComplaintsOverlay(); // v37: same for the complaints table
-    applyNotificationsOverlay(); // v37: same for the notifications table
-    persistLocal();
-    noteRemoteRevision(state, updatedAt);
-    syncDirtyOffline = false; // this session is now based on the remote — no stale local change is pending
-    applyingRemote = false;
-    render();
-  }
-  function pollRemote(){
-    if (!CFG || !authSession || syncInFlight || syncTimer) return; // v33: no Auth session — no pull, ever
-    if (syncMode === 'local'){
-      /* Tainted session: recovery is READ-ONLY and only while the session has
-         made NO local change — re-pull and ADOPT the remote, after which the
-         session is based on it and may push again. A locally-dirty tainted
-         session stays local-only for the whole session (never pushes). */
-      if (syncDirtyOffline) return;
-      sbPullState().then(row => {
-        if (row && row.state){ syncMode = 'live'; applyRemoteState(row.state, row.updated_at); }
-      }).catch(() => {});
-      return;
-    }
-    if (syncMode !== 'live') return; // still booting — the boot pull decides
-    sbPullState().then(row => {
-      if (!row || !row.state) return;
-      const rRev = (typeof row.state.rev === 'number') ? row.state.rev : 0;
-      if (rRev <= syncRev && (!row.updated_at || (lastRemoteUpdatedAt && row.updated_at <= lastRemoteUpdatedAt))) return; // nothing newer
-      if (userIsTyping()) return; // retry next cycle — never yank a form from under the user
-      applyRemoteState(row.state, row.updated_at);
-    }).catch(() => {});
-  }
-  /* Boot-time sync start (also re-run by sign-in): with no Auth session the
-     bridge stays local — the RPCs are authenticated-only, so a logged-out
-     client must not even attempt a pull. With a session, the boot pull
-     decides: adopt the remote (it always wins), seed-push only over a
-     genuinely NULL state, or push-insert when the row is missing — the
-     push_state RPC re-checks all of this server-side. */
-  function startSync(){
-    if (!CFG) { syncMode = 'live'; return; }
-    if (!authSession) { syncMode = 'local'; return; }
-    syncMode = 'booting';
-    loadReferenceData(); // v34: reference tables load alongside the boot pull (same JWT; failure = v33 fallback)
-    loadIdentityData(); // v35: identity tables load alongside (failure = v34 blob fallback)
-    loadTripsMoney(); // v36: trips/money tables load alongside (failure = v35 blob fallback)
-    loadComplaints(); // v37: complaints table loads alongside (failure = v36 blob fallback)
-    loadNotifications(); // v37: notifications table loads alongside (failure = v36 blob fallback)
-    sbPullState().then(row => {
-      syncMode = 'live';
-      if (row && row.state) {
-        applyRemoteState(row.state, row.updated_at); // remote wins at boot — a stale local NEVER overwrites it
-      } else if (row) {
-        /* Row exists but state is NULL — the ONLY case where this client may
-           write its local state up (seed / first connect); the RPC applies
-           the same rule server-side. */
-        syncRev = 0; syncBaseUpdatedAt = row.updated_at || null; lastRemoteUpdatedAt = syncBaseUpdatedAt;
-        sbPushState();
-      } else {
-        syncRev = 0; syncBaseUpdatedAt = null;
-        sbPushState(); // no row at all — the RPC inserts it
-      }
-    }).catch(() => { syncMode = 'local'; /* offline at boot — LOCAL-ONLY session: no push ever fires from it (see syncMode notes) */ });
-  }
-  /* Pull + adopt the remote NOW (sign-in / registration): the caller's
-     local state may be arbitrarily stale (a logged-out client never
-     pulls), so a fresh sign-in always re-bases on the remote before any
-     local record is created or linked. A NULL-state row / missing row is
-     seed-pushed from the local state instead. */
-  function syncAdoptRemote(){
-    syncMode = 'booting';
-    loadReferenceData(); // v34: re-base the reference tables on the new session too
-    loadIdentityData(); // v35: re-base the identity tables too (and re-apply the overlay after adoption below)
-    loadTripsMoney(); // v36: re-base the trips/money tables too
-    loadComplaints(); // v37: re-base the complaints table too
-    loadNotifications(); // v37: re-base the notifications table too
-    return sbPullState().then(row => {
-      syncMode = 'live';
-      if (row && row.state) { applyRemoteState(row.state, row.updated_at); return null; }
-      if (row) { syncRev = 0; syncBaseUpdatedAt = row.updated_at || null; lastRemoteUpdatedAt = syncBaseUpdatedAt; }
-      else { syncRev = 0; syncBaseUpdatedAt = null; }
-      return sbPushState();
+  function loadAllTables(){
+    return Promise.all([ loadReferenceData(), loadIdentityData(), loadTripsMoney(),
+      loadComplaints(), loadNotifications(), loadCentersZones() ]).then(() => {
+      const core = !!(REF.identity.loaded && tmLoaded());
+      ui.bootError = !core;
+      return core;
     });
   }
-  function initSync(){
-    startSync();
-    const pollMs = Math.max(5, ((CFG && CFG.pollSeconds) || 25)) * 1000;
-    const pollTimer = setInterval(() => { if (document.visibilityState === 'visible') pollRemote(); }, pollMs);
-    if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref(); // Node test harness only — browsers return a number
-    if (typeof window !== 'undefined' && window.addEventListener){ try { window.addEventListener('focus', pollRemote); } catch(e){} }
-    if (typeof document !== 'undefined' && document.addEventListener){ try { document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollRemote(); }); } catch(e){} }
+  function userIsTyping(){
+    const a = document.activeElement;
+    return !!(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA' || a.tagName === 'SELECT') && document.getElementById('app').contains(a));
+  }
+  function pollTables(){
+    if (!CFG || !authSession || !session) return;
+    if (userIsTyping()) return; // never yank a form out from under the user
+    REF._promise = null; REF.identity._promise = null; REF.tripsMoney._promise = null;
+    REF.complaints._promise = null; REF.notifs._promise = null; REF.centersZones._promise = null;
+    loadAllTables().then(() => { try { render(); } catch(e){} });
+  }
+  function bootSync(){
+    if (CFG && authSession){
+      authEnsureFresh()
+        .then(ok => (ok === false ? false : loadAllTables()))
+        .then(() => { try { render(); } catch(e){} })
+        .catch(() => {});
+    }
+    if (pollTimer) clearInterval(pollTimer);
+    pollTimer = setInterval(pollTables, Math.max(10, (CFG && CFG.pollSeconds) || 25) * 1000);
+    if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref(); // Node test runners: never hold the process open
+    if (typeof document !== 'undefined' && document.addEventListener){
+      document.addEventListener('visibilitychange', () => { if (!document.hidden) pollTables(); });
+      window.addEventListener('focus', pollTables);
+    }
   }
   function uid(p){ state.seq[p]=(state.seq[p]||100)+1; return p[0]+state.seq[p]; }
   function nowISO(){ return new Date().toISOString().slice(0,16); }
@@ -1552,7 +1374,16 @@
      deletion (v28) wins, so a deleted driver's trips stay attributed to him;
      live drivers resolve through their account as before. */
   function tripDriverName(t){ return (t && t.driverName) || userName(t ? t.driverId : null); }
-  function audit(actor, action){ state.audit.unshift({ id:uid('audit'), at:nowISO(), actor, action }); }
+  /* v38 (Stage 6): the audit trail lives ONLY in the server's audit_log.
+     audit() is now a fire-and-forget call to the log_client_action RPC
+     (Stage 6 s4): the server stamps the actor from the caller's Auth
+     identity (never a client-sent name) into the same append-only log
+     the money RPCs write. The actor argument is kept for call-site
+     compatibility and ignored. state.audit is never written or read. */
+  function audit(actor, action){
+    if (!CFG || !authSession || !action) return;
+    sbRpc('log_client_action', { p_action: String(action).slice(0, 500) }).catch(() => {});
+  }
   /* In-app notifications (spec round 2026-12-04): generated by existing actions —
      booking accepted / completed / no-driver (→ passenger), parcel claimed /
      picked up / delivered (→ sender), driver approved or rejected (→ driver),
@@ -1815,19 +1646,6 @@
       direction: direction || ((kind==='subscription'||kind==='dues') ? 'driver_to_platform' : 'passenger_to_driver'), at:nowISO() });
   }
 
-  /* Apply one PAID subscription month to a driver: extends from
-     max(current end, today) + 1 month, so renewing early never destroys
-     paid days (audit C5/F9). Used by the admin's direct extension
-     (extendSub, cash received) and by admin confirmation of a driver's
-     declared CliQ subscription payment (confirmCliqPayment, v32). */
-  function applyPaidSubscription(userId){
-    const u = state.users.find(x=>x.id===userId); if (!u || !u.driver) return;
-    const cur = u.driver.subscription;
-    const base = cur ? new Date(Math.max(new Date(cur.end), new Date())) : new Date();
-    const end = new Date(base); end.setMonth(end.getMonth()+1);
-    u.driver.subscription = { start: cur ? cur.start : new Date().toISOString().slice(0,10), end: end.toISOString().slice(0,10), price: S().subscriptionPrice, founding: false, status: 'active' };
-    idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (admin-only RLS; the caller is always the admin here)
-  }
   /* ---------- Form-state preservation (bugfix: price preview must never lose typed values) ----------
      render() rebuilds the whole view from scratch, so the booking/parcel forms keep
      their current values in ui.bookForm / ui.parcelForm. Every field change captures
@@ -1933,27 +1751,41 @@
   /* v33 (Stage 1): the blob user an Auth identity maps to — by the stamped
      authId first (the durable link), else by email (first sign-in of a
      dashboard-created account), else null (the caller creates the record). */
-  function blobUserForAuth(sess){
+  /* v38 (Stage 6): resolve the signed-in Auth user to his in-memory
+     record. Order: the profiles map (Auth uid -> app_user_id, loaded
+     with the identity tables), then an authId stamped this session,
+     then the email. The record itself was built by the identity
+     overlay from the tables — there is no other user store. */
+  function userForAuth(sess){
     if (!sess || !sess.user) return null;
+    const prof = (REF.identity && REF.identity.byAuthId) ? REF.identity.byAuthId[sess.user.id] : null;
+    if (prof && prof.app_user_id){ const u = state.users.find(x => x.id === prof.app_user_id); if (u) return u; }
     const byAuth = state.users.find(u => u.authId && u.authId === sess.user.id);
     if (byAuth) return byAuth;
     const em = String(sess.user.email || '').trim().toLowerCase();
     if (!em) return null;
     return state.users.find(u => u.email && u.email.trim().toLowerCase() === em) || null;
   }
-  /* A signed-in Auth identity with no blob record yet (e.g. an account the
-     admin created in the Supabase dashboard only) gains its blob record
-     here, from the Auth user metadata — with NO password: the blob is no
-     longer a credential store. */
-  function createBlobUserFromAuth(sess){
+  /* A signed-in Auth identity with no table rows yet (a fresh
+     registration, or an account the admin created in the Supabase
+     dashboard only) gains its profiles + users rows via the Stage 6
+     blob-free ensure_my_identity_row RPC, then the identity load
+     repeats so the overlay builds his record. Returns the record, or
+     null when the server could not create/load it. */
+  async function ensureServerIdentity(sess){
     const md = (sess.user && sess.user.user_metadata) || {};
-    const u = { id:uid('user'), name: String(md.name || '').trim() || String(sess.user.email || '').split('@')[0] || 'مستخدم',
-      email: sess.user.email || '', password: '', phone: String(md.phone || ''), role:'user', status:'active',
-      driver:null, pointsBalance:0, favorites:[], photo:'', dob:'', gender:'', authId: sess.user.id };
-    state.users.push(u);
-    return u;
+    const appId = uid('user');
+    try {
+      await sbRest('POST', 'rpc/ensure_my_identity_row', { p_app_user_id: appId, p_name: String(md.name || ''), p_phone: String(md.phone || '') });
+    } catch(e){ /* the reload below decides */ }
+    REF.identity._promise = null;
+    await loadIdentityData();
+    return userForAuth(sess) || state.users.find(u => u.id === appId) || null;
   }
   window.A = {
+    /* v38 (Stage 6): the boot-error card's retry — refresh the Auth
+       session if needed and reload every table. */
+    retryBoot(){ ui.bootError = false; render(); bootSync(); },
     /* v33 (Stage 1): sign-in is decided by SUPABASE AUTH alone. The
        identifier may be the email OR the phone number (a phone is first
        resolved to its account email via the email_for_phone RPC, then the
@@ -1963,10 +1795,9 @@
        PWA/webview): stored in ui.loginError, painted into #login-error
        without a re-render (so what the user typed survives), and cleared
        on edit or successful login.
-       On success the client FIRST re-bases on the remote blob
-       (syncAdoptRemote — a logged-out client never pulled, so its local
-       state may be stale), then links the blob user (authId stamp) and
-       only then opens the shell. */
+       On success the client loads EVERY table (loadAllTables — the
+       shell's data is the tables, there is no local world to re-base),
+       resolves the account's record, and only then opens the shell. */
     async login(ev){ ev.preventDefault(); const f=ev.target;
       const ident = String(f.identifier.value || '').trim();
       const pw = f.password.value;
@@ -1980,26 +1811,21 @@
         if (!/@/.test(ident)) { email = await rpcEmailForPhone(ident); if (!email) { fail(); return; } }
         const sess = await authSignIn(email, pw);
         storeAuthSession(sess);
-        try { await syncAdoptRemote(); } catch(e){ syncMode = 'local'; /* signed in, sync offline — cached shell, local-only sync */ }
-        let u = blobUserForAuth(sess);
-        if (!u) u = createBlobUserFromAuth(sess);
-        if (u.authId !== sess.user.id) u.authId = sess.user.id; // the durable link (Stage 3 joins on it)
+        /* v38 (Stage 6): the shell's data IS the tables — load them all
+           before opening the shell; if the core stores fail, the
+           boot-error card explains (no stale local world to open). */
+        await loadAllTables();
+        if (!REF.identity.loaded){ render(); return; }
+        let u = userForAuth(sess);
+        if (!u) u = await ensureServerIdentity(sess); // Auth-only account: create his table rows now
+        if (!u) { alert('تم تسجيل الدخول لكن تعذّر تحميل بيانات حسابك من الخادم — حاول مجدداً.'); render(); return; }
+        if (u.authId !== sess.user.id) u.authId = sess.user.id; // session link (the tables join on profiles.app_user_id)
         session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
-        save();
-        ensureIdentityRowForMe(); // v35: a first-time sign-in gains his identity-table rows
         landOnDefaultTab(u); navSeed(); render();
       } catch(e){
-        /* AUTH_FALLBACK_LOCAL is false (see its definition): this legacy
-           blob-check branch is an outage escape hatch that ships DISABLED —
-           with the flag off, a rejected Auth sign-in NEVER falls through
-           to a local password comparison. */
-        if (AUTH_FALLBACK_LOCAL) {
-          const u = P.findUserByIdentifier(state.users, ident);
-          if (u && u.password === pw) {
-            session = { userId:u.id }; localStorage.setItem(SES, JSON.stringify(session));
-            landOnDefaultTab(u); navSeed(); render(); return;
-          }
-        }
+        /* v38 (Stage 6): Auth is the only sign-in authority and there is
+           no local password comparison anywhere — a rejected Auth
+           sign-in is a failed sign-in, full stop. */
         fail();
       }
     },
@@ -2036,7 +1862,7 @@
        runbook sets confirmations OFF, so the normal path is immediate. */
     async register(ev){ ev.preventDefault(); const f=ev.target;
       const name = f.name.value.trim(), phone = f.phone.value.trim(), email = f.email.value.trim(), pw = f.password.value;
-      if (state.users.some(x=>x.email===email)) { alert('هذا البريد مسجل مسبقاً'); return; }
+      /* v38: no local duplicate pre-check (the pre-login in-memory state is empty by design) — Supabase Auth is the duplicate authority; its error surfaces in the catch below. */
       let res;
       try { res = await authSignUp(email, pw, { name, phone }); }
       catch(e){ alert('تعذّر إنشاء الحساب — تحقق من البريد وكلمة المرور وحاول مجدداً'); return; }
@@ -2045,24 +1871,17 @@
         render(); return;
       }
       storeAuthSession(res.session);
-      try { await syncAdoptRemote(); } catch(e){ syncMode = 'local'; }
-      /* v35: wait for the identity tables before the welcome award below —
-         awardPoints only calls the award RPC when they are loaded, and its
-         ensure-and-retry then creates the new account's row first. Without
-         this await the award would be blob-only and the table would stay
-         behind. A failed load resolves false and the blob award stands. */
-      try { await loadIdentityData(); } catch(e){}
-      let u = blobUserForAuth(res.session) || state.users.find(x => x.email === email);
+      /* v38 (Stage 6): load the tables, then create the new account's
+         identity rows server-side (the blob-free ensure RPC) so the
+         welcome award below lands in points_log on the first try. */
+      await loadAllTables();
+      if (!REF.identity.loaded){ render(); return; } // boot-error card explains
+      let u = userForAuth(res.session);
       const isNew = !u;
-      if (!u) u = createBlobUserFromAuth(res.session);
+      if (!u) u = await ensureServerIdentity(res.session);
+      if (!u) { alert('تم إنشاء الحساب لكن تعذّر تحميل بياناته — سجّل الدخول للمتابعة.'); render(); return; }
       if (u.authId !== res.session.user.id) u.authId = res.session.user.id;
-      save();
       session={userId:u.id}; localStorage.setItem(SES, JSON.stringify(session));
-      /* v35: the new account gains his identity-table rows — the ensure
-         RPC needs no server push first (it falls back to the passed
-         name/phone + the Auth email when the blob record has not landed
-         yet), so registration stays a single push (v29 contract). */
-      ensureIdentityRowForMe();
       if (isNew) {
         // Loyalty (v23): the welcome award happens ONLY here — the register flow.
         // Seed/demo/pre-existing accounts never receive it retroactively.
@@ -2070,16 +1889,14 @@
         if (wp>0) awardPoints(u.id, wp, 'نقاط ترحيبية', null);
         audit(u.name,'تسجيل حساب جديد'+(wp>0?` — نقاط ترحيبية +${wp}`:''));
       }
-      save();
       landOnDefaultTab(u); navSeed(); render();
     },
     logout(){ stopLocationWatch();
-      /* v33: sign out of Supabase Auth too (best-effort remote call), clear
-         the stored Auth session, and stop the sync bridge — a logged-out
-         client must not pull or push. */
+      /* v33/v38: sign out of Supabase Auth too (best-effort remote call)
+         and clear the stored Auth session — a logged-out client loads
+         nothing (every loader guards on the Auth session). */
       authSignOutRemote(); storeAuthSession(null);
-      syncMode = 'local'; syncDirtyOffline = false;
-      if (syncTimer){ clearTimeout(syncTimer); syncTimer = null; }
+      ui.bootError = false;
       session=null; localStorage.removeItem(SES);
       // v25 history: logout clears the view stack and flags it reset — the
       // browser entry is replaced with a login marker and popstate is inert
@@ -2149,7 +1966,7 @@
        v35 (Stage 3): the photo is uploaded to the private barq-identity
        Storage bucket; the blob stores only the 'storage:' marker and the
        users table stores the object path (photo_path). Base64 in the blob
-       survives ONLY as the pre-cutover fallback (identity not loaded). */
+       is the same value the identity overlay rebuilds from the table. */
     attachProfilePhoto(url){ const u=me(); if(!u) return false;
       if (!validImageData(url) || String(url).length>PROFILE_PHOTO_MAX_LEN){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم صغير (حتى ~200KB تقريباً)'); return false; }
       if (REF.identity && REF.identity.loaded){
@@ -2480,11 +2297,10 @@
         tmCall('request_booking', { p_from:c.fromId, p_to:c.toId, p_pz: pp ? null : baseZoneId(c.fromId), p_dz: baseZoneId(c.toId), p_pk: pp ? pp.key : null, p_dk: null, p_addr: '', p_seats: c.seats, p_pay: c.paymentMethod, p_dt: c.datetime, p_now: !!c.immediate, p_key: b.clientKey }, {
           ok: res => { if (res && res.status==='pending_quote') finishQuote(); else finishNormal(res); tmRefresh(); },
           reject: () => alert('تعذّر إرسال الطلب — تحقق من البيانات وحاول مجدداً'),
-          fallback: () => { if (price.requiresQuote) finishQuote(); else finishNormal(null); } });
+          fallback: connFail });
         return;
       }
-      if (price.requiresQuote){ finishQuote(); return; }
-      finishNormal(null); },
+      connFail(); },
     /* v26: the price preview IS the search — it computes the request fare
        (division distance, the only booking method now) and opens the ranked
        results view, whose request card carries the price box. */
@@ -2557,11 +2373,10 @@
         tmCall('request_booking', { p_from:from, p_to:to, p_pz:pz?pz.id:null, p_dz:dz?dz.id:null, p_pk:bv.pickupPathKey, p_dk:bv.deliveryPathKey, p_addr:b.pickupAddress, p_seats:b.seats, p_pay:b.paymentMethod, p_dt:b.datetime, p_now:isNow, p_key:b.clientKey }, {
           ok: res => { if (res && res.status==='pending_quote') finishQuote(); else finishNormal(res); tmRefresh(); },
           reject: () => alert('تعذّر إرسال الطلب — تحقق من البيانات (المسار/المقاعد/الدفع) وحاول مجدداً'),
-          fallback: () => { if (price.requiresQuote) finishQuote(); else finishNormal(null); } });
+          fallback: connFail });
         return;
       }
-      if (price.requiresQuote){ finishQuote(); return; }
-      finishNormal(null);
+      connFail();
     },
     /* Admin: approve a manual estimate quote for a pending_quote (>30 km) booking.
        Sets the frozen price_snapshot, then moves the booking to pending_dispatch (and runs dispatch). */
@@ -2598,10 +2413,10 @@
         tmCall('admin_set_quote', { p_booking: b.tableAppId || b.id, p_total: P.round2(amount) }, {
           ok: () => { finish(); tmRefresh(); },
           reject: () => alert('تعذّر اعتماد التسعيرة — تحقق من حالة الحجز'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish(); },
+      connFail(); },
     /* Post-trip driver rating (feature audit item 6): the passenger rates a COMPLETED
        booking 1–5 stars, inline on the booking card. ONE rating per booking (b.rating
        is set once and the stars are replaced by the given rating). The driver's stored
@@ -2629,10 +2444,10 @@
         tmCall('rate_booking', { p_booking: b.tableAppId || b.id, p_stars: stars }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر تسجيل التقييم — تحقق من حالة الحجز'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
+      connFail();
     },
     /* Repeat booking (UX polish round — Uber/Careem "book again"): one tap on a
        completed/cancelled booking prefills the booking form with the same route,
@@ -2692,10 +2507,10 @@
         tmCall('cancel_booking', { p_booking: b.tableAppId || b.id }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر إلغاء الحجز — تحقق من حالته'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
+      connFail();
     },
     /* Book seats on a published trip (method 2, passenger side).
        INLINE two-step flow — the old version relied on native prompt()/confirm()
@@ -2767,10 +2582,10 @@
         tmCall('book_trip_seats', { p_trip: t.tableAppId || t.id, p_seats: seats, p_pay: payM, p_key: bk.clientKey }, {
           ok: res => { finish(res); tmRefresh(); },
           reject: () => { delete ui.tripConfirm[tripId]; ui.confirm = null; alert('لا يمكن إتمام الحجز: المقاعد غير متاحة أو الرحلة مغلقة'); render(); },
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
+      connFail();
     },
     cancelTripBooking(tripId){ delete ui.tripConfirm[tripId]; if (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ui.confirm=null; render(); },
     /* ---------- Booking confirmation screen (v28, owner's Uber/Careem order) ----------
@@ -2868,17 +2683,17 @@
         tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey }, {
           ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
           reject: () => alert('تعذّر نشر الرحلة — تحقق من البيانات (المسار/المقاعد/الاشتراك) وحاول مجدداً'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish();
+      connFail();
     },
     /* OPEN dispatch: the first eligible driver to accept wins the request. */
     driverAccept(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers receive/accept NO new requests
       if (b.status==='accepted' && b.driverId===u.id) return; // already mine
       const isAssignedMine = b.status==='assigned' && b.driverId===u.id;
-      if (isAssignedMine && !tmLoaded()){ b.status='accepted'; notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`); audit(u.name,`قبول حجز ${id}`); save(); render(); return; } // legacy pre-assigned booking
+      if (isAssignedMine && !tmLoaded()){ connFail(); return; } // v38: tables not loaded — no local accept exists
       if (!isAssignedMine){
         if (b.status!=='pending_dispatch' || b.driverId){ alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'); render(); return; }
         if (!driverSeesRequest(u, b)){ alert('هذا الطلب غير متاح لك حالياً (غير مطابق لشروط التوزيع أو سبق أن رفضته)'); return; }
@@ -2887,16 +2702,15 @@
          the first eligible driver wins; the loser is rejected server-side
          and the blob is untouched. */
       const finish = () => { b.driverId=u.id; b.status='accepted';
-        notify(b.passengerId, `✔ قُبل حجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) من السائق ${u.name} — تظهر تفاصيل الرحلة والسائق في «حجوزاتي»`);
         audit(u.name, `قبول حجز ${id} — أول قبول في التوزيع المفتوح (أصبح الحجز لهذا السائق واختفى من قوائم البقية)`); save(); render(); };
       if (tmLoaded()){
         tmCall('accept_booking', { p_booking: b.tableAppId || b.id }, {
           ok: finish,
           reject: () => alert('عذراً — هذا الطلب لم يعد متاحاً (قبله سائق آخر أو تغيّرت حالته)'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish(); },
+      connFail(); },
     /* Rejecting excludes ONLY the rejecter (triedDriverIds) — the request stays
        open for every other eligible driver; it becomes no_driver only when no
        eligible driver remains. */
@@ -2908,7 +2722,6 @@
         b.triedDriverIds=[...(b.triedDriverIds||[]), me().id];
         if (b.status==='pending_dispatch' || b.status==='assigned'){ b.driverId=null; if (serverStatus) b.status=serverStatus; else runDispatch(b); }
         // Rejected by ALL eligible drivers -> the passenger is told in-app.
-        if (b.status==='no_driver') notify(b.passengerId, `⚠️ للأسف لا يوجد سائق متاح حالياً لحجزك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — أعد المحاولة لاحقاً أو عدّل الموعد`);
         audit(me().name, `رفض حجز ${id} — استُبعد الرافض فقط وبقي الطلب مفتوحاً للبقية: ${b.status}`); save(); render();
       };
       if (tmLoaded()){
@@ -2916,10 +2729,10 @@
         tmCall('reject_booking', { p_booking: b.tableAppId || b.id, p_no_driver: !ranked.length }, {
           ok: res => finish(res && res.status),
           reject: () => alert('تعذّر تسجيل الرفض — حاول مجدداً'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null); },
+      connFail(); },
     /* v32 (audit C1/D6/F6): actor + status gate. ONLY the assigned driver
        (or an admin) may complete, ONLY from accepted/assigned, and NEVER
        when the actor is the booking's own passenger — pre-v32 a passenger
@@ -2942,7 +2755,6 @@
         /* v37: complete_booking notifies the passenger server-side — the
            local notify() runs ONLY on the blob fallback (serverRes null),
            or the passenger would get the same event twice. */
-        if (!serverRes) notify(b.passengerId, `🏁 اكتملت رحلتك ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)}) — شكراً لاستخدامك برق. يمكنك تقييم سائقك من «حجوزاتي»`);
         const commAmt = addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4)
         if (serverRes && serverRes.commission_ref){ const crow = state.commissions.find(c=>c.kind==='passenger'&&c.refId===id); if (crow) crow.refCode = serverRes.commission_ref; }
         // Payment handshake (v23): completion alone does NOT settle the fare. The
@@ -2955,8 +2767,7 @@
         // Loyalty (v23): +pointsPerTrip to the PASSENGER, exactly once per booking
         // (awardPoints guards by refId). Parcels never earn trip points.
         const tp = Number(S().pointsPerTrip)||0;
-        if (serverRes){ if (serverRes.points_awarded && tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id, { skipRpc:true }); }
-        else if (tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id);
+        if (serverRes && serverRes.points_awarded && tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id, { skipRpc:true });
         audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render();
         if (serverRes) tmRefresh();
       };
@@ -2964,10 +2775,10 @@
         tmCall('complete_booking', { p_booking: b.tableAppId || b.id }, {
           ok: res => applyMirror(res),
           reject: () => alert('تعذّر إكمال الحجز — تحقق من الحالة وحاول مجدداً'),
-          fallback: () => applyMirror(null) });
+          fallback: connFail });
         return;
       }
-      applyMirror(null); },
+      connFail(); },
     /* Payment handshake — PASSENGER side (v23): «تم الدفع». The passenger states
        he handed/transferred the fare (cash in hand, or CliQ to the driver's own
        alias). Sets paymentPassengerMarkedAt and moves the booking to
@@ -2982,7 +2793,6 @@
       const finish = () => {
         b.paymentPassengerMarkedAt = nowISO();
         b.paymentStatus = 'pending_driver_confirmation';
-        notify(b.driverId, `💰 أكّد الراكب ${u.name} دفع أجرة حجز ${id} (${centerName(b.fromId)} ← ${centerName(b.toId)} — ${b.price_snapshot.total} د.أ ${b.paymentMethod==='cliq'?'عبر CliQ':'نقداً'}) — أكّد الاستلام من شاشتك بـ«موافق — استلمت الدفع»`);
         audit(u.name, `الراكب أكّد دفع أجرة حجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ':'نقداً'}) — الحالة: بانتظار تأكيد السائق`);
         save(); render();
       };
@@ -2990,10 +2800,10 @@
         tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'mark_paid' }, {
           ok: finish,
           reject: () => alert('تعذّر تأكيد الدفع — تحقق من حالة الحجز وحاول مجدداً'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish(); },
+      connFail(); },
     /* Payment handshake — DRIVER side (v23): «موافق — استلمت الدفع». The driver
        approves ONLY what he actually received (cash in hand or the CliQ transfer
        to his own alias). Sets paymentDriverConfirmedAt + paymentStatus
@@ -3011,7 +2821,6 @@
         b.paymentDriverConfirmedAt = nowISO();
         b.paymentStatus = 'confirmed';
         syncBookingPaymentRecord(b);
-        notify(b.passengerId, `✔ أكّد السائق ${u.name} استلام دفعتك لحجز ${id} (${b.price_snapshot.total} د.أ) — الدفع مُسوّى`);
         audit(u.name, `تأكيد استلام دفع الراكب لحجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ إلى اسم CliQ الخاص بالسائق':'نقداً'}) — دفع راكب ← سائق مُسوّى`);
         save(); render();
       };
@@ -3019,10 +2828,10 @@
         tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'confirm' }, {
           ok: () => { finish(); tmRefresh(); },
           reject: () => alert('تعذّر تأكيد الاستلام — يجب أن يؤكد الراكب الدفع أولاً'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish(); },
+      connFail(); },
     /* Backward-compatible alias: the pre-v23 CliQ-only driver confirmation now
        routes through the unified handshake (identical effect for CliQ, and it
        also covers cash). Kept so older rendered buttons/links keep working. */
@@ -3068,7 +2877,7 @@
         tmCall('declare_dues', { p_amount: P.round2(amount), p_provider_ref: providerRef }, {
           ok: res => { finish(res); tmRefresh(); },
           reject: () => alert('تعذّر تسجيل الإعلان — تحقق من المبلغ ومرجع التحويل'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null); },
@@ -3096,10 +2905,7 @@
         alert('لتجديد الاشتراك: حوّل '+s.subscriptionPrice+' د.أ عبر CliQ إلى إدارة برق، ثم أعلن التحويل مع مرجع العملية من شاشة «مستحقاتي».');
         return;
       }
-      addPayment('subscription', u.id, s.subscriptionPrice, 'cliq', 'pending_admin_confirmation', 'driver_to_platform');
-      audit(u.name, `إعلان تحويل اشتراك شهري ${s.subscriptionPrice} د.أ عبر CliQ إلى الإدارة — بانتظار تأكيد الإدارة (لا يُفعَّل الاشتراك قبل التأكيد)`);
-      save(); render();
-      alert('تم تسجيل إعلان تحويل الاشتراك — حوّل '+s.subscriptionPrice+' د.أ عبر CliQ إلى إدارة برق إن لم تكن قد حوّلت بعد، وسيُفعَّل اشتراكك فور تأكيد الإدارة الاستلام.'); },
+      connFail(); },
 
     /* ---------- Parcels ---------- */
     parcelFieldChange(){ captureParcelForm(); ui.parcelPrice=null; const el=document.getElementById('pc-pricebox'); if(el) el.innerHTML=''; },
@@ -3133,7 +2939,6 @@
       // Final price ALWAYS computed here from the actual submitted values — preview is advisory only.
       const price = P.computeParcelPrice({ fromId:f.fromId.value, toId:f.toId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0, settings:S() });
       ui.parcelPrice=null;
-      const code = String(Math.floor(1000+Math.random()*9000));
       const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (attachParcelPhoto)
       // v17: cascade paths are stored on the parcel like on bookings (parcel
       // PRICING itself stays size/weight-based, as before — zones/paths are
@@ -3148,7 +2953,7 @@
         pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null, // v26: no map pins — cascade path + address text are the location data
         photoName: pf.photoName || (f.photoName ? (f.photoName.value||'').trim() : ''), photo: pf.photoData || '',
         recipientName:f.recipientName.value.trim(),
-        recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
+        recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:null,
         price_snapshot:P.createPriceSnapshot(price) };
       hideClientKey(created, created.clientKey);
       /* v36 (Stage 4): submit_parcel prices server-side and generates TWO
@@ -3171,16 +2976,14 @@
         // rule the intake lists use; the sender himself is never notified.
         state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
           notify(d.id, `📦 طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
-        audit(u.name, serverRes ? 'طلب أمانة جديد' : 'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
-        alert(serverRes
-          ? ('تم إنشاء طلب الأمانة. رمز الاستلام: '+serverRes.pickup_code+' — سلّمه للسائق عند الاستلام؛ ورمز التسليم: '+serverRes.delivery_code+' — سلّمه للمستلم عند التسليم.')
-          : ('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)'));
+        audit(u.name, 'طلب أمانة جديد'); save(); ui.tab='parcels'; render();
+        alert('تم إنشاء طلب الأمانة. رمز الاستلام: '+serverRes.pickup_code+' — سلّمه للسائق عند الاستلام؛ ورمز التسليم: '+serverRes.delivery_code+' — سلّمه للمستلم عند التسليم.');
       };
       if (tmLoaded()){
         tmCall('submit_parcel', { p_from:created.fromId, p_to:created.toId, p_pz:created.pickupZoneId, p_dz:created.deliveryZoneId, p_pk: pickPath ? pickPath.key : null, p_dk: delPath ? delPath.key : null, p_size:created.size, p_weight:created.weightKg, p_desc:created.description, p_cat:created.category, p_rname:created.recipientName, p_rphone:created.recipientPhone, p_key:created.clientKey }, {
           ok: res => { finish(res); tmRefresh(); },
           reject: () => alert('تعذّر إرسال الأمانة — تحقق من البيانات (المسار/الحجم/الوصف/المستلم) وحاول مجدداً'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null);
@@ -3197,24 +3000,8 @@
       const input=document.getElementById((stage==='pickup'?'pp-':'pd-')+id);
       const errEl=document.getElementById((stage==='pickup'?'ppe-':'pde-')+id);
       const code=input?String(input.value).trim():'';
-      /* Legacy (blob-only) proof check — used ONLY when the Stage 4 tables
-         are not loaded. The single blob proofCode covers both stages there,
-         exactly as v35 behaved. */
-      const legacyProof = () => {
-        if (!p.proofCode || code!==String(p.proofCode)){
-          if (errEl) errEl.textContent='⚠️ رمز غير صحيح — تحقق من الرمز وحاول مجدداً (لم يتغيّر شيء)';
-          return;
-        }
-        if (stage==='pickup'){ if (p.status!=='pending') return;
-          p.status='picked_up'; p.pickupProof={ code, at:nowISO() };
-          notify(p.senderId, `📦 تم استلام أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) من السائق ${u.name} — رمز الإثبات مؤكد، وهي في طريقها`); }
-        else if (stage==='deliver'){ if (p.status!=='in_transit') return;
-          p.status='delivered'; p.deliveryProof={ code, at:nowISO() };
-          addCommission('parcel', id, p.driverId); addPayment('parcel', id, p.price_snapshot.total, 'cash', 'paid_to_driver');
-          notify(p.senderId, `✅ تم تسليم أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) إلى المستلم ${p.recipientName} بنجاح`); }
-        else return;
-        audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render();
-      };
+      /* (the legacyProof local code check that stood here pre-Stage 6 is
+         deleted: codes are verified server-side only, never client-side.) */
       /* v36 (Stage 4): the typed code is NEVER compared client-side — it
          goes straight to the pickup/deliver RPC, which verifies it against
          the proof-code table server-side. A wrong code returns
@@ -3248,10 +3035,10 @@
             audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); tmRefresh();
           },
           reject: () => { if (errEl) errEl.textContent='⚠️ تعذّر التحقق من الرمز — تحقق من حالة الأمانة وحاول مجدداً'; },
-          fallback: legacyProof });
+          fallback: connFail });
         return;
       }
-      legacyProof();
+      connFail();
     },
     parcelAdvance(id, stage){ const p=state.parcels.find(x=>x.id===id); const u=me();
       if (!p || p.driverId!==u.id) return;
@@ -3264,10 +3051,10 @@
           tmCall('mark_parcel_in_transit', { p_parcel: p.tableAppId || p.id }, {
             ok: res => finish(res),
             reject: () => alert('تعذّر بدء النقل — تحقق من حالة الأمانة'),
-            fallback: () => finish(null) });
+            fallback: connFail });
           return;
         }
-        finish(null);
+        connFail();
       }
       else return; // pickup/deliver go through parcelProof (inline code entry)
     },
@@ -3283,18 +3070,17 @@
          wins; the loser is rejected and the blob is untouched. The table
          status becomes 'assigned' (the blob-only path keeps 'pending'). */
       const finish = (serverOk) => { p.driverId=u.id; if (serverOk) p.status='assigned';
-        /* v37: claim_parcel notifies the sender server-side — the local
-           notify() runs ONLY on the blob fallback, or the sender would get
-           the same event twice (blob copy + table copy). */
-        if (!serverOk) notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
+        /* v37/v38: claim_parcel notifies the sender server-side — no
+           local duplicate. */
+        audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
       if (tmLoaded()){
         tmCall('claim_parcel', { p_parcel: p.tableAppId || p.id }, {
           ok: () => finish(true),
           reject: () => alert('تولّى سائق آخر هذه الأمانة قبلك أو لم تعد متاحة'),
-          fallback: () => finish(false) });
+          fallback: connFail });
         return;
       }
-      finish(false); },
+      connFail(); },
     /* Image upload attach points (final spec batch) — the testable storage path:
        the file inputs feed readImageFile (canvas downscale to ~800px JPEG) and call
        these with the resulting data URL; anything that is not an image data URL of a
@@ -3339,7 +3125,6 @@
          the same rejection twice. */
       const finish = (serverRes) => {
         p.status='rejected_suspicious'; p.rejectReason=reason; p.rejectedBy=u.name; p.rejectedAt=nowISO();
-        if (!serverRes) notify(p.senderId, `⛔ رُفضت أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) باعتبارها أمانة مشبوهة — السبب: ${reason} — إن كان هناك خطأ تواصل مع الدعم`);
         audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); save(); render();
         if (serverRes) tmRefresh();
       };
@@ -3347,10 +3132,10 @@
         tmCall('reject_parcel_suspicious', { p_parcel: p.tableAppId || p.id, p_reason: reason }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر رفض الأمانة — تحقق من حالتها'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
+      connFail();
     },
     /* Emergency SOS (final spec batch): on an ACTIVE (accepted/assigned) booking,
        passenger and driver both see «🚨 طوارئ» + a tel:911 link (sosBtns). INLINE
@@ -3373,7 +3158,6 @@
         const c = { id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', urgent:true, bookingId:id, at:nowISO() };
         if (serverRes && serverRes.complaint_app_id) c.tableAppId = serverRes.complaint_app_id;
         state.complaints.unshift(c);
-        state.users.filter(x=>x.role==='admin'||x.role==='staff').forEach(a=>notify(a.id, text));
         audit(u.name, `🚨 إرسال بلاغ طوارئ عن حجز ${id} — أُشعرت الإدارة فوراً داخل التطبيق`);
         save(); render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911');
         if (serverRes) loadComplaints();
@@ -3382,10 +3166,10 @@
         tmCall('submit_complaint', { p_text: text, p_category: 'emergency', p_urgent: true, p_ref_type: 'booking', p_ref_id: id }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر إرسال بلاغ الطوارئ — اتصل بالطوارئ: 911'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
+      connFail();
     },
     /* Driver self-service work areas (feature audit items 8+9+12): the driver edits
        his base center + the zones he serves (grouped by center in the form). These
@@ -3441,7 +3225,7 @@
         tmCall('submit_complaint', { p_text: text, p_category: null, p_urgent: false, p_ref_type: null, p_ref_id: null }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر إرسال الشكوى — حاول مجدداً'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null);
@@ -3465,18 +3249,16 @@
         if (ok) u.driver.accepting = true;
         /* v37: admin_approve_driver notifies the user server-side — the
            local notify() runs ONLY on the blob fallback (see parcelClaim). */
-        if (!serverOk) notify(id, ok ? '🎉 تم اعتمادك سائقاً في برق — يمكنك الآن استقبال الحجوزات ونشر الرحلات. اشتراكك الشهري ('+S().subscriptionPrice+' د.أ) مستحق وفق القاعدة العادية — فعّله من شاشتك لبدء استقبال الطلبات' : '❌ تم رفض طلب اعتمادك سائقاً في برق — تواصل مع الدعم لمعرفة السبب وتصحيح الوثائق');
         audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
       };
       if (tmLoaded()){
         tmCall('admin_approve_driver', { p_app_user_id: id, p_approve: !!ok, p_grant_free_month: false }, {
           ok: () => finish(true),
           reject: () => alert('تعذّر اعتماد/رفض السائق — حاول مجدداً'),
-          fallback: () => { finish(false); idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); } });
+          fallback: connFail });
         return;
       }
-      finish(false);
-      idPatchDriverProfile(id, { verification: u.driver.verification, accepting: u.driver.accepting }); // v35: dual-write
+      connFail();
     },
     /* Admin-granted free month (v28, owner order): the ONLY way a free month
        exists now. Grants 30 free days starting today — or extending the
@@ -3501,44 +3283,41 @@
           setSubscriptionMirror(userId, serverRes.subscription_end, 0, { adminGrant:true });
           audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${String(serverRes.subscription_end).slice(0,10)}`);
           save(); render(); tmRefresh();
-          return;
         }
-        const now=new Date();
-        const cur=u.driver.subscription;
-        const base=(cur && subActive(cur) && new Date(cur.end)>now) ? new Date(cur.end) : now;
-        const end=new Date(base); end.setDate(end.getDate()+30);
-        const endStr=end.toISOString().slice(0,10);
-        u.driver.subscription={ start:cur?cur.start:now.toISOString().slice(0,10), end:endStr, price:0, founding:false, adminGrant:true, status:'active' };
-        idUpsertSubscription(userId, u.driver.subscription); // v35: dual-write (plan 'admin_grant' preserves the grant flag in the table)
-        addPayment('subscription', userId, 0, 'admin_grant', 'granted', 'driver_to_platform');
-        notify(userId, `🎁 منحتك إدارة برق شهراً مجانياً (منحة إدارة) — اشتراكك مغطّى حتى ${endStr} دون أي مبلغ مستحق عن هذه الفترة`);
-        audit(me().name, `🎁 منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${endStr}`); save(); render();
       };
       if (tmLoaded()){
         tmCall('grant_free_month', { p_app_user_id: userId }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر منح الشهر المجاني — حاول مجدداً'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null);
     },
+    /* v38 (Stage 6): centers/zones live in their TABLES (backend/stage6
+       s3) — admin edits write them via REST (admin-only RLS) and the
+       in-memory lists refresh from the server on success; a failed
+       write changes nothing anywhere. A center's coordinates go into
+       the geography column as a WKT point when both are given (clearing
+       both on an edit clears the point). */
     geoSave(ev, kind){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; } const f=ev.target;
       if (kind==='center'){ const id=f.cid.value||('c'+Date.now());
-        // Center coordinates (Google Maps integration): pin pickers centre on them and
-        // road distance is measured from them. Empty field = keep null (no coords).
         const clat = (f.clat && f.clat.value!=='') ? parseFloat(f.clat.value) : null;
         const clng = (f.clng && f.clng.value!=='') ? parseFloat(f.clng.value) : null;
-        if (f.cid.value){ const c=state.centers.find(x=>x.id===id); c.name=f.cname.value; c.active=f.cactive.checked; c.lat=clat; c.lng=clng; }
-        else state.centers.push({ id, name:f.cname.value, active:true, lat:clat, lng:clng });
-        audit(me().name,'حفظ مركز: '+f.cname.value+(clat!=null&&clng!=null?` — الإحداثيات: ${clat}، ${clng}`:''));
+        const row = { id, name: f.cname.value, active: f.cid.value ? f.cactive.checked : true };
+        if (clat!=null && clng!=null) row.location = 'POINT(' + clng + ' ' + clat + ')';
+        else if (f.cid.value) row.location = null;
+        const done = () => { REF.centersZones._promise = null; loadCentersZones(); audit(me().name,'حفظ مركز: '+f.cname.value+(clat!=null&&clng!=null?` — الإحداثيات: ${clat}، ${clng}`:'')); render(); };
+        const fail = () => alert('تعذّر حفظ المركز في قاعدة البيانات — تحقق من الاتصال');
+        if (f.cid.value) sbRest('PATCH', 'centers?id=eq.' + encodeURIComponent(id), row).then(done).catch(fail);
+        else sbRest('POST', 'centers', row).then(done).catch(fail);
       } else { const id=f.zid.value;
-        const data={ centerId:f.zcenter.value, name:f.zname.value, type:f.ztype.value, surcharge:f.zsurcharge.value===''?null:parseFloat(f.zsurcharge.value), distanceKm:(f.zdistance && f.zdistance.value!=='')?parseFloat(f.zdistance.value):null, active:f.zactive.checked };
-        if (id){ Object.assign(state.zones.find(z=>z.id===id), data); }
-        else state.zones.push({ id:uid('zone'), ...data });
-        audit(me().name,'حفظ منطقة: '+f.zname.value);
+        const data={ center_id:f.zcenter.value, name:f.zname.value, type:f.ztype.value, surcharge:f.zsurcharge.value===''?null:parseFloat(f.zsurcharge.value), distance_km:(f.zdistance && f.zdistance.value!=='')?parseFloat(f.zdistance.value):null, active:f.zactive.checked };
+        const done = () => { REF.centersZones._promise = null; loadCentersZones(); audit(me().name,'حفظ منطقة: '+f.zname.value); render(); };
+        const fail = () => alert('تعذّر حفظ المنطقة في قاعدة البيانات — تحقق من الاتصال');
+        if (id) sbRest('PATCH', 'zones?id=eq.' + encodeURIComponent(id), data).then(done).catch(fail);
+        else sbRest('POST', 'zones', Object.assign({ id: uid('zone') }, data)).then(done).catch(fail);
       }
-      save(); render();
     },
     /* INLINE two-step delete (the old version used native confirm(), which never
        appears in the live PWA/webview): first click arms the button («متأكد؟
@@ -3547,9 +3326,12 @@
       const armKey='geo:'+kind+':'+id;
       if (!ui.armed[armKey]){ ui.armed[armKey]=true; render(); return; }
       delete ui.armed[armKey];
-      if (kind==='center'){ state.centers=state.centers.filter(c=>c.id!==id); state.zones=state.zones.filter(z=>z.centerId!==id); }
-      else state.zones=state.zones.filter(z=>z.id!==id);
-      audit(me().name,`حذف ${kind} ${id}`); save(); render();
+      const done = () => { REF.centersZones._promise = null; loadCentersZones(); audit(me().name,`حذف ${kind} ${id}`); render(); };
+      const fail = () => alert('تعذّر الحذف من قاعدة البيانات — تحقق من الاتصال');
+      if (kind==='center'){
+        sbRest('DELETE', 'zones?center_id=eq.' + encodeURIComponent(id))
+          .then(() => sbRest('DELETE', 'centers?id=eq.' + encodeURIComponent(id))).then(done).catch(fail);
+      } else sbRest('DELETE', 'zones?id=eq.' + encodeURIComponent(id)).then(done).catch(fail);
     },
     geoEditZone(id){ if (me().role!=='admin') return; ui.editZone=id; render(); },
     geoEditCenter(id){ if (me().role!=='admin') return; ui.editCenter=id; render(); },
@@ -3573,11 +3355,7 @@
           .catch(() => { alert('تعذّر حفظ المسافة في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
-      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
-      if (!state.geoDistances) state.geoDistances = {};
-      state.geoDistances[item.key] = v;
-      audit(me().name, auditText);
-      save(); render(); },
+      connFail(); },
     geoDistReset(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل مسافات التقسيم الإداري للمدير فقط'); return; }
       const item = geoOn() ? (window.BARQ_GEO.flat||[])[idx] : null; if (!item) return;
       const auditText = `إعادة مسافة محلية للتقديرية: ${item.locality} — ${item.gov} (${item.km} كم)`;
@@ -3590,15 +3368,14 @@
           .catch(() => { alert('تعذّر إعادة المسافة للتقديرية في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
-      // Pre-cutover fallback: legacy blob delete.
-      if (state.geoDistances) delete state.geoDistances[item.key];
-      audit(me().name, auditText);
-      save(); render(); },
+      connFail(); },
     /* One-click activate/deactivate for centers and zones (admin only, audit-logged, synced) */
     geoToggleActive(kind, id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الجغرافيا للمدير فقط'); return; }
-      if (kind==='center'){ const c=state.centers.find(x=>x.id===id); if(!c) return; c.active=!c.active; audit(me().name, `${c.active?'تفعيل':'تعطيل'} مركز: ${c.name}`); }
-      else { const z=state.zones.find(x=>x.id===id); if(!z) return; z.active=!z.active; audit(me().name, `${z.active?'تفعيل':'تعطيل'} منطقة: ${z.name}`); }
-      save(); render();
+      const item = kind==='center' ? state.centers.find(x=>x.id===id) : state.zones.find(z=>z.id===id); if (!item) return;
+      const next = !item.active;
+      sbRest('PATCH', (kind==='center' ? 'centers' : 'zones') + '?id=eq.' + encodeURIComponent(id), { active: next })
+        .then(() => { item.active = next; audit(me().name, `${next?'تفعيل':'تعطيل'} ${kind==='center'?'مركز':'منطقة'}: ${item.name}`); render(); })
+        .catch(() => alert('تعذّر تحديث الحالة في قاعدة البيانات — تحقق من الاتصال'));
     },
     /* Route pricing editor: per-pair base-fare override. v34 (Stage 2): the
        override lives in the route_pricing TABLE (the map pricing.js
@@ -3620,11 +3397,7 @@
           .catch(() => { alert('تعذّر حفظ تجاوز المسار في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
-      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
-      if (!state.settings.routeOverrides) state.settings.routeOverrides={};
-      state.settings.routeOverrides[from+'|'+to]=P.round2(fare);
-      audit(me().name, auditText);
-      save(); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.');
+      connFail();
     },
     routeOverrideDelete(key){ if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
       /* INLINE two-step confirm (native confirm() never appears live): first
@@ -3642,9 +3415,7 @@
           .catch(() => { alert('تعذّر حذف تجاوز المسار من قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
-      // Pre-cutover fallback: legacy blob delete.
-      if (state.settings.routeOverrides) delete state.settings.routeOverrides[key];
-      audit(me().name, 'حذف تجاوز أجرة مسار: '+key); save(); render();
+      connFail();
     },
     savePricing(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
       const f=ev.target, s=state.settings;
@@ -3708,20 +3479,7 @@
           .catch(() => { alert('تعذّر إتمام حفظ الإعدادات في قاعدة البيانات — تحقق مما حُفظ من لوحة الإعدادات وأعد المحاولة.'); });
         return;
       }
-      // Pre-cutover fallback (REF not loaded — Stage 2 SQL not run yet): legacy blob write.
-      s.baseFare=vals.baseFare; s.subzoneSurcharge=vals.subzoneSurcharge; s.outsideSurcharge=vals.outsideSurcharge;
-      if (tiers) s.distanceTiers=tiers;
-      s.geoMode=f.geoMode.value; s.commissionPerPassenger=vals.commP; s.commissionPerParcel=vals.commPc;
-      s.commissionCollection=f.commColl.value; s.subscriptionPrice=vals.subPrice;
-      if (wp!==null) s.welcomePoints=Math.round(wp);
-      if (ptp!==null) s.pointsPerTrip=Math.round(ptp);
-      if (vm!==null) s.viabilityMinSeats=Math.round(vm);
-      s.parcelSizeFactors={ small:vals.fSmall, medium:vals.fMedium, large:vals.fLarge };
-      if (f.cliqAlias) s.cliqAlias=f.cliqAlias.value.trim();
-      if (f.cliqAliasAlt) s.cliqAliasAlt=f.cliqAliasAlt.value.trim();
-      if (f.cliqAccountName) s.cliqAccountName=f.cliqAccountName.value.trim();
-      s.routeOverrides={}; f.routeOverrides.value.split('\n').map(x=>x.trim()).filter(Boolean).forEach(line=>{ const [k,v]=line.split('='); if(k&&v) s.routeOverrides[k.trim()]=parseFloat(v); });
-      audit(me().name,'تعديل إعدادات التسعير والعمولات والنقاط'+(f.cliqAlias?' وبيانات CliQ (الأساسي: '+(s.cliqAlias||'فارغ')+'، البديل: '+(s.cliqAliasAlt||'فارغ')+')':'')); save(); render(); alert('تم حفظ الإعدادات. الأسعار الجديدة تطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.');
+      connFail();
     },
     extendSub(userId){ if (!isAdmin()){ alert('صلاحية غير كافية: إدارة الاشتراكات لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
@@ -3733,9 +3491,6 @@
       const finish = (serverRes) => {
         if (serverRes && serverRes.subscription_end){
           setSubscriptionMirror(userId, serverRes.subscription_end, (serverRes.amount!=null ? Number(serverRes.amount) : S().subscriptionPrice));
-        } else {
-          applyPaidSubscription(userId);
-          addPayment('subscription', userId, S().subscriptionPrice, 'cash', 'received');
         }
         audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
         if (serverRes) tmRefresh();
@@ -3744,7 +3499,7 @@
         tmCall('extend_subscription', { p_app_user_id: userId, p_months: 1 }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر تمديد الاشتراك — حاول مجدداً'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null);
@@ -3781,12 +3536,9 @@
         if (p.kind==='subscription' || p.forSubscription){
           if (renewalRpc && serverRes && serverRes.subscription_end){
             setSubscriptionMirror(p.refId, serverRes.subscription_end, p.amount);
-          } else {
-            applyPaidSubscription(p.refId);
-            notify(p.refId, `✔ أكدت إدارة برق استلام تحويل اشتراكك (${p.amount} د.أ) عبر CliQ — تم تفعيل/تمديد اشتراكك`);
           }
           audit(me().name, `تأكيد استلام اشتراك CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) وتفعيل اشتراكه`); }
-        else { notify(p.refId, `✔ أكدت إدارة برق استلام تحويل مستحقاتك (${p.amount} د.أ) عبر CliQ — تمت تسويته في حسابك`);
+        else {
           audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); }
         save(); render();
         if (serverRes) tmRefresh();
@@ -3796,16 +3548,16 @@
           tmCall('apply_subscription_renewal', { p_payment: p.tableAppId || p.id }, {
             ok: res => finish(res, true),
             reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
-            fallback: () => finish(null, false) });
+            fallback: connFail });
         } else {
           tmCall('confirm_dues', { p_payment: p.tableAppId || p.id }, {
             ok: res => finish(res, false),
             reject: () => alert('تعذّر تأكيد الدفعة — تحقق من حالتها'),
-            fallback: () => finish(null, false) });
+            fallback: connFail });
         }
         return;
       }
-      finish(null, false); },
+      connFail(); },
     /* v32 (audit C6/F4): the missing REJECT path for driver→platform
        declarations. A rejected declaration settles nothing: the payment is
        marked 'rejected' (counted nowhere), the amount stays in the
@@ -3816,17 +3568,16 @@
          and every commission stays owed — the blob mirror is the same. */
       const finish = () => {
         p.status='rejected'; p.rejectedAt=nowISO(); p.rejectedBy=me().name;
-        notify(p.refId, `⛔ رفضت إدارة برق إعلان تحويلك (${p.amount} د.أ) عبر CliQ — لم يصل التحويل أو لم يطابق. المبلغ ما زال ضمن مستحقاتك المستحقة؛ راجع الإدارة إن كنت قد حوّلت فعلاً`);
         audit(me().name, `رفض إعلان تحويل من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ): بقي المبلغ ضمن مستحقاته المستحقة`); save(); render();
       };
       if (tmLoaded() && p.kind==='dues' && isServerPayment(p)){
         tmCall('reject_dues', { p_payment: p.tableAppId || p.id, p_reason: '' }, {
           ok: finish,
           reject: () => alert('تعذّر رفض الدفعة — تحقق من حالتها'),
-          fallback: finish });
+          fallback: connFail });
         return;
       }
-      finish(); },
+      connFail(); },
     resolveComplaint(id){ if (!isStaffOrAdmin()){ alert('صلاحية غير كافية: حل الشكاوى للإدارة وفريق الدعم فقط'); return; }
       const c=state.complaints.find(x=>x.id===id); if(!c) return;
       /* v37 (Stage 5): resolve_complaint resolves open -> resolved
@@ -3840,7 +3591,7 @@
         tmCall('resolve_complaint', { p_complaint: c.tableAppId || c.id, p_note: null }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر حل الشكوى — تحقق من حالتها'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
       finish(null);
@@ -3861,20 +3612,16 @@
         // v28: the structured suspension record rides alongside the legacy
         // status flag (both are maintained by every admin action), and the
         // user is notified in-app either way.
-        /* v37: admin_suspend_user notifies the user server-side — the local
-           notify() runs ONLY on the blob fallback (see parcelClaim). */
-        if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' };
-          if (!serverOk) notify(id, '⛔ '+SUSP_MSG); }
-        else { x.suspended = null;
-          if (!serverOk) notify(id, '✔️ أعادت إدارة برق تفعيل حسابك — يمكنك استخدام التطبيق كالمعتاد'); }
+        /* v37/v38: admin_suspend_user notifies the user server-side — no
+           local duplicate. */
+        if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' }; }
+        else { x.suspended = null; }
         audit(me().name, `${suspend?'⛔ إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
         save(); render();
       };
       /* v35 (Stage 3): status/suspended_* are admin-only columns (the
          privileged-columns trigger) — written here by the admin directly,
          not through the whitelisted idPatchUserFields. */
-      const patchUsersRow = () => { const sRow = identityRowFor(id);
-        if (sRow) sbRest('PATCH', 'users?id=eq.' + sRow.id, { status: x.status, suspended_at: suspend ? nowISO() : null, suspended_reason: suspend ? ((x.suspended&&x.suspended.reason)||'') : null }).catch(()=>{}); };
       if (tmLoaded()){
         tmCall('admin_suspend_user', { p_app_user_id: id, p_suspend: !!suspend, p_reason: (x.suspended&&x.suspended.reason)||'' }, {
           ok: () => finish(true),
@@ -3882,7 +3629,7 @@
           fallback: () => { finish(false); patchUsersRow(); } });
         return;
       }
-      finish(false); patchUsersRow(); },
+      connFail(); },
     /* ---------- Warnings (v28, owner order) ----------
        «⚠️ إضافة إنذار» opens the INLINE reason dialog on the user's row
        (the app's established pattern — native prompt() never appears live);
@@ -3900,8 +3647,12 @@
       if (!reason){ alert('اكتب سبب الإنذار أولاً — السبب إلزامي ويصل إلى المستخدم'); return; }
       if (!Array.isArray(x.warnings)) x.warnings=[];
       x.warnings.push({ id:uid('warning'), reason, at:nowISO(), byAdmin:me().name });
-      idPatchUserFields(id, { warnings: x.warnings }); // v35: dual-write
+      idPatchUserFields(id, { warnings: x.warnings }); // v35/v38: the warnings column write (users table)
       ui.warnFor = null;
+      /* v38 (Stage 6): the warning notice goes through the notify_user
+         RPC (s4) so it lands in the user's server inbox — the local
+         notify() below only mirrors it into this session's list. */
+      sbRpc('notify_user', { p_app_user_id: id, p_text: `⚠️ أنذرتك إدارة برق (إنذار رقم ${x.warnings.length}): ${reason}` }).catch(()=>{});
       notify(id, `⚠️ أنذرتك إدارة برق (إنذار رقم ${x.warnings.length}): ${reason}`);
       audit(me().name, `⚠️ إضافة إنذار رقم ${x.warnings.length} للمستخدم ${x.name} (${x.email}): ${reason}${x.warnings.length>=3?' — وصل للحد (3 إنذارات) — بانتظار قرار الإدارة، لا إيقاف تلقائياً':''}`);
       save(); render(); },
@@ -3957,17 +3708,11 @@
         tmCall('cancel_booking', { p_booking: b.tableAppId || b.id }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر إلغاء الحجز — تحقق من حالته'),
-          fallback: () => finish(null) });
+          fallback: connFail });
         return;
       }
-      finish(null);
-    },
-    /* INLINE two-step confirm (native confirm() never appears live): first click
-       turns the header button into «متأكد؟ تأكيد إعادة التعيين», second click resets. */
-    resetDemo(){ if (!isAdmin()){ alert('صلاحية غير كافية: إعادة تعيين البيانات لمدير النظام فقط'); return; }
-      if (!ui.armed.reset){ ui.armed.reset=true; render(); return; }
-      delete ui.armed.reset;
-      localStorage.removeItem(LS); load(); audit(me().name,'إعادة تعيين البيانات التجريبية'); save(); render(); }
+      connFail();
+    }
   };
   function baseZoneId(centerId){ const z=state.zones.find(z=>z.centerId===centerId && z.type==='base'); return z?z.id:null; }
 
@@ -4026,16 +3771,13 @@
      flush() forces the pending debounced push NOW (still revision-guarded),
      pollNow() runs one poll/recovery cycle. */
   window.BARQ_SYNC = {
-    mode: () => syncMode,
-    rev: () => syncRev,
-    baseUpdatedAt: () => syncBaseUpdatedAt,
-    dirtyOffline: () => syncDirtyOffline,
-    flush: () => { if (syncTimer){ clearTimeout(syncTimer); syncTimer = null; } return sbPushState(); },
-    pollNow: () => pollRemote(),
-    /* v33: the Auth half of the bridge — who the sync credential belongs
-       to (null when signed out), and a manual start for tests. */
+    /* v38 (Stage 6): the blob bridge is GONE — no mode/rev/flush/poll.
+       The seam now exposes a full table refresh, the boot state, the
+       Auth session, and the per-store loaders. */
+    refresh: () => loadAllTables(),
+    bootError: () => !!ui.bootError,
     auth: () => authSession ? { userId: authSession.user.id, email: authSession.user.email, expires_at: authSession.expires_at } : null,
-    start: () => startSync(),
+    start: () => bootSync(),
     /* v34 (Stage 2): reference-data seam for tests — a deep copy of the
        loaded public config / geo counts / route overrides, and the loaders. */
     ref: () => ({
@@ -4143,6 +3885,16 @@
     if (rows) return `<div class="price-box"><table class="price-sum">${rows}<tr class="sum-total"><td>الإجمالي</td><td>الإجمالي: ${price.total} د.أ</td></tr></table><div class="price-detail">${price.breakdown.map(l=>esc(l)).join('<br>')}</div><div class="muted">السعر نهائي عند التأكيد — لا يتغيّر بعدها.</div></div>`;
     return `<div class="price-box">${price.breakdown.map(l=>esc(l)).join('<br>')}<div class="total">الإجمالي: ${price.total} د.أ</div><div class="muted">السعر نهائي عند التأكيد — لا يتغيّر بعدها.</div></div>`; }
 
+  /* v38 (Stage 6): the honest failure state — signed in, but the core
+     tables (identity / trips-money) could not be loaded, so there is
+     NO data to show and NO stale copy to fall back to. */
+  function bootErrorView(){
+    return `<div class="card" style="max-width:520px;margin:40px auto;text-align:center">
+      <h2>تعذّر الاتصال بخادم برق</h2>
+      <p class="muted">لم تصل بيانات حسابك من الخادم، ولا توجد نسخة محلية تُعرض بدلاً عنها. تحقق من اتصالك بالإنترنت ثم حاول مجدداً.</p>
+      <p><button class="btn" onclick="A.retryBoot()">إعادة المحاولة</button>
+      <button class="btn btn-ghost" onclick="A.logout()">تسجيل الخروج</button></p></div>`;
+  }
   function render(){
     const app=document.getElementById('app'); const u=me();
     /* v24 identity routing: NO manual راكب/سائق toggle — the shell follows the
@@ -4155,7 +3907,8 @@
     /* v29 (owner order): the header pill shows the user's NAME ONLY — the role
        suffixes (« — مدير» / « — موظف») are gone for every role. */
     document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
-    if (!u){ app.innerHTML = loginView(); }
+    if (ui.bootError && authSession){ app.innerHTML = bootErrorView(); }
+    else if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
     else app.innerHTML = userShell(u);
     initMapSlots();
@@ -5415,8 +5168,7 @@
     else if (t==='revenue') body=adminRevenue();
     else if (t==='ai') body=adminAI();
     else if (t==='audit') body=adminAudit();
-    return `<div class="row" style="justify-content:space-between"><h2>لوحة تحكم BARQ</h2>
-    <button class="btn-sm btn-bad" onclick="A.resetDemo()">${ui.armed.reset?'متأكد؟ تأكيد إعادة التعيين':'↺ إعادة تعيين البيانات التجريبية'}</button></div>
+    return `<div class="row" style="justify-content:space-between"><h2>لوحة تحكم BARQ</h2></div>
     <div class="tabs">${tabs.map(x=>`<button class="${t===x[0]?'active':''}" onclick="A.setAdminTab('${x[0]}')">${x[1]}</button>`).join('')}</div>${body}`;
   }
   function adminDashboard(){
@@ -5998,16 +5750,23 @@
      returns an empty set to non-admins). On ANY load failure the blob
      fallback renders exactly as v36. */
   function adminAudit(){
-    if (isAdmin() && !auditRowsLoaded() && !REF.auditRows._promise) loadAuditRows();
-    if (auditRowsLoaded()){
-      const rows = REF.auditRows.rows||[];
-      return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><p class="muted">سجل الخادم — كل عملية موثقة بفاعلها ووقتها، ولا يمكن تعديله أو حذفه.</p><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
-      ${rows.map(a=>`<tr><td>${esc(String(a.created_at||'').replace('T',' ').slice(0,16))}</td><td>${esc(a.actor_name || a.actor_app_id || '—')}</td><td>${esc(a.action||'')}${a.entity?` <span class="muted">(${esc(a.entity)}${a.entity_id?(' '+esc(a.entity_id)):''})</span>`:''}</td></tr>`).join('')}</table>${rows.length?'':'<p class="muted">لا عمليات مسجلة بعد</p>'}</div>`;
+    /* v38 (Stage 6): the audit screen reads ONLY the server's audit_log
+       (admin_list_audit). The pre-Stage-6 branch that rendered the
+       blob's local audit array is deleted — that array no longer
+       exists as a data source. Staff (audit_log is admin-read per
+       Stage 4 RLS) get an honest notice instead of a local log. */
+    if (!isAdmin()){
+      return `<div class="card"><h2>سجل العمليات والتدقيق</h2><p class="muted">سجل التدقيق متاح لمدير النظام — يُقرأ من سجل الخادم المركزي ولا توجد نسخة محلية.</p></div>`;
     }
-    return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
-    ${state.audit.map(a=>`<tr><td>${esc(a.at)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td></tr>`).join('')}</table></div>`;
+    if (!auditRowsLoaded() && !REF.auditRows._promise) loadAuditRows();
+    if (!auditRowsLoaded()){
+      return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><p class="muted">جارٍ تحميل سجل الخادم…</p></div>`;
+    }
+    const rows = REF.auditRows.rows||[];
+    return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><p class="muted">سجل الخادم — كل عملية موثقة بفاعلها ووقتها، ولا يمكن تعديله أو حذفه.</p><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
+    ${rows.map(a=>`<tr><td>${esc(String(a.created_at||'').replace('T',' ').slice(0,16))}</td><td>${esc(a.actor_name || a.actor_app_id || '—')}</td><td>${esc(a.action||'')}${a.entity?` <span class="muted">(${esc(a.entity)}${a.entity_id?(' '+esc(a.entity_id)):''})</span>`:''}</td></tr>`).join('')}</table>${rows.length?'':'<p class="muted">لا عمليات مسجلة بعد</p>'}</div>`;
   }
 
-  load(); render(); initSync();
+  load(); render(); bootSync();
   window.BARQ_render = render;
 })();

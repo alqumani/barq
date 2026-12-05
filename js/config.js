@@ -67,7 +67,23 @@
    never a fact. The blob's complaints/notifications/audit stay as the
    offline fallback mirror until Stage 6. Nothing in this file changes:
    the same URL + anon key reach the new tables and RPCs through
-   PostgREST with the user's JWT. */
+   PostgREST with the user's JWT.
+
+   FOUNDATION STAGE 6 (v38, 2026-12-05 — backend/stage6-retire-blob.sql):
+   THE BLOB IS RETIRED — the rebuild is complete. The final app_state is
+   archived into app_state_history and the pull_state/push_state sync
+   RPCs are dropped server-side; the client no longer reads or writes
+   localStorage state, never seeds demo data on boot, and loads every
+   screen from the tables/RPCs of Stages 2–5 plus the centers/zones
+   tables (Stage 6 s3). ensure_my_identity_row and award_points are
+   redefined blob-free (s2); the cross-party notifications that used to
+   ride the client's local notify + blob sync (fare handshake, booking
+   accept, no-driver, dues confirm/reject, urgent-complaint fan-out)
+   are inserted by the RPCs themselves (s7); the audit screen reads
+   admin_list_audit only, and client audit() calls go through the
+   log_client_action RPC. appStateId below is now unused. Nothing else
+   in this file changes: the same URL + anon key reach the tables and
+   RPCs through PostgREST with the user's JWT. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted
@@ -80,6 +96,6 @@ window.BARQ_CONFIG = {
   GOOGLE_MAPS_API_KEY: 'AIzaSyB8Gpw4ae3DsFWqdgxTizvwo2hcjCLsjB4',
   supabaseUrl: 'https://ugrpfxakunipipmkvhsd.supabase.co',
   supabaseAnonKey: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVncnBmeGFrdW5pcGlwbWt2aHNkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTYzODc3NDEsImV4cCI6MjExMTk2Mzc0MX0.dW-6VaG5l2QEqO3rVlz_iUFA4prp7l99XXpch-J8OkY',
-  appStateId: 1,   // the single app_state row this build syncs through
+  appStateId: 1,   // legacy: the app_state row id — UNUSED from v38 (Stage 6 retired the blob)
   pollSeconds: 25  // refresh interval for picking up other devices' changes
 };
