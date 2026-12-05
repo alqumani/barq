@@ -452,6 +452,7 @@ security definer
 set search_path = public
 as $$
 begin
+  if auth.uid() is null then return new; end if;  -- direct DB / service role (SQL Editor, migrations): not an API session; the guard constrains API callers only
   if public.is_admin() then return new; end if;
   if new.role is distinct from old.role
      or new.status is distinct from old.status
