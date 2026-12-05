@@ -401,6 +401,24 @@
   }
   function uid(p){ state.seq[p]=(state.seq[p]||100)+1; return p[0]+state.seq[p]; }
   function nowISO(){ return new Date().toISOString().slice(0,16); }
+  /* v31: a PROPOSED departure time must never be in the past. Every default
+     the booking form / chat booking offers — the form's initial datetime,
+     the «اليوم» date chip, the chat date+time inputs' prefilled values —
+     passes through ensureFutureDT: a moment still ahead is kept as-is; a
+     moment already passed becomes now + 1 hour, rounded up to the next
+     half-hour slot. (Times the user explicitly picks, e.g. the chat time
+     chips, are left exactly as chosen.) Local wall-clock strings, matching
+     chatDateStr and the datetime-local inputs. */
+  function dtStrOf(d){ return chatDateStr(d)+'T'+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+  function futureSoonDT(){ const t = new Date(Date.now() + 60*60000); t.setSeconds(0,0);
+    const rem = t.getMinutes() % 30; if (rem) t.setMinutes(t.getMinutes() + (30 - rem)); return dtStrOf(t); }
+  function ensureFutureDT(dt){ const s = String(dt || '');
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+    if (!m) return futureSoonDT();
+    const when = new Date(+m[1], +m[2]-1, +m[3], +m[4], +m[5]);
+    if (isNaN(when.getTime()) || when.getTime() <= Date.now()) return futureSoonDT();
+    return s.slice(0,16); }
+  function defaultDepartureDT(){ const d = new Date(); d.setHours(8,0,0,0); return ensureFutureDT(dtStrOf(d)); }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
   function me(){ return session ? state.users.find(u=>u.id===session.userId) : null; }
   function centerName(id){ const c=state.centers.find(x=>x.id===id); return c?c.name:id; }
@@ -773,7 +791,7 @@
   function baseZoneIdOf(centerId){ const z=state.zones.find(z=>z.centerId===centerId && z.type==='base' && z.active); return z?z.id:baseZoneId(centerId); }
   function defaultBookForm(){
     const v = { fromId:'mafraq', toId:'amman', pickupZoneId:baseZoneIdOf('mafraq'), dropoffZoneId:baseZoneIdOf('amman'),
-             pickupType:'center', pickupAddress:'', when:'later', datetime:'2026-12-05T08:00', seats:1, paymentMethod:'cash',
+             pickupType:'center', pickupAddress:'', when:'later', datetime:defaultDepartureDT(), seats:1, paymentMethod:'cash',
              // v17 cascade state (محافظة/لواء/منطقة/حي لكل طرف) + resolved path keys
              pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
              deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
@@ -1073,7 +1091,7 @@
     bookDateChip(days){ const v = bookFormValues();
       const d = new Date(); d.setDate(d.getDate() + (parseInt(days, 10) || 0));
       const time = String(v.datetime || '').includes('T') ? String(v.datetime).split('T')[1] : '08:00';
-      v.datetime = chatDateStr(d) + 'T' + (time || '08:00');
+      v.datetime = ensureFutureDT(chatDateStr(d) + 'T' + (time || '08:00')); // v31: «اليوم» + an already-passed time must not propose a past departure
       const el = document.getElementById('bk-dt'); if (el) el.value = v.datetime;
       ui.bookPrice = null; render(); },
     /* «ابحث عن رحلات»: capture the card state and open the ranked results. */
@@ -2322,9 +2340,6 @@
     <label>كلمة المرور</label><input name="password" type="password" required oninput="A.loginFieldEdit()">
     <div id="login-error" class="notice err" role="alert" style="${ui.loginError?'':'display:none'}">${ui.loginError?esc(ui.loginError):''}</div>
     <p><button class="btn" style="width:100%">دخول</button></p></form>
-    <div class="demo-accts"><b>حسابات تجريبية (بيانات تجريبية):</b><br>
-    مدير: admin@barq.jo / admin123 (أو بالهاتف 0790000000)<br>موظف محدود: staff@barq.jo / staff123<br>
-    سائق معتمد مؤسس: driver@barq.jo / driver123<br>راكب: passenger@barq.jo / pass123</div>
     <h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
     <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" required>
     <label>الهاتف</label><input name="phone" required><label>البريد</label><input name="email" type="email" required>
@@ -2887,13 +2902,14 @@
   }
   function chatView(u){
     const c = chatState();
+    const defDT = defaultDepartureDT(); // v31: the date+time step's prefilled values are a proposed default — never in the past
     const chips = items => `<div class="chat-chips">${items.map(([label, onclick])=>`<button type="button" class="fchip chat-chip" onclick="${onclick}">${label}</button>`).join('')}</div>`;
     let input = '';
     if (c.step==='from') input = chips(state.centers.filter(x=>x.active).map(x=>[esc(x.name), `A.chatAnswer('from','${x.id}')`]));
     else if (c.step==='to') input = chips(state.centers.filter(x=>x.active && x.id!==c.fromId).map(x=>[esc(x.name), `A.chatAnswer('to','${x.id}')`]));
     else if (c.step==='when') input = chips([['⚡ الآن', "A.chatAnswer('when','now')"], ['اليوم لاحقاً', "A.chatAnswer('when','today')"], ['غداً', "A.chatAnswer('when','tomorrow')"], ['📅 تاريخ آخر', "A.chatAnswer('when','date')"]]);
     else if (c.step==='time') input = chips(['06:00','07:00','08:00','09:00','12:00','15:00','18:00','20:00'].map(t=>[t, `A.chatAnswer('time','${t}')`]));
-    else if (c.step==='datetime') input = `<div class="chat-inputs"><div class="grid g2"><div><label>التاريخ</label><input type="date" id="chat-date" value="${chatDateStr(new Date())}"></div><div><label>الوقت</label><input type="time" id="chat-time" value="08:00"></div></div><p style="margin-bottom:0"><button type="button" class="btn" onclick="A.chatSetDateTime()">متابعة</button></p></div>`;
+    else if (c.step==='datetime') input = `<div class="chat-inputs"><div class="grid g2"><div><label>التاريخ</label><input type="date" id="chat-date" value="${defDT.slice(0,10)}"></div><div><label>الوقت</label><input type="time" id="chat-time" value="${defDT.slice(11,16)}"></div></div><p style="margin-bottom:0"><button type="button" class="btn" onclick="A.chatSetDateTime()">متابعة</button></p></div>`;
     else if (c.step==='seats') input = chips([1,2,3,4].map(n=>[n + (n===1?' مقعد':' مقاعد'), `A.chatAnswer('seats',${n})`]));
     else if (c.step==='pickup') input = chatPickupHtml(c);
     else if (c.step==='result') input = chatResultHtml(u, c);
@@ -3080,10 +3096,10 @@
     ${parcelTimeline(p)}
     ${p.status==='rejected_suspicious'?`<p style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')}</p>`:''}
     <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):emptyStateHtml('box','لا أمانات بعد — أرسل أمانتك الأولى من النموذج أعلاه وستظهر هنا','أرسل أمانة',"A.focusParcelForm()")}</div>
-    ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
+    ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><div class="tbl-wrap"><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
     ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')}<br>تسليم: ${endpointText(p,'delivery')}</span>`:''}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
     ${parcelTaskActionsHtml(p, u)}
-    </td></tr>`).join('')}</table></div>`:''}`;
+    </td></tr>`).join('')}</table></div></div>`:''}`;
   }
 
   function driverView(u){
@@ -3156,12 +3172,12 @@
     </div>
     <div class="card"><h2>طلبات جديدة</h2>
     <p class="muted">الأجرة ظاهرة قبل القبول — أول سائق يقبل يأخذ الطلب، ورفضك يبقيه متاحاً للسائقين الآخرين.</p>
-    ${incomingNear.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${incomingNear.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا طلبات فورية أو قريبة حالياً</p>'}</div>
+    ${incomingNear.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${incomingNear.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا طلبات فورية أو قريبة حالياً</p>'}</div>
     ${incomingAdvance.length?`<div class="card"><h2>📅 طلبات الحجز المسبق القادمة</h2>
     <p class="muted">حجوزات مجدولة لمواعيد قادمة (مرتبة حسب الموعد) — خطط يومك واقبل من الآن ما يناسبك؛ القبول يثبّت الحجز لك فوراً كأي طلب آخر.</p>
-    <table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}
+    <div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div></div>`:''}
     ${driverParcelIntakeHtml(u)}`;
   }
 
@@ -3191,8 +3207,8 @@
     ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
     ${awaitingConfirm.length?`<div class="card"><h2>💵 دفعات رحلات بانتظار تأكيد استلامك</h2>
     <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
-    <table><tr><th>المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th><th>إجراء</th></tr>
-    ${awaitingConfirm.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${esc(String(b.datetime).replace('T',' '))}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div>`:''}`;
+    <div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th><th>إجراء</th></tr>
+    ${awaitingConfirm.map(b=>`<tr><td>${centerName(b.fromId)} ← ${centerName(b.toId)}<br><span class="muted">${esc(String(b.datetime).replace('T',' '))}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div></div>`:''}`;
   }
 
   /* Driver profile & vehicle (v24): tab 'driverprofile', reached from
@@ -3241,10 +3257,10 @@
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(4,d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(4,d.vehicle.capacity)}" value="4"></div>
     <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
-    <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>
+    <h3>رحلاتي</h3>${myTrips.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا رحلات بعد</p>'}</div>
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
-    ${myBookings.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
+    ${myBookings.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
+    ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
     ${driverTripParcelsHtml(u)}`;
   }
 
