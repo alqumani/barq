@@ -424,6 +424,44 @@
     if (drv.maxParcelWeightKg && Number(p.weightKg||0) > Number(drv.maxParcelWeightKg)) return true;
     return false;
   }
+  /* ---------- Driver parcel intake eligibility (v27 restoration) ----------
+     ROOT CAUSE of the v26 E2E failure: the pre-v24 driver console carried the
+     «مهام أمانات للسائقين» intake on the driver's own page; the v24 shell split
+     left the tasks table only at the bottom of the passenger-framed «أرسل
+     أمانة» screen, and the driver home / رحلاتي / القائمة got NO parcel
+     section at all — so a pending parcel could never be discovered or claimed
+     by any driver and its 0.50 commission never accrued. The helpers below are
+     the single eligibility rule used by every intake surface (driver home,
+     رحلاتي trip parcels, the parcels-tab tasks table, the creation-time
+     driver notification and the parcelClaim gate itself).
+     A driver's work-area centres = his base centre + the centres of the zones
+     he serves + the endpoints of his OPEN published trips (a driver who
+     publishes a route to/from a centre demonstrably works that centre).
+     A pending parcel is claimable by him when he is approved + not suspended
+     + his parcel opt-in is ON + the parcel is within his size/weight limits
+     + the parcel's PICKUP centre is one of his work-area centres (pickup is
+     where his coverage binds; the destination is the intercity leg itself). */
+  function driverWorkCenters(u){
+    const set = new Set();
+    if (!u || !u.driver) return set;
+    if (u.driver.baseCenterId) set.add(u.driver.baseCenterId);
+    (u.driver.zonesServed||[]).forEach(zid=>{ const z=(state.zones||[]).find(z=>z.id===zid); if (z) set.add(z.centerId); });
+    (state.trips||[]).filter(t=>t.driverId===u.id && t.status==='open').forEach(t=>{ set.add(t.fromId); set.add(t.toId); });
+    return set;
+  }
+  function parcelPickupInWorkAreas(u, p){ return !!p && driverWorkCenters(u).has(p.fromId); }
+  function driverCanClaimParcel(u, p){
+    if (!u || !u.driver || u.driver.verification!=='approved') return false;
+    if (u.status==='suspended') return false; // suspended drivers claim nothing
+    if (u.driver.acceptsParcels===false) return false; // parcel opt-in OFF
+    if (!p || p.status!=='pending' || p.driverId) return false; // only unclaimed pending parcels
+    if (parcelExceedsDriverLimits(p, u.driver)) return false;
+    return parcelPickupInWorkAreas(u, p);
+  }
+  /* Unclaimed pending parcels this driver may take right now. */
+  function claimableParcels(u){ return (state.parcels||[]).filter(p=>driverCanClaimParcel(u, p)); }
+  /* Parcels this driver already claimed and has not finished (his lifecycle queue). */
+  function myActiveParcels(u){ return (state.parcels||[]).filter(p=>p.driverId===u.id && ['pending','picked_up','in_transit'].includes(p.status)); }
   function parcelThumb(p){ return p && p.photo ? `<img src="${p.photo}" alt="صورة" style="max-width:72px;max-height:72px;border-radius:8px;vertical-align:middle">` : (p && p.photoName ? '📷 '+esc(p.photoName) : ''); }
   /* Image uploads (parcel photo + driver personal photo / document scans): the browser
      path reads the file, downscales it on a canvas to max ~800px JPEG and hands the data
@@ -1382,7 +1420,7 @@
       // PRICING itself stays size/weight-based, as before — zones/paths are
       // location data for dispatch and display, not price inputs, for parcels).
       const pickPath = formPath(f, pf, 'pickup'), delPath = formPath(f, pf, 'delivery');
-      state.parcels.unshift({ id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
+      const created = { id:uid('parcel'), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
         pickupZoneId: pickPath ? null : (f.pickupZoneId ? f.pickupZoneId.value : (pf.pickupZoneId||null)),
         deliveryZoneId: delPath ? null : (f.deliveryZoneId ? f.deliveryZoneId.value : (pf.deliveryZoneId||null)),
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
@@ -1392,8 +1430,15 @@
         photoName: pf.photoName || (f.photoName ? (f.photoName.value||'').trim() : ''), photo: pf.photoData || '',
         recipientName:f.recipientName.value.trim(),
         recipientPhone:f.recipientPhone.value.trim(), status:'pending', pickupProof:null, deliveryProof:null, proofCode:code,
-        price_snapshot:P.createPriceSnapshot(price) });
+        price_snapshot:P.createPriceSnapshot(price) };
+      state.parcels.unshift(created);
       pf.photoData=''; pf.photoName=''; pf.ack=false; // the photo/ack belong to THIS parcel only — never leak into the next one
+      // v27 restoration: eligible drivers are notified the moment a parcel is
+      // created (the E2E found NO notification was sent, so no driver ever
+      // learned a parcel existed). Eligibility = the same driverCanClaimParcel
+      // rule the intake lists use; the sender himself is never notified.
+      state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
+        notify(d.id, `📦 طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
       audit(u.name,'طلب أمانة جديد — رمز الإثبات: '+code); save(); ui.tab='parcels'; render();
       alert('تم إنشاء طلب الأمانة. رمز إثبات الاستلام/التسليم: '+code+' (يُسلَّم للمستلم)');
     },
@@ -1433,6 +1478,9 @@
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers claim nothing
       if (u.driver.acceptsParcels===false){ alert('لقد أوقفتَ استقبال الأمانات في إعدادات عملك — فعّل «أقبل نقل الأمانات» أولاً لتولّي مهام الأمانات'); return; } // parcel opt-in enforced at claim time too
       if (parcelExceedsDriverLimits(p, u.driver)){ alert('هذه الأمانة تتجاوز حدود الحجم/الوزن التي حددتها في «إعدادات عملي» — عدّل حدودك أو اترك المهمة لسائق آخر'); return; } // driver parcel limits enforced at claim time too
+      if (p.driverId){ if (p.driverId!==u.id) alert('تولّى سائق آخر هذه الأمانة قبلك'); return; } // first claim wins — never overwrite another driver's task
+      if (p.status!=='pending') return; // only a pending (not yet picked up) parcel can be claimed
+      if (!parcelPickupInWorkAreas(u, p)){ alert('نقطة استلام هذه الأمانة خارج مناطق عملك (مركزك الأساسي / مناطقك / رحلاتك المنشورة) — وسّع مناطق عملك من «إعدادات عملي» إن أردت تولّيها'); return; } // v27: work-area eligibility enforced at claim time too
       p.driverId=u.id; notify(p.senderId, `📦 تولّى السائق ${u.name} مهمة أمانتك ${id} (${centerName(p.fromId)} ← ${centerName(p.toId)}) — سيستلمها قريباً برمز الإثبات`); audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); },
     /* Image upload attach points (final spec batch) — the testable storage path:
        the file inputs feed readImageFile (canvas downscale to ~800px JPEG) and call
@@ -1945,6 +1993,7 @@
       ${menuRow(ic('user'),'المعلومات الشخصية',"A.setTab('profile')")}
       ${menuRow(ic('car'),'ملف السائق وسيارتي',"A.setTab('driverprofile')")}
       ${menuRow(ic('receipt'),'مستحقاتي',"A.setTab('dues')",`<span class="menu-val">${driverDuesOwed(u.id).toFixed(2)} د.أ</span>`)}
+      ${menuRow(ic('box'),'مهام الأمانات',"A.setTab('parcels')",(()=>{ const n=claimableParcels(u).length; return n?`<span class="badge bad">${n}</span>`:''; })())}
       ${menuRow(ic('heart'),'العناوين المفضلة',"A.setTab('favorites')")}
       ${menuRow(ic('bell'),'الإشعارات',"A.setTab('notifs')",notifTail)}
       <h3 class="menu-sec">الدعم</h3>
@@ -2430,13 +2479,62 @@
     <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
   }
 
+  /* The driver's action controls for ONE parcel task (v27: extracted from the
+     parcels-tab table so the driver home intake cards and the رحلاتي trip
+     parcels render the IDENTICAL controls — claim / suspicious-reject /
+     proof-code pickup / start transit / proof-code delivery, same input ids). */
+  function parcelTaskActionsHtml(p, u, claimLabel){
+    return `${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">${claimLabel||'تولّي المهمة'}</button>`:''}
+    ${p.status==='pending'&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
+    <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}
+    ${p.status==='pending'&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
+    <button class="btn-sm btn-cyan" onclick="A.parcelProof('${p.id}','pickup')">تأكيد الاستلام</button></span>
+    <div id="ppe-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
+    ${p.status==='picked_up'&&p.driverId===u.id?`<button class="btn-sm btn-cyan" onclick="A.parcelAdvance('${p.id}','transit')">بدء النقل</button>`:''}
+    ${p.status==='in_transit'&&p.driverId===u.id?`<span class="row"><input id="pd-${p.id}" placeholder="رمز التسليم من المستلم" size="10" inputmode="numeric">
+    <button class="btn-sm btn-ok" onclick="A.parcelProof('${p.id}','deliver')">تأكيد التسليم</button></span>
+    <div id="pde-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}`;
+  }
+  /* One parcel task as a driver card (v27 intake surfaces): route, pickup
+     locality path, category/size/weight, fare, recipient + sender contacts,
+     status (+ timeline once claimed) and the shared action controls. The
+     claim button carries the owner's «قبول الأمانة» wording on card surfaces. */
+  function parcelTaskCardHtml(p, u){
+    return `<div class="bk-card">
+    <div class="bk-head"><div><span class="bk-route">${centerName(p.fromId)} ← ${centerName(p.toId)}</span><br>
+    <span class="muted">استلام: ${endpointText(p,'pickup')} — تسليم: ${endpointText(p,'delivery')}</span><br>
+    <span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} / ${p.weightKg}كغ — ${esc(p.description||'')}</span><br>
+    <span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)} · المرسل: ${esc(p.senderName)}${p.senderPhone?' — '+esc(p.senderPhone):''}</span>${p.photo?'<br>'+parcelThumb(p):''}</div>
+    <div><span class="bk-price">${p.price_snapshot.total} د.أ</span></div></div>
+    <p style="margin:8px 0 0"><span class="badge ${p.status==='delivered'?'ok':'warn'}">${statusAr(p.status)}</span></p>
+    ${p.driverId===u.id?parcelTimeline(p):''}
+    <p class="row" style="margin:8px 0 0">${parcelTaskActionsHtml(p, u, 'قبول الأمانة')}</p></div>`;
+  }
+  /* Driver-home parcel intake (v27 restoration): «📦 طلبات أمانات جديدة» —
+     the eligible unclaimed parcels with a «قبول الأمانة» action per card —
+     plus his in-flight claimed parcels with the lifecycle controls. Hidden
+     entirely while his parcel opt-in is OFF (parity with the tasks table:
+     «عند الإيقاف تختفي مهام الأمانات من قوائمك»). */
+  function driverParcelIntakeHtml(u){
+    if (!u.driver || u.driver.verification!=='approved' || u.driver.acceptsParcels===false) return '';
+    const fresh = claimableParcels(u);
+    const mine = myActiveParcels(u);
+    return `<div class="card"><h2>📦 طلبات أمانات جديدة</h2>
+    <p class="muted">أمانات بانتظار الاستلام ضمن مناطق عملك وحدود الحجم/الوزن التي حددتها — أول سائق يقبلها يتولّاها، وعمولة الأمانة (0.50 د.أ) تُحتسب لك عند التسليم.</p>
+    ${fresh.length?fresh.map(p=>parcelTaskCardHtml(p, u)).join(''):'<p class="muted">لا أمانات جديدة ضمن مناطق عملك حالياً</p>'}</div>
+    ${mine.length?`<div class="card"><h2>📦 أمانات تولّيتها — قيد التنفيذ</h2>
+    ${mine.map(p=>parcelTaskCardHtml(p, u)).join('')}</div>`:''}`;
+  }
+
   function parcelsView(u){
     const mine = state.parcels.filter(p=>p.senderId===u.id);
-    /* Driver parcel tasks: delivered/rejected parcels are out; unclaimed tasks that
-       exceed THIS driver's size/weight limits are filtered out (his own claimed
-       tasks always stay visible so he can finish them). */
+    /* Driver parcel tasks: delivered/rejected parcels are out; unclaimed tasks
+       show only when THIS driver is eligible for them (v27: the single
+       driverCanClaimParcel rule — opt-in + limits + pickup centre within his
+       work areas; parcels claimed by OTHER drivers no longer leak into his
+       list). His own claimed tasks always stay visible so he can finish them. */
     const tasks = u.driver && u.driver.verification==='approved' && u.driver.acceptsParcels!==false
-      ? state.parcels.filter(p=>!['delivered','rejected_suspicious'].includes(p.status) && (p.driverId===u.id || !parcelExceedsDriverLimits(p, u.driver))) : [];
+      ? state.parcels.filter(p=>!['delivered','rejected_suspicious'].includes(p.status) && (p.driverId===u.id || driverCanClaimParcel(u, p))) : [];
     const v = parcelFormValues(); // preserved form state — survives preview re-renders
     return `<div class="card"><h2>إرسال أمانة / طرد</h2>
     <form onsubmit="A.submitParcel(event)"><div class="grid g2">
@@ -2466,16 +2564,7 @@
     <p class="muted" style="margin-bottom:0">استلام: ${p.pickupProof?('✔ '+p.pickupProof.at):'—'} — تسليم: ${p.deliveryProof?('✔ '+p.deliveryProof.at):'—'} — رمز الإثبات: ${esc(p.proofCode||'')}</p></div>`).join(''):emptyStateHtml('box','لا أمانات بعد — أرسل أمانتك الأولى من النموذج أعلاه وستظهر هنا','أرسل أمانة',"A.focusParcelForm()")}</div>
     ${tasks.length?`<div class="card"><h2>مهام أمانات للسائقين</h2><table><tr><th>المسار</th><th>الوصف</th><th>الحالة</th><th>إجراءات</th></tr>
     ${tasks.map(p=>`<tr><td>${centerName(p.fromId)} ← ${centerName(p.toId)}${(p.pickupPath||p.deliveryPath)?`<br><span class="muted">استلام: ${endpointText(p,'pickup')}<br>تسليم: ${endpointText(p,'delivery')}</span>`:''}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${PARCEL_SIZE_AR[p.size]||p.size} — ${p.weightKg}كغ — المرسل: ${esc(p.senderName)}</span>${p.photo?'<br>'+parcelThumb(p):''}${p.driverId===u.id?`<br><span class="muted">المستلم: ${esc(p.recipientName)} — ${esc(p.recipientPhone)}</span>`:''}</td><td>${statusAr(p.status)}${p.driverId===u.id?parcelTimeline(p, true):''}</td><td>
-    ${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">تولّي المهمة</button>`:''}
-    ${p.status==='pending'&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
-    <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}
-    ${p.status==='pending'&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
-    <button class="btn-sm btn-cyan" onclick="A.parcelProof('${p.id}','pickup')">تأكيد الاستلام</button></span>
-    <div id="ppe-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
-    ${p.status==='picked_up'&&p.driverId===u.id?`<button class="btn-sm btn-cyan" onclick="A.parcelAdvance('${p.id}','transit')">بدء النقل</button>`:''}
-    ${p.status==='in_transit'&&p.driverId===u.id?`<span class="row"><input id="pd-${p.id}" placeholder="رمز التسليم من المستلم" size="10" inputmode="numeric">
-    <button class="btn-sm btn-ok" onclick="A.parcelProof('${p.id}','deliver')">تأكيد التسليم</button></span>
-    <div id="pde-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
+    ${parcelTaskActionsHtml(p, u)}
     </td></tr>`).join('')}</table></div>`:''}`;
   }
 
@@ -2522,7 +2611,11 @@
     const advanceOf = b => b.status==='pending_dispatch' && !b.immediate && String(b.datetime) > nowISO();
     const incomingNear = incoming.filter(b=>!advanceOf(b));
     const incomingAdvance = incoming.filter(advanceOf).sort((a,b)=>String(a.datetime).localeCompare(String(b.datetime)));
-    const myComm = driverCommissionsTotal(u.id);
+    /* v27 fix: this KPI showed TOTAL accrued commissions (driverCommissionsTotal)
+       even after the driver settled — the E2E saw 1.50 here while his remaining
+       was 0.00. It now shows the REMAINING owed amount via the same
+       driverDuesOwed() as «مستحقاتي» and the القائمة badge. */
+    const myComm = driverDuesOwed(u.id);
     const hasActiveTrip = state.bookings.some(b=>b.driverId===u.id && ['assigned','accepted'].includes(b.status));
     return `<div class="card"><h2>${esc(u.name)}</h2>
     <div class="grid g4">
@@ -2550,7 +2643,8 @@
     ${incomingAdvance.length?`<div class="card"><h2>📅 طلبات الحجز المسبق القادمة</h2>
     <p class="muted">حجوزات مجدولة لمواعيد قادمة (مرتبة حسب الموعد) — خطط يومك واقبل من الآن ما يناسبك؛ القبول يثبّت الحجز لك فوراً كأي طلب آخر.</p>
     <table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}`;
+    ${incomingAdvance.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:''}
+    ${driverParcelIntakeHtml(u)}`;
   }
 
   /* Driver dues (v24): tab 'dues', reached from «القائمة» → «مستحقاتي» — the
@@ -2629,7 +2723,27 @@
     <h3>رحلاتي</h3>${myTrips.length?`<table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${centerName(t.fromId)} ← ${centerName(t.toId)}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table>`:'<p class="muted">لا رحلات بعد</p>'}</div>
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
     ${myBookings.length?`<table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
-    ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>`;
+    ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
+    ${driverTripParcelsHtml(u)}`;
+  }
+
+  /* Parcels on MY published trips (v27 restoration, spec item 3): for each of
+     the driver's OPEN trips that accept parcels, the claimable parcels running
+     on that trip's exact route (same direction) are listed under the trip so
+     he can take them for the run he is already making. Parcels carry no
+     tripId in the data model — the trip↔parcel link was always route-based,
+     gated by the trip's per-trip acceptsParcels flag. */
+  function driverTripParcelsHtml(u){
+    if (!u.driver || u.driver.verification!=='approved' || u.driver.acceptsParcels===false) return '';
+    const openTrips = (state.trips||[]).filter(t=>t.driverId===u.id && t.status==='open' && t.acceptsParcels);
+    if (!openTrips.length) return '';
+    const blocks = openTrips.map(t=>{
+      const ps = claimableParcels(u).filter(p=>p.fromId===t.fromId && p.toId===t.toId);
+      return ps.length?`<h3>🚌 ${centerName(t.fromId)} ← ${centerName(t.toId)} — ${esc(String(t.datetime).replace('T',' '))}</h3>${ps.map(p=>parcelTaskCardHtml(p, u)).join('')}`:'';
+    }).join('');
+    return blocks?`<div class="card"><h2>📦 أمانات على رحلاتك المنشورة</h2>
+    <p class="muted">أمانات متاحة على مسارات رحلاتك المنشورة التي تقبل الأمانات — تولَّها لتنقلها مع رحلتك.</p>
+    ${blocks}</div>`:'';
   }
 
   function supportView(u){
