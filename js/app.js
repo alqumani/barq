@@ -10,6 +10,7 @@
              revDriver:'', revPeriod:'all', revFrom:'', revTo:'', // revenue report filters (v23; v28 adds week/custom range)
              sheet:null, chat:null, profileEdit:null,
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
+             trackId:null, // v29: booking id open in the trip-tracking view (session-only)
              warnFor:null }; // v28: admin warning inline-dialog target user id (session-only)
 
   function load() {
@@ -22,6 +23,9 @@
   const CENTER_COORDS = { mafraq:[32.3436,36.2080], amman:[31.9539,35.9106], zarqa:[32.0728,36.0880],
     irbid:[32.5556,35.8500], ramtha:[32.5594,36.0069], jerash:[32.2728,35.8964], ajloun:[32.3326,35.7517] };
   function migrateState() {
+    /* v29: the shared blob carries a monotonically increasing sync revision
+       (see the sync-integrity notes at the bridge). Older blobs default to 0. */
+    if (typeof state.rev !== 'number' || !(state.rev >= 0)) state.rev = 0;
     // Migration: official BARQ CliQ aliases provided by owner 2026-12-04 — fill only when empty/missing (admin edits are preserved)
     if (!state.settings) state.settings = {};
     if (!state.settings.cliqAlias) state.settings.cliqAlias = 'ALQUMANI';
@@ -227,12 +231,42 @@
   /* ----- Supabase live sync (stage 1: app_state bridge — backend/INTEGRATION.md) -----
      localStorage remains the offline cache; the same state blob also syncs to the
      app_state row (js/config.js) so all devices share one world. Plain fetch only
-     (no supabase-js). Sync failures are silent by design: the app keeps working
-     locally and the next save() retries the push. */
+     (no supabase-js).
+
+     v29 SYNC INTEGRITY (critical fix — proven live on v28): the old bridge let
+     ANY client that had booted with a stale local state PATCH it over the
+     server row, wiping newer data (the E2E acceptance accounts vanished this
+     way; two test browsers then showed two different stale snapshots). The
+     bridge is now REVISION-GUARDED:
+       - The blob carries a monotonically increasing `rev` (state.rev, +1 on
+         every successful write, adopted verbatim on every load).
+       - Every PATCH is CONDITIONAL on the row revision this client based its
+         state on: the filter pins the row's `updated_at` (a real column the
+         DB trigger bumps on EVERY update — the row's effective revision) to
+         the value this client loaded/last wrote. If another client wrote
+         first, the filter matches 0 rows and NOTHING is overwritten.
+       - On a 0-row conflict the client re-GETs and ADOPTS the newer remote
+         (never retries blind, never merges), with a console warning and a
+         subtle toast. The just-made local change is NOT re-applied blindly.
+       - BOOT GATE: no save/PATCH can fire before the initial GET resolves
+         (syncMode 'booting'). If the GET FAILS, the session is LOCAL-ONLY
+         ('local'): it never PATCHes. A clean tainted session (no local
+         change yet) may recover only by re-GETting and ADOPTING the remote;
+         once it has changed anything locally it stays local-only all session.
+       - SEED PROTECTION: the local state is written up ONLY when the remote
+         row's state is genuinely NULL (fresh DB) — and even then the write
+         is revision-guarded on the row's current updated_at, so a second
+         client seeding in the same moment wins and this client adopts his.
+       - Poll/focus refresh never echoes a save: applying a remote state goes
+         through persistLocal() only (never save()), and the applyingRemote
+         guard blocks any push while an adoption is in flight. */
   const CFG = window.BARQ_CONFIG || null;
-  let syncReady = false;          // true once the initial remote-load decision is made
+  let syncMode = 'booting';       // 'booting' | 'live' | 'local' (see above)
   let applyingRemote = false;     // echo guard while applying a remote state
   let lastRemoteUpdatedAt = null; // updated_at of the newest remote row we wrote/loaded
+  let syncRev = 0;                // state.rev of the remote blob this client is based on
+  let syncBaseUpdatedAt = null;   // updated_at of that same remote revision — the PATCH guard
+  let syncDirtyOffline = false;   // a save() happened while not 'live' (taint latch in 'local')
   let syncTimer = null, syncInFlight = false, syncDirty = false;
   function sbHeaders(extra){ return Object.assign({ apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + CFG.supabaseAnonKey, 'Content-Type': 'application/json' }, extra || {}); }
   function sbStateUrl(){ return CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1) + '&select=state,updated_at'; }
@@ -241,19 +275,64 @@
       .then(r => { if (!r.ok) throw new Error('GET app_state ' + r.status); return r.json(); })
       .then(rows => (rows && rows[0]) ? rows[0] : null);
   }
+  /* Record the remote revision an adopted/written row represents, so the next
+     PATCH is based on exactly it. */
+  function noteRemoteRevision(remoteState, updatedAt){
+    syncRev = (remoteState && typeof remoteState.rev === 'number' && remoteState.rev >= 0) ? remoteState.rev : 0;
+    if (updatedAt){ syncBaseUpdatedAt = updatedAt; lastRemoteUpdatedAt = updatedAt; }
+  }
+  function showSyncToast(msg){
+    try {
+      let t = document.getElementById('barq-sync-toast');
+      if (!t){ t = document.createElement('div'); t.id = 'barq-sync-toast'; t.className = 'sync-toast'; document.body.appendChild(t); }
+      t.textContent = msg;
+      t.style.display = 'block';
+      setTimeout(() => { try { t.style.display = 'none'; } catch(e){} }, 3500);
+    } catch(e){ /* the toast is a courtesy — never break the app over it */ }
+  }
+  /* A write conflict: our base revision is stale — someone else wrote first.
+     Adopt the newer remote wholesale (no blind retry, no merge) and say so. */
+  function handleSyncConflict(){
+    try { console.warn('[BARQ sync] write conflict: a newer remote state exists — adopting it; the local change was NOT pushed.'); } catch(e){}
+    syncDirty = false;
+    return sbGetState().then(row => {
+      if (row && row.state){ applyRemoteState(row.state, row.updated_at); showSyncToast('تمت مزامنة بيانات أحدث'); }
+    }).catch(() => {});
+  }
   function sbPushState(){
-    if (!CFG || applyingRemote) return Promise.resolve();
+    if (!CFG || applyingRemote || syncMode !== 'live') return Promise.resolve();
     syncInFlight = true;
+    state.rev = syncRev + 1; // the revision this write WILL create if the guard passes
+    persistLocal();
     const body = JSON.stringify({ state: state, updated_at: new Date().toISOString() });
-    return fetch(CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1),
+    const guard = syncBaseUpdatedAt ? '&updated_at=eq.' + encodeURIComponent(syncBaseUpdatedAt) : '';
+    return fetch(CFG.supabaseUrl + '/rest/v1/app_state?id=eq.' + (CFG.appStateId || 1) + guard,
       { method: 'PATCH', headers: sbHeaders({ Prefer: 'return=representation' }), body })
       .then(r => { if (!r.ok) throw new Error('PATCH app_state ' + r.status); return r.json(); })
-      .then(rows => { if (rows && rows[0] && rows[0].updated_at) lastRemoteUpdatedAt = rows[0].updated_at; })
-      .catch(() => { /* offline / transient — stay local; retried on the next save */ })
+      .then(rows => {
+        if (rows && rows.length){ noteRemoteRevision(state, rows[0].updated_at); return null; }
+        return handleSyncConflict(); // 0 rows: the guard rejected us — the row moved first
+      })
+      .catch(() => { /* offline / transient — stay local; the next save retries against the SAME base revision */ })
       .then(() => { syncInFlight = false; if (syncDirty) { syncDirty = false; scheduleSyncPush(); } });
   }
+  /* First write ever when the app_state ROW itself is missing (the schema
+     pre-creates it, so this is a belt-and-braces path): insert guarded by the
+     primary key — a conflict means another client created it first, and we
+     adopt his state instead of overwriting. */
+  function sbInsertState(){
+    state.rev = syncRev + 1;
+    persistLocal();
+    const body = JSON.stringify({ id: CFG.appStateId || 1, state: state, updated_at: new Date().toISOString() });
+    return fetch(CFG.supabaseUrl + '/rest/v1/app_state',
+      { method: 'POST', headers: sbHeaders({ Prefer: 'return=representation' }), body })
+      .then(r => { if (!r.ok) throw new Error('POST app_state ' + r.status); return r.json(); })
+      .then(rows => { if (rows && rows[0]) noteRemoteRevision(state, rows[0].updated_at); })
+      .catch(() => sbGetState().then(row => { if (row && row.state) applyRemoteState(row.state, row.updated_at); }).catch(() => {}));
+  }
   function scheduleSyncPush(){
-    if (!CFG || !syncReady || applyingRemote) return;
+    if (!CFG || applyingRemote) return;
+    if (syncMode !== 'live'){ syncDirtyOffline = true; return; } // booting/local: NEVER push — latch the taint
     if (syncInFlight) { syncDirty = true; return; }
     if (syncTimer) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => { syncTimer = null; sbPushState(); }, 800);
@@ -267,28 +346,56 @@
     state = remoteState;
     migrateState();
     persistLocal();
-    lastRemoteUpdatedAt = updatedAt || lastRemoteUpdatedAt;
+    noteRemoteRevision(state, updatedAt);
+    syncDirtyOffline = false; // this session is now based on the remote — no stale local change is pending
     applyingRemote = false;
     render();
   }
   function pollRemote(){
-    if (!CFG || !syncReady || syncInFlight || syncTimer) return; // local edits pending — never clobber them
+    if (!CFG || syncInFlight || syncTimer) return;
+    if (syncMode === 'local'){
+      /* Tainted session: recovery is READ-ONLY and only while the session has
+         made NO local change — re-GET and ADOPT the remote, after which the
+         session is based on it and may push again. A locally-dirty tainted
+         session stays local-only for the whole session (never PATCHes). */
+      if (syncDirtyOffline) return;
+      sbGetState().then(row => {
+        if (row && row.state){ syncMode = 'live'; applyRemoteState(row.state, row.updated_at); }
+      }).catch(() => {});
+      return;
+    }
+    if (syncMode !== 'live') return; // still booting — the boot GET decides
     sbGetState().then(row => {
-      if (!row || !row.state || !row.updated_at) return;
-      if (lastRemoteUpdatedAt && row.updated_at <= lastRemoteUpdatedAt) return; // nothing newer
+      if (!row || !row.state) return;
+      const rRev = (typeof row.state.rev === 'number') ? row.state.rev : 0;
+      if (rRev <= syncRev && (!row.updated_at || (lastRemoteUpdatedAt && row.updated_at <= lastRemoteUpdatedAt))) return; // nothing newer
       if (userIsTyping()) return; // retry next cycle — never yank a form from under the user
       applyRemoteState(row.state, row.updated_at);
     }).catch(() => {});
   }
   function initSync(){
-    if (!CFG) { syncReady = true; return; }
+    if (!CFG) { syncMode = 'live'; return; }
     sbGetState().then(row => {
-      syncReady = true;
-      if (row && row.state) { applyRemoteState(row.state, row.updated_at); }
-      else { lastRemoteUpdatedAt = row ? row.updated_at : null; sbPushState(); } // fresh DB: seed the row from this device
-    }).catch(() => { syncReady = true; /* offline at boot — local state rules; pushes retry on save */ });
+      if (row && row.state) {
+        syncMode = 'live';
+        applyRemoteState(row.state, row.updated_at); // remote wins at boot — a stale local NEVER overwrites it
+      } else if (row) {
+        /* Row exists but state is NULL — the ONLY case where this client may
+           write its local state up (seed / first connect), and even then the
+           PATCH is revision-guarded on the row's current updated_at: if
+           another client seeds first, our write matches 0 rows and we adopt
+           his state through the conflict path instead of clobbering it. */
+        syncRev = 0; syncBaseUpdatedAt = row.updated_at || null; lastRemoteUpdatedAt = syncBaseUpdatedAt;
+        syncMode = 'live';
+        sbPushState();
+      } else {
+        syncRev = 0; syncBaseUpdatedAt = null; syncMode = 'live';
+        sbInsertState(); // no row at all — insert, PK-guarded
+      }
+    }).catch(() => { syncMode = 'local'; /* offline at boot — LOCAL-ONLY session: no PATCH ever fires from it (see syncMode notes) */ });
     const pollMs = Math.max(5, (CFG.pollSeconds || 25)) * 1000;
-    setInterval(() => { if (document.visibilityState === 'visible') pollRemote(); }, pollMs);
+    const pollTimer = setInterval(() => { if (document.visibilityState === 'visible') pollRemote(); }, pollMs);
+    if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref(); // Node test harness only — browsers return a number
     window.addEventListener('focus', pollRemote);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pollRemote(); });
   }
@@ -595,6 +702,7 @@
     <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<span class="req-actions"><button class="btn-ok" onclick="A.driverAccept('${b.id}')">✔ قبول الطلب</button><button class="btn-bad" onclick="A.driverReject('${b.id}')">✖ رفض</button></span>`:''}
     ${b.status==='accepted'&&b.driverId===u.id?bookingTimeline(b, true):''}
     ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 خريطة الرحلة</button>`:''}
     ${b.driverId===u.id?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
     ${b.status==='accepted'&&b.price_snapshot?(paymentSettled(b)?`<span class="badge ok">${b.paymentMethod==='cliq'?'CliQ':'الدفع'}: أكدتَ الاستلام ✔</span>`:`<button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button> <span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع — وافق فقط إن وصلك المبلغ فعلاً':'لم يؤكد الراكب الدفع بعد — وافق فقط إن وصلك المبلغ فعلاً'}</span>`):''}
     ${sosBtns(b)}</td></tr>`;
@@ -865,6 +973,9 @@
         if (changed) save(); }
       render(); },
     setAdminTab(t){ ui.adminTab=t; render(); },
+    /* v29: open the dedicated trip-tracking view for one booking (passenger:
+       «🗺 تتبع الرحلة»; driver: «🗺 خريطة الرحلة» — same view, side-aware). */
+    openTrack(id){ ui.trackId = id; ui.tab = 'track'; render(); },
     /* Visible back affordance (v28): the circular back button on the
        confirmation map and on sub-screen headers. It drives the SAME v25
        history mechanism as the browser Back button (history.back() → the
@@ -1948,6 +2059,17 @@
   }
   if (typeof window!=='undefined' && window.addEventListener){ try { window.addEventListener('popstate', onPopState); } catch(e){} }
   window.BARQ_NAV = { stack: () => navStack.slice(), pop: () => onPopState(), isReset: () => navReset };
+  /* v29 test hook (same spirit as BARQ_NAV): inspect/drive the sync bridge —
+     flush() forces the pending debounced push NOW (still revision-guarded),
+     pollNow() runs one poll/recovery cycle. */
+  window.BARQ_SYNC = {
+    mode: () => syncMode,
+    rev: () => syncRev,
+    baseUpdatedAt: () => syncBaseUpdatedAt,
+    dirtyOffline: () => syncDirtyOffline,
+    flush: () => { if (syncTimer){ clearTimeout(syncTimer); syncTimer = null; } return sbPushState(); },
+    pollNow: () => pollRemote(),
+  };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
      can be verified without a browser. */
@@ -1998,7 +2120,9 @@
     /* v25: the header shows the user's NAME only — the «— واجهة الراكب /
        واجهة السائق» role labels were removed at the owner's order (admin and
        staff keep their functional مدير/موظف word, which is not a shell label). */
-    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}${u.role==='admin'?' — مدير':u.role==='staff'?' — موظف':''}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
+    /* v29 (owner order): the header pill shows the user's NAME ONLY — the role
+       suffixes (« — مدير» / « — موظف») are gone for every role. */
+    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
     if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
     else app.innerHTML = userShell(u);
@@ -2014,36 +2138,106 @@
   function initMapSlots(){
     try {
       if (!mapsOn() || !document.querySelectorAll) return;
-      const slots = document.querySelectorAll('.barq-map-slot');
-      if (!slots || !slots.length) return;
-      window.BARQ_MAPS.load().then(ok => { if (ok) slots.forEach(el => initOneMapSlot(el)); }).catch(() => {});
+      if (!document.querySelectorAll('.barq-map-slot').length) return;
+      window.BARQ_MAPS.load().then(ok => {
+        /* v29: RE-QUERY after the API lands — render() may have replaced the
+           DOM while the script loaded, and initialising a DETACHED node was
+           one half of the v28 blank-confirm-map bug (the map lived on an
+           element no longer on screen). Detached slots are skipped inside
+           initOneMapSlot; the live ones initialise. On load failure, route
+           slots degrade to a visible route-summary card, never a blank void. */
+        const slots = document.querySelectorAll('.barq-map-slot');
+        if (!slots || !slots.length) return;
+        slots.forEach(el => { if (ok) initOneMapSlot(el); else routeSlotFallback(el); });
+      }).catch(() => { const s = document.querySelectorAll('.barq-map-slot'); if (s) s.forEach(routeSlotFallback); });
     } catch(e) { /* maps are an enhancement — never break the app over them */ }
+  }
+  /* A slot counts as visible when it is connected AND has a real size. Test
+     stubs without layout metrics (undefined clientHeight) count as visible. */
+  function slotVisible(el){
+    try {
+      if (el.isConnected === false) return false;
+      const h = el.clientHeight, w = el.clientWidth;
+      if (typeof h === 'number' && typeof w === 'number') return h > 0 && w > 0;
+      return true;
+    } catch(e){ return true; }
+  }
+  /* Defer initialisation until the slot is actually laid out (the other half
+     of the v28 bug: a map created inside a hidden/zero-size container renders
+     as an empty pale panel — Google tiles never paint until a resize). */
+  function deferSlotInit(el){
+    if (el._barqDefer) return;
+    el._barqDefer = true;
+    let frames = 0;
+    const step = () => {
+      el._barqDefer = false;
+      if (el._barqInit) return;
+      if (slotVisible(el) || frames >= 30){ initOneMapSlot(el); return; }
+      frames++;
+      el._barqDefer = true;
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);
+      else setTimeout(step, 50);
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);
+    else setTimeout(step, 50);
+  }
+  /* Visible degradation for a route slot whose map could not be created:
+     a route-summary card in the map area — never a blank void, never hidden. */
+  function routeSlotFallback(el){
+    if (!el || el._barqInit) return;
+    if (!el.getAttribute || el.getAttribute('data-kind') !== 'route'){ if (el.style) el.style.display = 'none'; return; }
+    el._barqInit = true;
+    const from = el.getAttribute('data-from-name') || 'نقطة الانطلاق';
+    const to = el.getAttribute('data-to-name') || 'الوجهة';
+    el.innerHTML = `<div class="confirm-map-fallback"><b>${esc(from)} ← ${esc(to)}</b><span>تعذّر تحميل الخريطة — تفاصيل المسار والسعر في الورقة أدناه</span></div>`;
+    if (el.classList && el.classList.add) el.classList.add('confirm-map-failed');
+  }
+  /* After a route map exists, force a resize + re-fit once the confirm view
+     is fully laid out (and again after fonts settle): tiles painted while
+     the container was zero-size never appear otherwise. */
+  function scheduleRouteMapRefresh(ctl){
+    const M = window.BARQ_MAPS;
+    if (!M || !M.refreshRouteMap) return;
+    const fix = () => { try { M.refreshRouteMap(ctl); } catch(e){} };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => setTimeout(fix, 60));
+    else setTimeout(fix, 60);
+    setTimeout(fix, 350);
   }
   /* v26: the ONLY map slots left are TRACKING slots (data-kind="track") —
      the pin-picker branch, mapPinBlock and the measurement-fallback note
      were removed with the booking/parcel pin pickers (map = tracking only). */
   function initOneMapSlot(el){
     if (!el || el._barqInit) return;
+    if (el.isConnected === false) return; // detached by a re-render — the live twin initialises instead
+    if (!slotVisible(el)){ deferSlotInit(el); return; }
     el._barqInit = true;
     const kind = el.getAttribute('data-kind');
     if (kind==='route'){
       /* v28 confirmation-screen route map: straight centre-to-centre line
          first (instant), then the OSRM road geometry replaces it when it
-         lands. Any failure leaves the straight line / hides nothing — the
-         sheet below the map is the actual confirmation surface. */
+         lands. v29: created only once the container is visible; a resize +
+         re-fit is forced after layout; any failure degrades to the visible
+         route-summary card (routeSlotFallback) — never a blank panel. */
       const M = window.BARQ_MAPS;
       const from = { lat:parseFloat(el.getAttribute('data-from-lat')), lng:parseFloat(el.getAttribute('data-from-lng')) };
       const to = { lat:parseFloat(el.getAttribute('data-to-lat')), lng:parseFloat(el.getAttribute('data-to-lng')) };
-      if (!M.createRouteMap){ el.style.display = 'none'; return; }
+      if (!M.createRouteMap){ routeSlotFallback(el); return; }
       const ctl = M.createRouteMap(el, { from, to, fromTitle:'نقطة الانطلاق', toTitle:'الوجهة' });
-      if (!ctl){ el.style.display = 'none'; return; }
+      if (!ctl){ routeSlotFallback(el); return; }
       if (M.osrmRoute) M.osrmRoute(from, to).then(r => { if (r && r.geometry && ctl.setPath) ctl.setPath(r.geometry); }).catch(() => {});
+      scheduleRouteMapRefresh(ctl);
       return;
     }
     if (kind==='track'){
       const markers = [{ lat:parseFloat(el.getAttribute('data-driver-lat')), lng:parseFloat(el.getAttribute('data-driver-lng')), title:'السائق' }];
       const pLat = el.getAttribute('data-pickup-lat'), pLng = el.getAttribute('data-pickup-lng');
       if (pLat!==null && pLat!=='' && pLng!==null && pLng!=='') markers.push({ lat:parseFloat(pLat), lng:parseFloat(pLng), title:'نقطة الاستلام' });
+      /* v29 tracking view: optional route-endpoint markers (pickup centre /
+         destination centre) so the map is useful even before live sharing. */
+      const fLat = el.getAttribute('data-from-lat'), fLng = el.getAttribute('data-from-lng');
+      if (fLat!==null && fLat!=='' && fLng!==null && fLng!=='') markers.push({ lat:parseFloat(fLat), lng:parseFloat(fLng), title:'نقطة الانطلاق' });
+      const tLat = el.getAttribute('data-to-lat'), tLng = el.getAttribute('data-to-lng');
+      if (tLat!==null && tLat!=='' && tLng!==null && tLng!=='') markers.push({ lat:parseFloat(tLat), lng:parseFloat(tLng), title:'الوجهة' });
       if (!window.BARQ_MAPS.createViewerMap(el, { markers })) el.style.display = 'none';
     }
   }
@@ -2061,6 +2255,60 @@
     return `<div class="map-block"><label>📍 موقع سائقك الآن</label>
     <div class="barq-map-slot barq-map" data-kind="track" data-driver-lat="${loc.lat}" data-driver-lng="${loc.lng}" data-pickup-lat="${b.pickupLat!=null ? b.pickupLat : ''}" data-pickup-lng="${b.pickupLng!=null ? b.pickupLng : ''}"></div>
     <p class="muted">آخر تحديث ${esc(minsAgoText(loc.at))}</p></div>`;
+  }
+
+  /* v29 EXPLICIT TRIP TRACKING (owner order — the v28 inline snippet was too
+     easy to miss): BOTH sides get a named button into a dedicated tracking
+     view. Passenger: «🗺 تتبع الرحلة» on accepted/in-progress cards in
+     حجوزاتي. Driver: «🗺 خريطة الرحلة» on his active bookings. The view
+     reuses the existing maps module + the driver's location-sharing data:
+       - driver sharing → viewer map with his live marker (+ pickup pin when
+         set, + the two route centres), last-update age, status timeline.
+       - driver not sharing yet → the route map between the two centres plus
+         an honest status text (never a fake position).
+       - no Maps key → status text + timeline only (the app is unchanged). */
+  function trackMapSlotHtml(b, drv){
+    if (!mapsOn()) return '';
+    const fc = centerById(b.fromId), tc = centerById(b.toId);
+    const loc = drv && drv.driver ? drv.driver.liveLocation : null;
+    if (loc && loc.lat != null && loc.lng != null){
+      return `<div class="map-block"><div class="barq-map-slot barq-map track-map" data-kind="track" data-driver-lat="${loc.lat}" data-driver-lng="${loc.lng}" data-pickup-lat="${b.pickupLat!=null ? b.pickupLat : ''}" data-pickup-lng="${b.pickupLng!=null ? b.pickupLng : ''}" data-from-lat="${fc && fc.lat!=null ? fc.lat : ''}" data-from-lng="${fc && fc.lng!=null ? fc.lng : ''}" data-to-lat="${tc && tc.lat!=null ? tc.lat : ''}" data-to-lng="${tc && tc.lng!=null ? tc.lng : ''}"></div>
+      <p class="muted">آخر تحديث لموقع السائق ${esc(minsAgoText(loc.at))}</p></div>`;
+    }
+    if (fc && tc && fc.lat != null && fc.lng != null && tc.lat != null && tc.lng != null){
+      return `<div class="map-block"><div class="barq-map-slot barq-map track-map" data-kind="route" data-from-lat="${fc.lat}" data-from-lng="${fc.lng}" data-to-lat="${tc.lat}" data-to-lng="${tc.lng}" data-from-name="${esc(centerName(b.fromId))}" data-to-name="${esc(centerName(b.toId))}"></div></div>`;
+    }
+    return '';
+  }
+  function trackView(u){
+    const b = state.bookings.find(x => x.id === ui.trackId);
+    if (!b) return `<div class="card">${viewHeadHtml('🗺 تتبع الرحلة')}<p class="muted">هذا الحجز لم يعد متاحاً.</p></div>`;
+    const isDriverSide = b.driverId === u.id;
+    const drv = driverOf(b);
+    const sharing = !!(drv && drv.driver && drv.driver.sharingLocation);
+    const loc = drv && drv.driver ? drv.driver.liveLocation : null;
+    const hasLoc = !!(loc && loc.lat != null && loc.lng != null);
+    let panel = '';
+    if (isDriverSide){
+      panel = `<p><b>نقطة الاستلام:</b> ${pickupLabel(b)}<br><b>الوجهة:</b> ${esc(centerName(b.toId))}</p>
+      ${sharing
+        ? `<p class="notice ok">📡 مشاركة موقعك مفعّلة — يراك الراكب على الخريطة الآن.${hasLoc ? ` آخر موقع مسجّل ${esc(minsAgoText(loc.at))}.` : ''}</p>`
+        : `<p class="notice warn">📡 مشاركة موقعك متوقفة — فعّلها ليتمكّن الراكب من تتبّعك أثناء الرحلة.</p>`}
+      <p><button class="btn-sm ${sharing ? 'btn-ghost' : ''}" onclick="A.toggleLocationShare()">${sharing ? 'إيقاف مشاركة موقعي' : '📡 تفعيل مشاركة موقعي'}</button></p>`;
+    } else if (!b.driverId || !drv){
+      panel = `<p class="notice warn">بانتظار قبول سائق لهذا الطلب — ستظهر خريطة التتبّع هنا فور قبول سائق.</p>`;
+    } else {
+      panel = `${captainCard(b)}
+      ${sharing && hasLoc
+        ? `<p class="notice ok">📡 السائق يشارك موقعه الآن — موقعه الحي ظاهر على الخريطة أعلاه.</p>`
+        : `<p class="notice warn">📍 لم يشارك السائق موقعه بعد — سيظهر موقعه الحي على هذه الخريطة فور تفعيله المشاركة من شاشته.</p>`}`;
+    }
+    return `<div class="card">${viewHeadHtml(isDriverSide ? '🗺 خريطة الرحلة' : '🗺 تتبع الرحلة')}
+    <p class="confirm-route"><b>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</b><br><span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — الاستلام: ${pickupLabel(b)}</span></p>
+    ${bookingTimeline(b)}
+    ${trackMapSlotHtml(b, drv)}
+    ${panel}
+    </div>`;
   }
 
   function loginView(){ return `<div class="login-wrap"><div class="card">
@@ -2137,9 +2385,9 @@
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
   const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support'];
-  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm'].concat(PASS_MENU_TABS);
+  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','track'].concat(PASS_MENU_TABS);
   const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support'];
-  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm'].concat(DRV_MENU_TABS);
+  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','track'].concat(DRV_MENU_TABS);
 
   function userShell(u){
     const shell = ui.mode==='driver' ? 'driver' : 'passenger';
@@ -2153,8 +2401,8 @@
       ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
       : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
-      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm'].includes(ui.tab) ? 'driver' : ui.tab))
-      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm'].includes(ui.tab) ? 'home' : ui.tab));
+      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','track'].includes(ui.tab) ? 'driver' : ui.tab))
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm'].includes(ui.tab) ? 'home' : (ui.tab==='track' ? 'mybookings' : ui.tab)));
     let body='';
     if (ui.tab==='home') body=homeView(u);
     else if (ui.tab==='results') body=resultsView(u);
@@ -2162,6 +2410,7 @@
     else if (ui.tab==='chat') body=chatView(u);
     else if (ui.tab==='trips') body=tripsView(u);
     else if (ui.tab==='mybookings') body=myBookings(u);
+    else if (ui.tab==='track') body=trackView(u);
     else if (ui.tab==='parcels') body=parcelsView(u);
     else if (ui.tab==='notifs') body=notifView(u);
     else if (ui.tab==='driver') body=driverView(u);
@@ -2561,7 +2810,7 @@
     }
     const fc = centerById(fromId), tc = centerById(toId);
     const mapHtml = (mapsOn() && fc && tc && fc.lat != null && fc.lng != null && tc.lat != null && tc.lng != null)
-      ? `<div class="barq-map-slot confirm-map" data-kind="route" data-from-lat="${fc.lat}" data-from-lng="${fc.lng}" data-to-lat="${tc.lat}" data-to-lng="${tc.lng}"></div>`
+      ? `<div class="barq-map-slot confirm-map" data-kind="route" data-from-lat="${fc.lat}" data-from-lng="${fc.lng}" data-to-lat="${tc.lat}" data-to-lng="${tc.lng}" data-from-name="${esc(fromText)}" data-to-name="${esc(toText)}"></div>`
       : `<div class="confirm-map confirm-map-plain"><span>${esc(fromText)} ← ${esc(toText)}</span></div>`;
     return `<div class="confirm-wrap">
     <div class="confirm-mapwrap">${mapHtml}${backBtnHtml('map')}</div>
@@ -2745,7 +2994,7 @@
     ${captainCard(b)}
     ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
-    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
+    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the

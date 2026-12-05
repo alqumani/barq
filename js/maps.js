@@ -277,6 +277,7 @@
     const markers = [ new g.Marker({ position: from, map, title: opts.fromTitle || 'نقطة الانطلاق' }),
                       new g.Marker({ position: to, map, title: opts.toTitle || 'الوجهة' }) ];
     let line = null;
+    let currentPath = [from, to];
     function setPath(points) {
       try {
         const pts = (points || []).map(p => ({ lat: Number(p && p.lat), lng: Number(p && p.lng) }))
@@ -284,14 +285,41 @@
         if (pts.length < 2 || !g.Polyline) return false;
         if (line && line.setMap) line.setMap(null);
         line = new g.Polyline({ path: pts, map, strokeColor: '#1d4ed8', strokeOpacity: 0.9, strokeWeight: 4 });
+        currentPath = pts;
         if (g.LatLngBounds && map.fitBounds) {
           const b = new g.LatLngBounds(); pts.forEach(p => b.extend(p)); map.fitBounds(b);
         }
         return true;
       } catch (e) { return false; }
     }
+    /* v29: re-fit the viewport over the CURRENT path (straight line or the
+       OSRM geometry, whichever is showing) — used after a resize, when the
+       container's real size is finally known. */
+    function refit() {
+      try {
+        if (g.LatLngBounds && map.fitBounds && currentPath.length >= 2) {
+          const b = new g.LatLngBounds(); currentPath.forEach(p => b.extend(p)); map.fitBounds(b);
+          return true;
+        }
+        if (map.setCenter && currentPath.length) { map.setCenter(currentPath[0]); return true; }
+        return false;
+      } catch (e) { return false; }
+    }
     setPath([from, to]); // straight line until the OSRM geometry lands
-    return { map, markers, setPath };
+    return { map, markers, setPath, refit };
+  }
+
+  /* v29: the blank-confirm-map fix's maps half — a map created while its
+     container was hidden/zero-size paints no tiles until Google is told the
+     size changed. Fire the official 'resize' event (feature-detected: test
+     fakes may not implement google.maps.event) and re-fit the route. */
+  function refreshRouteMap(ctl) {
+    const g = gmaps(); if (!g || !ctl || !ctl.map) return false;
+    try {
+      if (g.event && g.event.trigger) g.event.trigger(ctl.map, 'resize');
+      if (ctl.refit) ctl.refit();
+      return true;
+    } catch (e) { return false; }
   }
 
   /* Geolocation watch for the driver's lightweight live location: invokes
@@ -310,7 +338,7 @@
     return function stop() { try { navigator.geolocation.clearWatch(id); } catch (e) {} };
   }
 
-  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, createRouteMap, osrmRoute, reverseGeocode, distanceKm, watchLocation,
+  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, createRouteMap, refreshRouteMap, osrmRoute, reverseGeocode, distanceKm, watchLocation,
     /* §27: last statuses returned by the Google services (null = no call yet).
        Read by js/app.js to surface a failed map measurement to the passenger.
        §28: lastDistanceSource / lastGeocodeSource name the provider that
