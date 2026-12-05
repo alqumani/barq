@@ -310,3 +310,13 @@ tr.warn-limit td{background:var(--warn-bg)}
 .confirm-map-fallback{text-align:center;padding:20px;color:var(--royal-deep)}
 .confirm-map-fallback b{display:block;font-size:18px;margin-bottom:6px}
 .confirm-map-fallback span{color:var(--muted);font-size:13px}
+
+/* ---------- v31: driver tables never widen the page on phones ----------
+   The driver's request/trip tables carry up to 7 columns; unwrapped they
+   measured ~517px on a 390px phone and pushed the whole page sideways.
+   Every driver-side table now sits in a .tbl-wrap: the wrapper scrolls
+   horizontally INSIDE its card (the table keeps a readable min-width) —
+   the page itself never scrolls sideways; the v29 body overflow-x clip
+   stays as the outer guard. All data and row actions are unchanged. */
+.tbl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
+.tbl-wrap>table{min-width:540px}
