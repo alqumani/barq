@@ -309,3 +309,21 @@ clause, mode-aware book_trip_seats, the seven new RPCs, trial-aware
 subscription writers, settings-driven caps, the vehicles REST guard)
 and asserts against server state + rendered HTML. Full suite:
 `TZ=UTC node --test tests/*.js`.
+
+## Cutover log (2026-12-06, live)
+
+- s1 as originally written failed on CREATE OR REPLACE VIEW (column
+  order) — the section now DROPs and re-CREATEs public_config. Fixed
+  in the section file and the root file.
+- The s8 block as pasted at cutover carried a transcription typo in
+  publish_trip (`p_from, p_to` in the INSERT for `p_from_center,
+  p_to_center`); the section files were always correct. Caught by the
+  live retest (42703), fixed by re-applying publish_trip verbatim from
+  sections/s8-seat-cap.sql, and re-verified end-to-end.
+- The live retest also exposed a pre-existing reveal gap: accept_booking
+  never filled passenger_name/passenger_phone, so pool contacts stayed
+  hidden even AFTER acceptance. Fixed in sections/s9-accept-reveal-fix.sql
+  (accept UPDATEs fill the contacts from users, mirroring
+  approve_trip_booking) and re-verified live (contacts appear only
+  after acceptance; the pool view still carries none).
+- Full live verification: TEST_RESULTS §47.
