@@ -2060,7 +2060,7 @@
     ${['accepted','boarded'].includes(b.status)&&b.driverId===u.id?bookingTimeline(b, true):''}
     ${b.driverId===u.id&&b.status==='accepted'?`<button class="btn-sm btn-ok" onclick="A.markBoarded('${b.id}')">✔ تأكيد صعود الراكب</button>`:''}
     ${b.driverId===u.id&&b.status==='boarded'?'<span class="badge ok">صعد الراكب ✔</span>':''}
-    ${['accepted','boarded'].includes(b.status)?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${['accepted','boarded'].includes(b.status)?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">${b.isPrivate?'إكمال الرحلة':'إكمال الرحلة + عمولة'}</button>`:''}
     ${b.driverId===u.id&&b.status==='accepted'?(ui.verifyArm===b.id?`<span class="row"><span>تسجيل «لم يحضر»؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')">🚫 لم يحضر</button>`):''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 خريطة الرحلة</button>`:''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
@@ -3774,7 +3774,7 @@
         /* v37: complete_booking notifies the passenger server-side — the
            local notify() runs ONLY on the blob fallback (serverRes null),
            or the passenger would get the same event twice. */
-        const commAmt = addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4)
+        const commAmt = b.isPrivate ? 0 : addCommission('passenger', id, b.driverId, b.seats||1); // v32: per-SEAT commission (C3), idempotent (C4); v50 (Stage 18): private (whole-car) bookings carry NO commission — owner ruling 2026-12-06, the mirror must not mint one either
         if (serverRes && serverRes.commission_ref){ const crow = state.commissions.find(c=>c.kind==='passenger'&&c.refId===id); if (crow) crow.refCode = serverRes.commission_ref; }
         // Payment handshake (v23): completion alone does NOT settle the fare. The
         // booking enters/stays 'pending_driver_confirmation' (unless the driver
@@ -3787,7 +3787,7 @@
         // (awardPoints guards by refId). Parcels never earn trip points.
         const tp = Number(S().pointsPerTrip)||0;
         if (serverRes && serverRes.points_awarded && tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id, { skipRpc:true });
-        audit(u.name,`إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render();
+        audit(u.name, b.isPrivate ? `إكمال حجز خاص ${id} (السيارة كاملة — بدون عمولة)` : `إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -6893,7 +6893,7 @@
     <p>برق تطبيق يربط بين الركاب والسائقين لنقل الركاب والأمانات بين محافظات الأردن (المفرق، عمّان، الزرقاء، إربد، الرمثا، جرش، عجلون). الراكب يحجز مقعداً في رحلة منشورة أو يطلب رحلة، والسائق ينشر رحلاته ويقبل الطلبات ويتولّى الأمانات المعلنة.</p>
     ${legalPlaceholder('الطبيعة القانونية للعلاقة: هل برق وسيط حجز فقط أم ناقل، وما مسؤوليتها القانونية عن أفعال السائقين (حوادث، فقدان أمانات) — لم يقررها المالك بعد، وهي من أسئلة التدقيق (§13 بنود 1–3).')}
     <h3>٢. الأسعار والدفع</h3>
-    <p>الأجرة الأساسية 5 د.أ للمقعد، ويُضاف رسم مسافة حسب بُعد نقطة الاستلام/التسليم عن المركز: حتى 7 كم بلا إضافة، حتى 15 كم +1 د.أ، حتى 30 كم +2 د.أ، وفوق 30 كم يكون السعر عرض سعر مخصصاً يوافق عليه المدير قبل تأكيد الحجز. أجرة الأمانة = أجرة المسار × معامل الحجم + رسم الوزن. عمولة المنصة 0.50 د.أ عن كل مقعد مكتمل وكل أمانة مسلّمة، واشتراك السائق الشهري 10 د.أ.</p>
+    <p>الأجرة الأساسية 5 د.أ للمقعد، ويُضاف رسم مسافة حسب بُعد نقطة الاستلام/التسليم عن المركز: حتى 7 كم بلا إضافة، حتى 15 كم +1 د.أ، حتى 30 كم +2 د.أ، وفوق 30 كم يكون السعر عرض سعر مخصصاً يوافق عليه المدير قبل تأكيد الحجز. أجرة الأمانة = أجرة المسار × معامل الحجم + رسم الوزن. عمولة المنصة 0.50 د.أ عن كل مقعد مكتمل وكل أمانة مسلّمة — أما الحجز الخاص (السيارة كاملة) فبدون عمولة، واشتراك السائق الشهري 10 د.أ.</p>
     <p>الراكب يدفع أجرته للسائق مباشرة — نقداً، أو عبر CliQ إلى اسم CliQ الخاص بالسائق نفسه الذي يظهر له بعد الإسناد — ويؤكد السائق استلامه بـ«موافق — استلمت الدفع». لا تُحتسب الأجرة مُسوّاة إلا بعد موافقة السائق، مهما أكّد الراكب الدفع من جهته. مستحقات المنصة (العمولات والاشتراكات) يحوّلها السائق إلى إدارة برق عبر CliQ، وتؤكد الإدارة استلامها؛ ولا يوجد تكامل CliQ تلقائي ولا محفظة منصة.</p>
     <h3>٣. الحجز والإلغاء والتقييم</h3>
     <p>يمكن إلغاء الحجز من الحالات الحية فقط (بانتظار التوزيع، بانتظار التسعيرة، مُسند، مقبول) — ويُعاد المقعد إلى الرحلة المنشورة فور الإلغاء. بعد إكمال الرحلة يقيّم الراكب سائقه مرة واحدة من 1 إلى 5. نقاط الولاء: +10 نقاط ترحيبية عند التسجيل و+1 عن كل رحلة مكتملة؛ واستبدال النقاط برحلة مجانية فكرة مستقبلية غير مفعّلة حالياً.</p>
