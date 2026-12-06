@@ -2553,9 +2553,37 @@
       if (text == null){ const inp = document.getElementById('vf-code'); text = inp ? inp.value : ''; }
       ui.verifyInput = String(text || '');
       const r = findTicketBooking(u, text);
-      ui.verify = r.booking ? { booking: r.booking } : { error: r.error };
       ui.verifyArm = null;
+      if (!r.booking){ ui.verify = { error: r.error }; render(); return; }
+      const b = r.booking;
+      /* v57 (Stage 22): for a boardable ticket the SERVER is the
+         authority — driver_scan_board re-checks the ticket tag and
+         that the caller is THIS booking's driver, boards the
+         passenger atomically and returns the confirmed details.
+         Other states (assigned / completed) stay view-only, exactly
+         as the pre-v57 local verification behaved. */
+      if (!['accepted', 'boarded'].includes(b.status)){ ui.verify = { booking: b }; render(); return; }
+      if (!tmLoaded()){ connFail(); return; }
+      const p = parseTicketPayload(text);
+      ui.verify = { scanning: true };
       render();
+      tmCall('driver_scan_board', { p_booking: b.tableAppId || b.id, p_check: p && p.check ? p.check : null }, {
+        ok: res => {
+          b.status = 'boarded';
+          ui.verify = { booking: b, server: res, scanned: true };
+          audit(u.name, `مسح تذكرة وصعود راكب الحجز ${b.id}`);
+          save(); render();
+          tmRefresh();
+        },
+        reject: (e) => {
+          const m = String((e && e.message) || '');
+          ui.verify = { error: m.includes('not your booking') ? 'هذه التذكرة ليست من حجوزاتك — لا يمكن التحقق منها'
+            : m.includes('bad ticket code') ? 'رمز التحقق غير مطابق — التذكرة غير صالحة لهذا الحجز'
+            : m.includes('not boardable') ? 'حالة هذا الحجز لا تسمح بتأكيد الصعود — حدّث القائمة وحاول مجدداً'
+            : 'تعذّر التحقق من التذكرة — حاول مجدداً' };
+          render(); tmRefresh();
+        },
+        fallback: connFail });
     },
     /* v42 (Stage 10, ب2): camera QR scan — vendored jsQR (Apache-2.0)
        over getUserMedia frames. Fully guarded: no camera, no library
@@ -6341,12 +6369,13 @@
     if (!b || b.passengerId !== u.id || !ticketEligible(b))
       return `<div class="card">${viewHeadHtml('🎫 تذكرة الرحلة')}<p class="muted">لا توجد تذكرة لعرضها — التذاكر تظهر لحجوزاتك المؤكدة من «حجوزاتي».</p><p><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p></div>`;
     const dt = String(b.datetime).replace('T', ' ');
-    const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 5) : '';
+    const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 9) : '';
     return `<div class="card ticket-card">${viewHeadHtml('🎫 تذكرة رحلة')}
     <div class="ticket-head"><span class="ticket-brand">برق</span><span class="badge ${b.status === 'completed' || b.status === 'boarded' ? 'ok' : b.status === 'accepted' || b.status === 'assigned' ? 'ok' : 'warn'}">${bookingStatusAr(b.status)}</span></div>
     <div class="ticket-route"><div><div class="ticket-time">${esc(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow">🚌 ←</div><div><div class="ticket-time">${esc(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
     <table class="price-sum ticket-rows">
     <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
+    <tr><td>الراكب</td><td>${esc(u.name || '')}</td></tr>
     <tr><td>المقاعد</td><td>${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}</td></tr>
     ${ticketSegmentRow(b)}
     ${b.isPrivate ? '<tr><td>نوع الحجز</td><td>🚗 خاص — السيارة كاملة</td></tr>' : ''}
@@ -6355,7 +6384,7 @@
     <tr><td>السعر</td><td>${b.price_snapshot.total} د.أ</td></tr>
     ${b.driverId ? `<tr><td>السائق</td><td>${esc(tripDriverName({ driverId: b.driverId, driverName: b.driverName }))}</td></tr>` : ''}
     </table>
-    <div class="ticket-qr">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}<p class="muted" style="margin:6px 0 0">امسح الرمز عند الصعود — أو أعطِ السائق رقم الحجز <b>${esc(ticketCodeOf(b))}</b></p></div>
+    <div class="ticket-qr">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}<p style="margin:10px 0 0">هذه تذكرتك الرسمية — وجّه الرمز لكاميرا السائق عند الصعود، وارفع إضاءة الشاشة ليسهل مسحه.</p><p style="margin:4px 0 0">أو أعطِ السائق رقم الحجز <b style="font-size:22px;letter-spacing:1px">${esc(ticketCodeOf(b))}</b></p></div>
     <p class="muted">هذه التذكرة مرتبطة بهذا الحجز فقط ولا تصلح لرحلة أخرى. الإلغاء مجاني في أي وقت من «حجوزاتي».</p>
     <p class="row" style="margin-bottom:0"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>
     </div>`;
@@ -6386,10 +6415,11 @@
   }
   function verifyResultHtml(u){
     const v = ui.verify; if (!v) return '';
+    if (v.scanning) return `<div class="notice info">⏳ جارٍ التحقق من التذكرة على النظام…</div>`;
     if (v.error) return `<div class="notice err">⛔ ${esc(v.error)}</div>`;
     const b = v.booking; if (!b) return '';
     const settled = paymentSettled(b);
-    return `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>
+    return `${v.scanned ? `<div class="notice ok">✔ <b>${v.server && v.server.duplicate ? 'سبق تأكيد صعود هذا الراكب بالمسح' : 'تم تأكيد الصعود بالمسح — سُجّل رسمياً في النظام'}</b> — ${esc(ticketCodeOf(b))}</div>` : `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>`}
     <div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
     <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}${b.isPrivate ? ' — 🚗 حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
     <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
@@ -6403,7 +6433,7 @@
   }
   function ticketVerifyCardHtml(u){
     return `<div class="card"><h2>🎫 التحقق من تذكرة عند الصعود</h2>
-    <p class="muted">امسح رمز QR على تذكرة الراكب بالكاميرا، أو أدخل رمز التذكرة / رقم الحجز (BRK-…) يدوياً — التحقق يتم على حجوزاتك أنت فقط.</p>
+    <p class="muted">امسح رمز QR على تذكرة الراكب بالكاميرا — بمجرد المسح يُسجَّل صعود الراكب رسمياً في النظام. أو أدخل رقم الحجز (BRK-…) يدوياً — التحقق يتم على حجوزاتك أنت فقط، ومن السيرفر مباشرة.</p>
     <div class="row"><input id="vf-code" type="text" placeholder="رمز التذكرة أو رقم الحجز" value="${esc(ui.verifyInput || '')}" style="flex:1">
     <button class="btn" onclick="A.verifyTicket()">تحقق</button>
     <button class="btn-ghost" onclick="A.scanTicket()">📷 مسح بالكاميرا</button></div>
@@ -6471,7 +6501,8 @@
     ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
     ${poolOutcomeHtml(b)}
-    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')">🚗 أعد الطلب</button><button class="btn-sm btn-ghost" onclick="A.setTab('trips')">🚌 الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
+    ${ticketEligible(b)?`<p style="margin:0 0 8px"><button class="btn ticket-open-btn" onclick="A.openTicket('${b.id}')">🎫 إظهار التذكرة — امسح الـ QR عند الصعود</button></p>`:''}
+    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')">🚗 أعد الطلب</button><button class="btn-sm btn-ghost" onclick="A.setTab('trips')">🚌 الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the
