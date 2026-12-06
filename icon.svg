@@ -1,1 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><rect width="100" height="100" rx="20" fill="#0a1f44"/><path d="M55 8 L22 56 H46 L40 92 L76 42 H51 Z" fill="#ffb020" stroke="#00c2e8" stroke-width="3" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="BARQ app icon">
+  <!-- App icon: the dark-variant symbol on a black rounded tile. -->
+  <rect width="240" height="240" rx="52" fill="#111111"/>
+  <g transform="translate(22 22) scale(0.817)">
+    <path fill="#F5F5F5" d="M18 190 C50 150, 78 128, 110 100 C144 70, 178 48, 222 32 L234 66 C196 84, 166 106, 142 134 C116 164, 88 190, 52 218 L12 208 Z"/>
+    <path d="M44 200 C74 162, 100 140, 126 116 C152 92, 184 68, 220 48" fill="none" stroke="#111111" stroke-width="7" stroke-linecap="round" stroke-dasharray="17 13"/>
+    <polygon fill="#F4C430" points="168,14 118,104 146,104 122,196 192,88 160,88"/>
+  </g>
+</svg>
