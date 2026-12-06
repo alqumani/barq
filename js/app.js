@@ -5645,7 +5645,7 @@
     return `<span class="badge ok">متبقٍ ${left} مقاعد</span>`;
   }
   function boardDayLabel(dayStr){
-    const today = nowISO().slice(0, 10);
+    const today = chatDateStr(new Date()); // local day — was nowISO() (UTC), which disagreed with the local tomorrow below between 21:00-24:00 UTC
     const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
     const tmrStr = chatDateStr(tmr);
     const wd = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'][new Date(dayStr + 'T12:00:00').getDay()];
@@ -5655,7 +5655,7 @@
   }
   function boardTrips(){
     const f = boardFilters();
-    const today = nowISO().slice(0, 10);
+    const today = chatDateStr(new Date()); // local day, matching t.datetime wall times
     const want = Math.max(1, parseInt(f.seats, 10) || 1);
     return state.trips
       .filter(t => (t.status === 'open' || t.status === 'full') && String(t.datetime).slice(0, 10) >= today)
