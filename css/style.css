@@ -339,3 +339,19 @@ tr.warn-limit td{background:var(--warn-bg)}
 .ticket-rows{width:100%}
 .ticket-qr{text-align:center;margin:14px 0}
 .ticket-qr svg{max-width:220px;height:auto}
+
+/* ---------- v45 (Stage 13, Bundle 3): the seat map ----------
+   IMG_0647's legend: green = available, red = booked on the
+   passenger's span, blue = selected, grey = not bookable (the
+   driver's seat). Buttons, not divs, so taps + focus behave; the
+   map is one horizontal row (at most 4 passenger seats). */
+.seatmap{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 2px}
+.seat{width:46px;height:46px;border-radius:10px;border:2px solid var(--line);background:#fff;font-weight:800;font-size:16px;cursor:pointer;padding:0}
+.seat-free{background:#e7f7e7;border-color:#2e9e4f;color:#1d6b34}
+.seat-taken{background:#fbe4e4;border-color:#d34a4a;color:#9c2b2b;cursor:not-allowed;opacity:.85}
+.seat-sel{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}
+.seat-driver{background:#f1f1f1;border-color:#c9c9c9;color:#666;cursor:default}
+.seat-key{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;border:1px solid var(--line)}
+.seat-key.k-free{background:#e7f7e7;border-color:#2e9e4f}
+.seat-key.k-taken{background:#fbe4e4;border-color:#d34a4a}
+.seat-key.k-sel{background:#dbeafe;border-color:#2563eb}
