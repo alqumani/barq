@@ -1790,8 +1790,8 @@ test('R9: end-to-end money flow still works on tables only — request, accept, 
 });
 
 test('R10: version + SQL pins — version stamps (bumped to v39 in Stage 7), sections, drops, archive, seeds', () => {
-  assert.ok(indexSrc.includes('برق — الإصدار 42'), 'footer stamp 40');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v42'"), 'sw cache barq-v42');
+  assert.ok(indexSrc.includes('برق — الإصدار 43'), 'footer stamp 40');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v43'"), 'sw cache barq-v43');
   assert.ok(configSrc.includes('FOUNDATION STAGE 6'), 'config carries the Stage 6 paragraph');
   for (const f of ['s1-archive.sql', 's2-blob-free-rpcs.sql', 's3-centers-zones.sql', 's4-notify-audit-rpcs.sql',
     's5-drop-sync.sql', 's6-pool-visibility.sql', 's7-rpc-notifications.sql', 's9-cleanup-test-data.sql', 's10-final.sql'])
