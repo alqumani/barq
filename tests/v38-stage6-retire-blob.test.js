@@ -1605,7 +1605,11 @@ test('R2: boot is tables-only — admin/passenger/driver shells assemble from th
   assert.equal(a.SYNC.tripsMoney().counts.bookings, 3);
   assert.equal(a.SYNC.tripsMoney().counts.parcels, 2);
   assert.equal(a.SYNC.tripsMoney().counts.board, 3, 'departure board from published_trips');
-  assert.ok(html().includes('لوحة تحكم BARQ'), 'admin shell renders');
+  /* v49 (Stage 17) re-pin: the old «لوحة تحكم BARQ» heading + .tabs strip
+     were replaced by the owner's dashboard shell — the marker is now the
+     .bqdash wrapper (drawer + KPI home render inside it). */
+  assert.ok(html().includes('class="bqdash"'), 'admin dashboard shell (Stage 17) renders');
+  assert.ok(html().includes('يحتاج إلى إجراء'), 'dashboard home renders inside the shell');
 
   const p = await bootLoggedIn('passenger@barq.jo', 'pass123');
   p.A.setTab('trips');
@@ -1790,8 +1794,8 @@ test('R9: end-to-end money flow still works on tables only — request, accept, 
 });
 
 test('R10: version + SQL pins — version stamps (bumped to v39 in Stage 7), sections, drops, archive, seeds', () => {
-  assert.ok(indexSrc.includes('برق — الإصدار 48'), 'footer stamp 40');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v48'"), 'sw cache barq-v48');
+  assert.ok(indexSrc.includes('برق — الإصدار 49'), 'footer stamp 40');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v49'"), 'sw cache barq-v49');
   assert.ok(configSrc.includes('FOUNDATION STAGE 6'), 'config carries the Stage 6 paragraph');
   for (const f of ['s1-archive.sql', 's2-blob-free-rpcs.sql', 's3-centers-zones.sql', 's4-notify-audit-rpcs.sql',
     's5-drop-sync.sql', 's6-pool-visibility.sql', 's7-rpc-notifications.sql', 's9-cleanup-test-data.sql', 's10-final.sql'])
