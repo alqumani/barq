@@ -3228,7 +3228,12 @@
         deliveryArea:b.deliveryPath?b.deliveryPath.area:'', deliveryLocality:b.deliveryPath?b.deliveryPath.locality:'',
         pickupPathKey:b.pickupPath?(b.pickupPath.key||null):null, deliveryPathKey:b.deliveryPath?(b.deliveryPath.key||null):null,
         seats:b.seats, paymentMethod:b.paymentMethod||'cash', when:'later' });
-      ui.bookPrice = null; ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
+      /* v47 (Stage 15): repeating a POOL request (no published trip —
+         the «أعد الطلب» path on a closed request, or a repeat of a
+         completed pool ride) lands on the «اطلب سيارة» form it will
+         be re-sent from; repeating a published-trip booking keeps
+         landing on the search form, exactly as before. */
+      ui.bookPrice = null; ui.tab = !b.tripId ? 'request' : (ui.mode==='driver' ? 'book' : 'home'); render();
       const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
     },
     /* Reverse repeat (v23 home last-trip card «عكس المسار»): the same prefill as
@@ -5391,9 +5396,9 @@
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
   const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support','privacy','terms'];
-  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','track','tripdetails','ticket'].concat(PASS_MENU_TABS);
+  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','request','track','tripdetails','ticket'].concat(PASS_MENU_TABS);
   const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support','privacy','terms'];
-  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','track','tripdetails','ticket'].concat(DRV_MENU_TABS);
+  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','request','track','tripdetails','ticket'].concat(DRV_MENU_TABS);
 
   function userShell(u){
     const shell = ui.mode==='driver' ? 'driver' : 'passenger';
@@ -5407,8 +5412,8 @@
       ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
       : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
-      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','track','ticket'].includes(ui.tab) ? 'driver' : (ui.tab==='tripdetails' ? 'trips' : ui.tab)))
-      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm'].includes(ui.tab) ? 'home' : (ui.tab==='track' || ui.tab==='ticket' ? 'mybookings' : (ui.tab==='tripdetails' ? 'trips' : ui.tab))));
+      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','request','track','ticket'].includes(ui.tab) ? 'driver' : (ui.tab==='tripdetails' ? 'trips' : ui.tab)))
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm','request'].includes(ui.tab) ? 'home' : (ui.tab==='track' || ui.tab==='ticket' ? 'mybookings' : (ui.tab==='tripdetails' ? 'trips' : ui.tab))));
     let body='';
     /* v41 (Stage 9, PRD §11.1): a brand-new user (users.onboarded_at
        still null — the Stage 9 backfill stamped everyone who existed
@@ -5419,6 +5424,7 @@
     if (ui.tab==='home') body = obCard + homeView(u);
     else if (ui.tab==='results') body=resultsView(u);
     else if (ui.tab==='confirm') body=confirmView(u);
+    else if (ui.tab==='request') body=requestCarView(u);
     else if (ui.tab==='chat') body=chatView(u);
     else if (ui.tab==='trips') body=tripsView(u);
     else if (ui.tab==='tripdetails') body=tripDetailsView(u);
@@ -5640,7 +5646,14 @@
      data present, من/إلى are sheet rows; without it (asset failed to load)
      the card falls back to the legacy centre+zone selects inline, so the
      booking flow never breaks. */
-  function bookingCardInner(u){
+  /* v47 (Stage 15): opts.direct renders the SAME card for the
+     «اطلب سيارة» view — identical fields and state (the Stage 14
+     hybrid location rows, seats, الآن/لاحقاً), but the closing CTA
+     sends the request straight to the confirmation sheet (the
+     platform price from the existing fare path is shown in the
+     price box first) instead of searching the board. Every other
+     caller (home, «حجز رحلة») gets the search CTA, unchanged. */
+  function bookingCardInner(u, opts){
     const v = bookFormValues();
     const seats = Math.min(seatCap(), Math.max(1, parseInt(v.seats, 10) || 1));
     const later = v.when !== 'now';
@@ -5665,7 +5678,9 @@
     <div><label>الدفع</label><select name="paymentMethod" id="bk-pay" onchange="A.bookFieldChange()"><option value="cash" ${v.paymentMethod === 'cash' ? 'selected' : ''}>نقداً للسائق</option><option value="cliq" ${v.paymentMethod === 'cliq' ? 'selected' : ''}>CliQ — تحويل لسائقك</option></select></div>
     </div>`}
     <div class="loc-row static"><span class="loc-lb">المقاعد</span><span class="stepper"><button type="button" class="step-btn" aria-label="إنقاص مقعد" onclick="A.bookSeatsStep(-1)" ${seats <= 1 ? 'disabled' : ''}>−</button><b class="step-val" id="bk-seats-val">${seats}</b><button type="button" class="step-btn" aria-label="زيادة مقعد" onclick="A.bookSeatsStep(1)" ${seats >= seatCap() ? 'disabled' : ''}>+</button></span></div>
-    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta book-search" onclick="A.bookSearch()">🔍 ابحث عن رحلات</button></p>`;
+    ${opts && opts.direct ? `<div id="bk-pricebox">${priceBox(resultsPrice(v))}</div>
+    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.openConfirmRequest()">🚗 أرسل الطلب للسائقين</button></p>`
+    : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta book-search" onclick="A.bookSearch()">🔍 ابحث عن رحلات</button></p>`}`;
   }
   function bookingCardHtml(u){ return `<div class="card book-card">${bookingCardInner(u)}</div>`; }
   /* Driver shell «احجز مقعداً» view: the SAME card under the «حجز رحلة»
@@ -5673,6 +5688,28 @@
   function bookView(u){
     return `<div class="card book-card"><h2>حجز رحلة</h2>${bookingCardInner(u)}</div>
     <p class="row"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>`;
+  }
+  /* v47 (Stage 15 — PRD Phase 4, item 4.1): «اطلب سيارة» — the direct
+     vehicle request as a first-class SECONDARY flow. The scheduled
+     board stays the app's hero: the passenger home leads with the
+     search card and «الرحلات المنشورة» is a main tab, while this view
+     is reachable only from the subordinate home tile and the card
+     under the board — never a nav item, never the landing focus.
+     The view reuses the EXISTING pool form (bookingCardInner in
+     direct mode) and the EXISTING creation chain (openConfirmRequest
+     → the confirmation sheet with the platform price → confirmRequest
+     → submitBook → request_booking), so a request sent from here is
+     an ordinary pool request, indistinguishable in kind from one
+     sent from the search results: same broadcast, same masking, same
+     15-minute acceptance timeout, same cash/CliQ-to-driver payment.
+     No new pricing, no new state machine, no realtime layer (plan
+     item 4.5 stays unbuilt — it needs its own owner decision). */
+  function requestCarView(u){
+    const atm = Number(S().acceptanceTimeoutMinutes) || 0;
+    return `<div class="card"><h2>🚗 اطلب سيارة</h2>
+    <div class="notice info">خدمة ثانوية في برق — الأساس عندنا هو <b>الرحلات المنشورة</b> بمواعيدها المعلنة. هنا طلبك يُبثّ لكل السائقين المؤهلين على مسارك <b>بسعر المنصة الثابت</b> الظاهر لك قبل التأكيد، والدفع للسائق مباشرة (نقداً أو CliQ). القبول ليس مضموناً: إن لم يقبل أي سائق طلبك${atm ? ` خلال ${atm} دقيقة` : ''} يُغلق الطلب تلقائياً — تجد نتيجته في «حجوزاتي»، ويمكنك إعادة الطلب أو حجز مقعد في رحلة مجدولة.</div>
+    <p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.setTab('trips')">🚌 تصفح الرحلات المنشورة أولاً</button></p></div>
+    <div class="card book-card">${bookingCardInner(u, { direct:true })}</div>`;
   }
   /* Passenger home (v26): greeting hero + points chip, the ONE booking card,
      then the parcel and chat tiles. Nothing else — no search pill, no board,
@@ -5688,6 +5725,7 @@
     <div class="tiles">
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="tile-visual">💬</span><b>💬 احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
+    <div class="tile" role="button" tabindex="0" onclick="A.setTab('request')"><span class="tile-visual">🚗</span><b>🚗 اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
     </div>`;
   }
 
@@ -6183,7 +6221,10 @@
     <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.boardReset()">↺ إعادة تعيين الفلاتر</button></p>
     ${list.length ? days.map(g => `<h3 class="board-day">${esc(boardDayLabel(g.day))}</h3>${g.trips.map(t => boardCardHtml(u, t)).join('')}`).join('')
       : emptyStateHtml('bus', 'لا رحلات منشورة مطابقة — جرّب تعديل الفلاتر أو تصفح كل الرحلات', 'عرض كل الرحلات', "A.boardReset()")}
-    </div>`;
+    </div>
+    <div class="card"><h3 style="margin-top:0">ما وجدت رحلة مناسبة في اللوحة؟</h3>
+    <p class="muted">الرحلات المنشورة هي أساس برق والخيار الأضمن. عند الحاجة يمكنك إرسال «طلب سيارة» يُبثّ للسائقين بسعر المنصة الثابت — قبول سائق له ليس مضموناً، ويُغلق تلقائياً إن لم يقبله أحد ضمن مهلة القبول.</p>
+    <p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.setTab('request')">🚗 اطلب سيارة</button></p></div>`;
   }
 
   /* ================= v42 (Stage 10, Bundle 1 — أ2): trip details =================
@@ -6365,6 +6406,20 @@
       <p class="row" style="margin:8px 0 0">${canBook ? `<button class="btn-sm btn" onclick="A.openTrip('${t.id}')">احجز الآن</button>` : ''}<button class="btn-sm btn-ghost" onclick="A.leaveWaitlist('${t.id}')">إلغاء الانتظار</button></p></div>`;
     }).join('')}</div>`;
   }
+  /* v47 (Stage 15): the closed pool request's outcome line — WHY the
+     request ended (the sweep's two closures) in the owner's words.
+     The actions row below it carries the two one-tap ways forward:
+     «أعد الطلب» (repeatBooking — a pool repeat now lands on the
+     «اطلب سيارة» form) and the published board. Surfacing only —
+     the state machine is untouched. */
+  function poolOutcomeHtml(b){
+    if (b.status !== 'no_driver' && b.status !== 'expired') return '';
+    const atm = Number(S().acceptanceTimeoutMinutes) || 0;
+    const why = b.status === 'no_driver'
+      ? `⏱ لم يقبل أي سائق طلبك خلال مهلة القبول${atm ? ` (${atm} دقيقة)` : ''} — أُغلق الطلب.`
+      : '⏱ انتهى موعد الرحلة دون أن يقبل أي سائق طلبك — أُغلق الطلب.';
+    return `<p class="muted">${why} أعد الطلب بنفس التفاصيل، أو احجز مقعداً في رحلة مجدولة منشورة.</p>`;
+  }
   function myBookings(u){
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
     if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`+myWaitlistHtml(u);
@@ -6380,7 +6435,8 @@
     ${captainCard(b)}
     ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
-    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
+    ${poolOutcomeHtml(b)}
+    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')">🚗 أعد الطلب</button><button class="btn-sm btn-ghost" onclick="A.setTab('trips')">🚌 الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the

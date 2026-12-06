@@ -170,6 +170,33 @@
    Auth screens, identity, other prices, the seat cap and masking:
    untouched.
 
+   STAGE 15 (v47, 2026-12-06 — backend/stage15/stage15-direct-car.sql):
+   «اطلب سيارة» — the direct vehicle request as a first-class
+   SECONDARY flow (PRD Phase 4, item 4.1 + the lifecycle surfacing
+   of 4.4's outcomes; owner vision 2026-12-06 10:41: the scheduled
+   board is the hero, the direct request is secondary — never a nav
+   item, never the landing focus, never taxi-styled). Almost
+   everything already existed: request_booking's broadcast pool,
+   the bookings_pool masking, accept_booking's post-acceptance
+   contact reveal + passenger notice, the sweep's 15-minute
+   no-driver closure WITH its passenger notice, the admin bookings
+   view. The client adds: a subordinate home tile + a card under
+   the board opening a dedicated «اطلب سيارة» view (the existing
+   pool form in direct mode — the platform price from the existing
+   fare path shown BEFORE the confirmation sheet, honest framing:
+   broadcast to drivers, acceptance not guaranteed), and the
+   closed-request outcome in «حجوزاتي» («لم يقبل أي سائق — أُغلق
+   الطلب» + «أعد الطلب» / «الرحلات المنشورة»). The ONE server
+   delta (s1, marked 15-a): request_booking now writes the
+   passenger's «request received» notification — the only gap in
+   this flow's notice set (book_trip_seats has written its receipt
+   since Stage 11). NO new pricing (the pool fare IS the
+   admin-fixed price — barq_price_trip, untouched), NO state
+   machine change, NO realtime layer (plan item 4.5 stays unbuilt:
+   last + optional + its own owner decision). Plan items 4.2/4.3/4.4
+   (proximity ordering / OSRM display / en-route states) are NOT
+   in this stage — see backend/stage15/CONTRACT.md §5.
+
    STAGE 14 (v46, 2026-12-06 — backend/stage14/stage14-hybrid-locations.sql):
    hybrid locations (PRD Phase 3; owner ruling 2026-12-06 #5 —
    GPS/map-first, manual cascade as fallback/correction). The
