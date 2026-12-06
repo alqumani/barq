@@ -6963,8 +6963,8 @@
     return `<div class="bqdash" id="bqdash">
     ${BQ_SPRITE}
     <header class="top"><div class="wrap">
-      <button class="iconbtn bq-menu-btn" onclick="A.dashMenu(true)" aria-label="فتح القائمة" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg></button>
       <div class="brand"><div class="logo"><img src="assets/logo-symbol.svg" alt="برق"></div><b>BARQ</b><span>برق</span><span class="tag">وجهتك أقرب</span></div>
+      <button class="iconbtn bq-menu-btn" onclick="A.dashMenu(true)" aria-label="فتح القائمة" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg></button>
       <div class="spacer"></div>
       <div class="user"><span class="uname">${esc(u.name)}</span><div class="avatar" aria-hidden="true">${initial}</div></div>
     </div></header>
