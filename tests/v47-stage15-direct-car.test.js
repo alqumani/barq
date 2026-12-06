@@ -2832,8 +2832,8 @@ test('P13: splash (1.9) — a brief overlay rides the first paint', async () => 
 });
 
 test('P14: version pins — v41 everywhere; pre-cutover degradation stays graceful', async () => {
-  assert.ok(idxSrc.includes('الإصدار 58'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(idxSrc.includes('الإصدار 59'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(configSrc.includes('STAGE 9 (v41'), 'config.js documents Stage 9');
   assert.ok(appJsSrc.includes('bookings_pool'), 'the client reads the pool view');
   assert.ok(appJsSrc.includes('run_phase1_maintenance'), 'the client triggers the maintenance pass');
@@ -2870,8 +2870,8 @@ test('Q1: package — stage10 section, root composition, contract, and the load-
     'function findTicketBooking', 'driver_mark_no_show', "BARQ_QR"])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
   assert.ok(indexSrc.includes('js/qr.js') && indexSrc.includes('js/vendor/jsQR.js'), 'index.html loads the QR encoder + the vendored decoder');
-  assert.ok(indexSrc.includes('الإصدار 58'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(indexSrc.includes('الإصدار 59'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(swSrc.includes("'./js/qr.js'") && swSrc.includes("'./js/vendor/jsQR.js'"), 'the SW precaches both QR assets');
   assert.ok(configSrc.includes('STAGE 10 (v42'), 'config.js carries the Stage 10 header');
 });
@@ -3144,8 +3144,8 @@ test('T1: package — stage11 sections, root composition, contract, version pins
     'function driverNextTripCardHtml', 'function bookingClosedFor', 'run_booking_reminders', 'driver_mark_boarded',
     'driver_start_trip', 'admin_cancel_trip', 'ملخص اليوم', 'رحلتي القادمة'])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
-  assert.ok(indexSrc.includes('الإصدار 58'), 'the footer reads version 43');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(indexSrc.includes('الإصدار 59'), 'the footer reads version 43');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(configSrc.includes('STAGE 11 (v43'), 'config.js carries the Stage 11 header');
 });
 
@@ -3368,8 +3368,8 @@ test('W1: package — stage12 sections, root composition, contract, version pins
   for (const pin of ['book_trip_private', 'join_waitlist', 'leave_waitlist', 'run_waitlist_notifications',
     'private_booking_price', 'is_private', 'السيارة كاملة', 'قائمة الانتظار', 'function privatePriceOf', 'function waitlistCellHtml'])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
-  assert.ok(indexSrc.includes('الإصدار 58'), 'the footer reads version 44');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(indexSrc.includes('الإصدار 59'), 'the footer reads version 44');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(configSrc.includes('STAGE 12 (v44'), 'config.js carries the Stage 12 header');
 });
 
@@ -3648,8 +3648,8 @@ test('G1: package — stage13 sections, root composition, contract, version pins
   const idx = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   const cfg = fs.readFileSync(path.join(root, 'js', 'config.js'), 'utf8');
-  assert.ok(idx.includes('الإصدار 58'), 'the footer reads version 46');
-  assert.ok(sw.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(idx.includes('الإصدار 59'), 'the footer reads version 46');
+  assert.ok(sw.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(cfg.includes('STAGE 13'), 'the config header documents Stage 13');
 });
 
@@ -3919,8 +3919,8 @@ test('H1: package — sections, root composition, contract, pricing untouched, v
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
   const mapsSrc = fs.readFileSync(path.join(root, 'js', 'maps.js'), 'utf8');
   assert.ok(mapsSrc.includes('nominatimSearch'), 'maps.js carries the Nominatim forward search');
-  assert.ok(indexSrc.includes('الإصدار 58'), 'the footer reads version 46');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(indexSrc.includes('الإصدار 59'), 'the footer reads version 46');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(configSrc.includes('STAGE 14'), 'the config header documents Stage 14');
 });
 
@@ -4194,8 +4194,8 @@ test('D1: package — one section, root composition, the (15-a) delta is the ONL
   assert.ok(sweep.includes("'no_driver'") && sweep.includes('acceptance_timeout_minutes'), 'the timeout closure is the sweep\u2019s, settings-gated');
   for (const pin of ['requestCarView', 'poolOutcomeHtml', 'أرسل الطلب للسائقين', '{ direct:true }', 'أعد الطلب'])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
-  assert.ok(indexSrc.includes('الإصدار 58'), 'the footer reads version 47');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v58'"), 'the service worker cache is barq-v58');
+  assert.ok(indexSrc.includes('الإصدار 59'), 'the footer reads version 47');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v59'"), 'the service worker cache is barq-v59');
   assert.ok(configSrc.includes('STAGE 15'), 'the config header documents Stage 15');
 });
 
@@ -4346,4 +4346,41 @@ test('D6: admin visibility + pre-cutover honesty — pool requests are ordinary 
   assert.equal(q.status, 200, JSON.stringify(q.json));
   assert.equal(q.json.status, 'pending_quote', 'the far locality routes to the admin quote');
   assert.ok(notifsTo('u-pass1').some(n => n.text.includes('بانتظار تسعيرة معتمدة من الإدارة')), 'the quote receipt names the quote wait');
+});
+
+/* ================= Stage 23 (v59): the assistant screen ================= */
+let AS_MODE = 'ok';
+function stubAssistantFetch(){
+  const real = globalThis.fetch;
+  globalThis.fetch = (url, opts) => {
+    if (String(url).includes('/functions/v1/barq-assistant')){
+      if (AS_MODE === 'ok') return Promise.resolve({ ok: true, status: 200, json: async () => ({ reply: 'في رحلة منشورة من المفرق إلى عمّان الساعة 08:00 وبقي فيها مقاعد.' }) });
+      if (AS_MODE === 'disabled') return Promise.resolve({ ok: false, status: 503, json: async () => ({ error: 'assistant_disabled' }) });
+      return Promise.resolve({ ok: false, status: 429, json: async () => ({ error: 'rate_limited' }) });
+    }
+    return real(url, opts);
+  };
+}
+test('S23-A: the assistant screen answers via the function and degrades gracefully', async () => {
+  currentServer = makeServer(seedRow(4));
+  const h = await bootAs('passenger@barq.jo', 'pass123');
+  stubAssistantFetch();
+  AS_MODE = 'ok';
+  h.A.setTab('assistant');
+  let page = html();
+  assert.ok(page.includes('مساعد برق'), 'the assistant screen renders');
+  assert.ok(page.includes('أجيبك من بيانات برق الحقيقية'), 'the honesty caption renders');
+  setEl('as-input', 'شو في رحلات من المفرق لعمان؟');
+  await h.A.assistantSend();
+  page = html();
+  assert.ok(page.includes('شو في رحلات من المفرق لعمان؟'), 'the user bubble renders');
+  assert.ok(page.includes('في رحلة منشورة من المفرق إلى عمّان'), 'the assistant reply renders');
+  AS_MODE = 'disabled';
+  setEl('as-input', 'سؤال آخر');
+  await h.A.assistantSend();
+  assert.ok(html().includes('غير مفعّل بعد'), 'the disabled state is a calm Arabic message');
+  AS_MODE = 'rate';
+  setEl('as-input', 'سؤال ثالث');
+  await h.A.assistantSend();
+  assert.ok(html().includes('حد استخدام المساعد'), 'the rate-limit state renders');
 });
