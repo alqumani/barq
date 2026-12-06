@@ -118,6 +118,21 @@
    is applied the live project behaves exactly as v40 (every new call
    is failure-tolerant).
 
+   STAGE 10 (v42, 2026-12-06 — backend/stage10/stage10-bundle1.sql):
+   design-images Bundle 1 (items أ1/أ2/ب1/ب2). Client-first: the
+   trips tab is a timetable board (day grouping, من/إلى/تاريخ/مقاعد
+   filters, prominent seats-left with the «مقعد واحد متاح» scarcity
+   state, full trips shown as «ممتلئة»); a trip-details card precedes
+   booking (driver + rating, vehicle, itemized price, the owner's
+   cancel-anytime policy); every confirmed booking carries an
+   e-ticket (booking number + a QR code from the in-repo encoder
+   js/qr.js) that the driver verifies at boarding by camera scan
+   (vendored jsQR, Apache-2.0) or manual code entry against his own
+   bookings. The ONE server object is driver_mark_no_show (s1) — the
+   driver's guarded «لم يحضر» writer, mirroring cancel_booking; the
+   client degrades honestly until it is applied. No pricing, money,
+   masking or seat-cap behaviour changes.
+
    STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
    the remaining-fixes batch of the same audit. Server-side:
    reject_booking computes the no_driver outcome itself (the client

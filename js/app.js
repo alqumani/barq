@@ -50,6 +50,7 @@
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
              completionFor:null, obSlide:0, splash:true, // v41 (Stage 9): admin completion-request target (session-only); onboarding slide index; splash overlay flag
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
+             board:null, tripDetailId:null, ticketId:null, verify:null, verifyArm:null, scanStream:null, // v42 (Stage 10): timetable-board filters; open trip-details / ticket ids; driver ticket-verification result + no-show arm; camera scan stream (session-only)
              warnFor:null, duesMode:null, bootError:false }; // v38: bootError = signed in but the core tables failed to load (honest error state, no stale fallback) // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
 
   /* v38 (Stage 6): the in-memory state starts EMPTY — no localStorage
@@ -776,7 +777,13 @@
       driverId:tmUserAppId(row.driver_id), fromId:row.from_center, toId:row.to_center,
       datetime:tzNaive(row.trip_at), vehicleCapacity:row.vehicle_capacity, bookedSeats:row.seats_taken||0,
       availableSeats:Math.max(0,(row.seats_total||0)-(row.seats_taken||0)), status:row.status,
-      acceptsParcels:row.accepts_parcels!==false, driverName:row.driver_name||null }; hideClientKey(o, row.client_key); return o;
+      acceptsParcels:row.accepts_parcels!==false, driverName:row.driver_name||null,
+      /* v42 (Stage 10, أ2): the published_trips view's denormalized
+         driver/vehicle facts, when the row carries them (board rows) —
+         the details screen shows them even when the driver's full
+         record is not in the caller's RLS reach. */
+      driverRating:row.driver_rating!=null?Number(row.driver_rating):null,
+      vehicleMake:row.vehicle_make||null, vehiclePlate:row.vehicle_plate||null, vehicleYear:row.vehicle_year||null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToBooking(row){
     const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
@@ -936,6 +943,18 @@
       t.fromId = conv.fromId; t.toId = conv.toId; t.datetime = conv.datetime;
       t.vehicleCapacity = conv.vehicleCapacity; t.bookedSeats = conv.bookedSeats; t.availableSeats = conv.availableSeats;
       t.status = conv.status; t.acceptsParcels = conv.acceptsParcels; if (conv.driverName) t.driverName = conv.driverName;
+    });
+    /* v42 (Stage 10, أ2): merge the published_trips (board) rows'
+       denormalized driver facts onto their trips — name, rating and
+       vehicle — so the board and the details screen can show them for
+       drivers outside the caller's identity RLS reach. */
+    (TM.board||[]).forEach(row => {
+      if (!row || !row.trip_app_id) return;
+      const t = state.trips.find(x=>x.id===row.trip_app_id || x.tableAppId===row.trip_app_id);
+      if (!t) return;
+      if (row.driver_name) t.driverName = row.driver_name;
+      if (row.driver_rating != null) t.driverRating = Number(row.driver_rating);
+      if (row.vehicle_make){ t.vehicleMake = row.vehicle_make; t.vehiclePlate = row.vehicle_plate || ''; t.vehicleYear = row.vehicle_year || null; }
     });
     (TM.bookings||[]).forEach(row => applyBookingRow(row, true));
     (TM.poolBookings||[]).forEach(row => applyBookingRow(row, false));
@@ -1703,6 +1722,7 @@
     ${b.status==='awaiting_driver'&&b.driverId===u.id?`<span class="req-actions"><button class="btn-ok" onclick="A.approveTripBooking('${b.id}')">✔ موافقة على الحجز</button><button class="btn-bad" onclick="A.declineTripBooking('${b.id}')">✖ رفض الحجز</button></span>`:''}
     ${b.status==='accepted'&&b.driverId===u.id?bookingTimeline(b, true):''}
     ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${b.driverId===u.id&&b.status==='accepted'?(ui.verifyArm===b.id?`<span class="row"><span>تسجيل «لم يحضر»؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')">🚫 لم يحضر</button>`):''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 خريطة الرحلة</button>`:''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
     ${b.status==='accepted'&&b.price_snapshot?(paymentSettled(b)?`<span class="badge ok">${b.paymentMethod==='cliq'?'CliQ':'الدفع'}: أكدتَ الاستلام ✔</span>`:`<button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button> <span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع — وافق فقط إن وصلك المبلغ فعلاً':'لم يؤكد الراكب الدفع بعد — وافق فقط إن وصلك المبلغ فعلاً'}</span>`):''}
@@ -2155,6 +2175,91 @@
     /* v29: open the dedicated trip-tracking view for one booking (passenger:
        «🗺 تتبع الرحلة»; driver: «🗺 خريطة الرحلة» — same view, side-aware). */
     openTrack(id){ ui.trackId = id; ui.tab = 'track'; render(); },
+    /* v42 (Stage 10, أ1/أ2): board filters + the trip-details screen. */
+    boardSet(field, value){ const f = boardFilters(); f[field] = field === 'seats' ? (parseInt(value, 10) || 1) : value; render(); },
+    boardReset(){ ui.board = null; render(); },
+    openTrip(id){ ui.tripDetailId = id; ui.tab = 'tripdetails'; render(); },
+    /* v42 (Stage 10, ب1): open one booking's e-ticket. */
+    openTicket(id){ ui.ticketId = id; ui.tab = 'ticket'; render(); },
+    /* v42 (Stage 10, ب2): ticket verification (manual entry path — the
+       camera path in scanTicket lands here too, with the decoded text). */
+    verifyArm(id){ ui.verifyArm = id; render(); },
+    verifyTicket(text){
+      const u = me(); if (!u) return;
+      if (text == null){ const inp = document.getElementById('vf-code'); text = inp ? inp.value : ''; }
+      ui.verifyInput = String(text || '');
+      const r = findTicketBooking(u, text);
+      ui.verify = r.booking ? { booking: r.booking } : { error: r.error };
+      ui.verifyArm = null;
+      render();
+    },
+    /* v42 (Stage 10, ب2): camera QR scan — vendored jsQR (Apache-2.0)
+       over getUserMedia frames. Fully guarded: no camera, no library
+       or a denied permission leaves the manual-entry path untouched
+       and says so. The scan loop is session machinery, not state. */
+    scanTicket(){
+      const slot = document.getElementById('vf-scan');
+      const hasLib = typeof window !== 'undefined' && typeof window.jsQR === 'function';
+      const hasCam = typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function';
+      if (!hasLib || !hasCam){ alert('المسح بالكاميرا غير متاح على هذا الجهاز — أدخل رمز التذكرة أو رقم الحجز يدوياً'); return; }
+      if (!slot) return;
+      A.stopTicketScan();
+      slot.innerHTML = `<video id="vf-video" playsinline style="width:100%;max-width:360px;border-radius:12px;background:#000"></video>
+      <p class="row"><button class="btn-sm btn-ghost" onclick="A.stopTicketScan()">إيقاف الكاميرا</button></p>`;
+      const video = document.getElementById('vf-video');
+      navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(stream => {
+        ui.scanStream = stream; video.srcObject = stream;
+        return video.play();
+      }).then(() => {
+        const canvas = document.createElement('canvas');
+        const ctx = canvas.getContext ? canvas.getContext('2d') : null;
+        if (!ctx) return;
+        const step = () => {
+          if (!ui.scanStream) return; // stopped
+          try {
+            if (video.readyState === video.HAVE_ENOUGH_DATA && video.videoWidth){
+              canvas.width = video.videoWidth; canvas.height = video.videoHeight;
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const code = window.jsQR(img.data, img.width, img.height);
+              if (code && code.data){ A.stopTicketScan(); A.verifyTicket(code.data); return; }
+            }
+          } catch (e) { /* one bad frame must not kill the loop */ }
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(step);
+        };
+        step();
+      }).catch(() => { A.stopTicketScan(); alert('تعذّر تشغيل الكاميرا — أدخل رمز التذكرة أو رقم الحجز يدوياً'); });
+    },
+    stopTicketScan(){
+      if (ui.scanStream){ try { ui.scanStream.getTracks().forEach(t => t.stop()); } catch (e) {} ui.scanStream = null; }
+      const slot = document.getElementById('vf-scan'); if (slot) slot.innerHTML = '';
+    },
+    /* v42 (Stage 10, ب2): the driver's «لم يحضر» — driver_mark_no_show
+       (Stage 10 s1) flips the booking server-side (seat release,
+       passenger notification and audit all happen there); the local
+       mirror matches cancel_booking's: release the trip seats, flip
+       the status, refresh from the tables. Pre-cutover (RPC missing)
+       tmCall's fallback reports the connection failure honestly. */
+    markNoShow(id){ const u = me(); const b = state.bookings.find(x => x.id === id);
+      if (!b || !u || b.driverId !== u.id) return;
+      if (!['assigned', 'accepted'].includes(b.status)) return;
+      ui.verifyArm = null;
+      const finish = (serverRes) => {
+        releaseTripSeats(b);
+        b.status = 'no_show';
+        audit(u.name, `تسجيل عدم حضور راكب الحجز ${id}`);
+        save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('driver_mark_no_show', { p_booking: b.tableAppId || b.id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر تسجيل عدم الحضور — تحقق من حالة الحجز وحاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
     /* Visible back affordance (v28): the circular back button on the
        confirmation map and on sub-screen headers. It drives the SAME v25
        history mechanism as the browser Back button (history.back() → the
@@ -4121,6 +4226,11 @@
       board: JSON.parse(JSON.stringify(REF.tripsMoney.board))
     }),
     loadTripsMoney: () => loadTripsMoney(),
+    /* v42 (Stage 10): ticket seam for tests — the e-ticket derivations
+       for a booking in state (code / payload / check tag), so the
+       suite can drive the driver's verification with the REAL payload
+       the passenger's ticket renders. */
+    ticketFor: (id) => { const b = state.bookings.find(x => x.id === id); return b ? { code: ticketCodeOf(b), payload: ticketPayload(b), check: ticketCheckOf(b) } : null; },
     /* v37 (Stage 5): complaints / notifications / audit seams for tests —
        loaded flags + row counts (+ the audit rows), and the loaders. */
     complaints: () => ({
@@ -4477,9 +4587,9 @@
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
   const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support','privacy','terms'];
-  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','track'].concat(PASS_MENU_TABS);
+  const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','track','tripdetails','ticket'].concat(PASS_MENU_TABS);
   const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support','privacy','terms'];
-  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','track'].concat(DRV_MENU_TABS);
+  const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','track','tripdetails','ticket'].concat(DRV_MENU_TABS);
 
   function userShell(u){
     const shell = ui.mode==='driver' ? 'driver' : 'passenger';
@@ -4493,8 +4603,8 @@
       ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
       : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
-      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','track'].includes(ui.tab) ? 'driver' : ui.tab))
-      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm'].includes(ui.tab) ? 'home' : (ui.tab==='track' ? 'mybookings' : ui.tab)));
+      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','track','ticket'].includes(ui.tab) ? 'driver' : (ui.tab==='tripdetails' ? 'trips' : ui.tab)))
+      : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm'].includes(ui.tab) ? 'home' : (ui.tab==='track' || ui.tab==='ticket' ? 'mybookings' : (ui.tab==='tripdetails' ? 'trips' : ui.tab))));
     let body='';
     /* v41 (Stage 9, PRD §11.1): a brand-new user (users.onboarded_at
        still null — the Stage 9 backfill stamped everyone who existed
@@ -4507,6 +4617,8 @@
     else if (ui.tab==='confirm') body=confirmView(u);
     else if (ui.tab==='chat') body=chatView(u);
     else if (ui.tab==='trips') body=tripsView(u);
+    else if (ui.tab==='tripdetails') body=tripDetailsView(u);
+    else if (ui.tab==='ticket') body=ticketView(u);
     else if (ui.tab==='mybookings') body=myBookings(u);
     else if (ui.tab==='track') body=trackView(u);
     else if (ui.tab==='parcels') body=parcelsView(u);
@@ -4639,20 +4751,61 @@
   function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() }); }
   function tripViable(t){ const min = Math.max(1, parseInt(S().viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
   function boardUpcomingTrips(){ const today = nowISO().slice(0,10); return state.trips.filter(t=>t.status==='open' && String(t.datetime).slice(0,10) >= today); }
-  /* Shared published-trip card (v25 board card): route, driver + rating,
-     vehicle + plate, price per seat, seats-left + booking progress, the
-     viability badge, and the existing inline seat-booking action. Used by
-     the chat's matching-trip offer and the v26 results view. */
+  /* ================= v42 (Stage 10, Bundle 1 — أ1): the trips screen as
+     a TIMETABLE BOARD (the design images IMG_0626/0627/0630: an airport
+     departures board — the owner's flight-app vision). Published trips
+     (open AND full) from today on, grouped by day, sorted by departure
+     time; filters for من/إلى/التاريخ/عدد المقاعد; a prominent
+     seats-left counter with the «مقعد واحد متاح» scarcity state; full
+     trips stay VISIBLE as «ممتلئة» (IMG_0630: «إظهار الرحلات
+     الممتلئة») instead of disappearing. The seats filter never hides
+     a full trip; a trip that cannot fit the requested party is badged
+     as such. The old viability badge («بانتظار اكتمال الحجز») is NOT
+     carried into the rebuilt card: the owner ruled (2026-12-06) that
+     there is NO minimum-passenger rule — trips depart on schedule.
+     The settings key itself is untouched (Bundle 2+ may retire it). */
+  function boardFilters(){ if (!ui.board) ui.board = { fromId:'', toId:'', date:'', seats:1 }; return ui.board; }
+  function seatsLeftBadge(t){
+    const left = Math.max(0, t.availableSeats || 0);
+    if (left <= 0) return '<span class="badge bad">ممتلئة</span>';
+    if (left === 1) return '<span class="badge warn">مقعد واحد متاح</span>';
+    return `<span class="badge ok">متبقٍ ${left} مقاعد</span>`;
+  }
+  function boardDayLabel(dayStr){
+    const today = nowISO().slice(0, 10);
+    const tmr = new Date(); tmr.setDate(tmr.getDate() + 1);
+    const tmrStr = chatDateStr(tmr);
+    const wd = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'][new Date(dayStr + 'T12:00:00').getDay()];
+    if (dayStr === today) return `اليوم — ${wd} ${dayStr}`;
+    if (dayStr === tmrStr) return `غداً — ${wd} ${dayStr}`;
+    return `${wd} ${dayStr}`;
+  }
+  function boardTrips(){
+    const f = boardFilters();
+    const today = nowISO().slice(0, 10);
+    const want = Math.max(1, parseInt(f.seats, 10) || 1);
+    return state.trips
+      .filter(t => (t.status === 'open' || t.status === 'full') && String(t.datetime).slice(0, 10) >= today)
+      .filter(t => (!f.fromId || t.fromId === f.fromId) && (!f.toId || t.toId === f.toId) && (!f.date || String(t.datetime).slice(0, 10) === f.date))
+      .filter(t => { const left = Math.max(0, t.availableSeats || 0); return left === 0 || left >= want; })
+      .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)));
+  }
+  /* The board trip card (flight style): big departure time, route,
+     driver + rating, vehicle + plate, the fixed per-seat price, the
+     seats-left state, and the two actions — «تفاصيل الرحلة» (أ2) and
+     the existing inline seat-booking action. Used by the board and by
+     the chat's matching-trip offer. */
   function boardCardHtml(u, t){
     const drv = state.users.find(x=>x.id===t.driverId); const dv = (drv&&drv.driver)||{};
     const price = tripPricePerSeat(t);
     const left = Math.max(0, t.availableSeats);
-    return `<div class="bk-card board-trip">
-    <div class="bk-head"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted">🕐 ${esc(String(t.datetime).replace('T',' '))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:''}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:''}</span></div>
+    const dt = String(t.datetime).replace('T', ' ');
+    return `<div class="bk-card board-trip${left <= 0 ? ' board-full' : ''}">
+    <div class="bk-head"><div><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
+    <span class="muted">📅 ${esc(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br>🚗 ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}</span></div>
     <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
-    <p style="margin:8px 0 0"><span class="badge ${left>0?'ok':'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span> ${tripViable(t)?'<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>':'<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
-    <p class="row" style="margin-bottom:0">${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
+    <p style="margin:8px 0 0">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span>${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
+    <p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
   }
   /* ================= v26: booking card + location sheet + results =================
      The owner's approved redesign: ONE booking card on the passenger home
@@ -5072,13 +5225,157 @@
     return `<span class="row"><label>المقاعد <input id="ts-${t.id}" type="number" min="1" max="${Math.min(seatCap(),t.availableSeats)}" value="1" style="width:64px"></label>
     <button type="button" class="btn-sm btn" onclick="A.bookTrip('${t.id}')">احجز مقعداً</button></span>`;
   }
+  /* v42 (Stage 10, أ1): the trips tab IS the timetable board now —
+     filters on top, then one section per day with its trips in
+     departure order. The old plain table is gone. */
   function tripsView(u){
-    const open = state.trips.filter(t=>t.status!=='done');
-    return `<div class="card"><h2>الرحلات المنشورة من السائقين</h2>
-    ${open.length? `<table><tr><th>المسار</th><th>الموعد</th><th>السائق</th><th>مقاعد متاحة</th><th></th></tr>
-    ${open.map(t=>{ const drv=state.users.find(x=>x.id===t.driverId); const dv=(drv&&drv.driver)||{}; return `<tr><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:''}${dv.vehicle?`<br><span class="muted">🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)} (${esc(dv.vehicle.year)})</span>`:''}</td>
-    <td>${Math.max(0,t.availableSeats)} / ${t.vehicleCapacity} ${t.demo?'<span class="badge demo">تجريبية</span>':''}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td>
-    <td>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</td></tr>`; }).join('')}</table>`:'<p class="muted">لا توجد رحلات منشورة حالياً</p>'}</div>`;
+    const f = boardFilters();
+    const list = boardTrips();
+    const days = [];
+    for (const t of list){ const d = String(t.datetime).slice(0, 10); if (!days.length || days[days.length - 1].day !== d) days.push({ day: d, trips: [] }); days[days.length - 1].trips.push(t); }
+    const centerOpts = sel => `<option value="">كل المراكز</option>` + state.centers.filter(c => c.active).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+    return `<div class="card"><h2>🚌 لوحة الرحلات ${list.length ? `<span class="badge ok">${list.length} ${list.length === 1 ? 'رحلة' : 'رحلات'}</span>` : ''}</h2>
+    <div class="grid g2 board-filters">
+    <div><label>من</label><select id="bd-from" onchange="A.boardSet('fromId', this.value)">${centerOpts(f.fromId)}</select></div>
+    <div><label>إلى</label><select id="bd-to" onchange="A.boardSet('toId', this.value)">${centerOpts(f.toId)}</select></div>
+    <div><label>التاريخ</label><input id="bd-date" type="date" value="${esc(f.date || '')}" onchange="A.boardSet('date', this.value)"></div>
+    <div><label>عدد المقاعد</label><select id="bd-seats" onchange="A.boardSet('seats', this.value)">${Array.from({ length: seatCap() }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === (parseInt(f.seats, 10) || 1) ? 'selected' : ''}>${n} ${n === 1 ? 'مقعد' : 'مقاعد'}</option>`).join('')}</select></div>
+    </div>
+    <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.boardReset()">↺ إعادة تعيين الفلاتر</button></p>
+    ${list.length ? days.map(g => `<h3 class="board-day">${esc(boardDayLabel(g.day))}</h3>${g.trips.map(t => boardCardHtml(u, t)).join('')}`).join('')
+      : emptyStateHtml('bus', 'لا رحلات منشورة مطابقة — جرّب تعديل الفلاتر أو تصفح كل الرحلات', 'عرض كل الرحلات', "A.boardReset()")}
+    </div>`;
+  }
+
+  /* ================= v42 (Stage 10, Bundle 1 — أ2): trip details =================
+     The full pre-booking card for ONE published trip: route + date/time,
+     the driver card (photo, name, rating), the vehicle, the seat state,
+     the ITEMIZED price (the existing priceBox over the per-seat price —
+     display only; the server re-prices at booking, unchanged), the
+     owner's cancellation policy (2026-12-06: cancel at any time, no
+     fee; payment to the driver directly), and the booking action. */
+  function tripDetailsView(u){
+    const t = state.trips.find(x => x.id === ui.tripDetailId);
+    if (!t) return `<div class="card">${viewHeadHtml('تفاصيل الرحلة')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع إلى لوحة الرحلات واختر رحلة أخرى.</p><p><button class="btn-ghost" onclick="A.setTab('trips')">🚌 لوحة الرحلات</button></p></div>`;
+    const drv = state.users.find(x => x.id === t.driverId); const dv = (drv && drv.driver) || {};
+    const price = tripPricePerSeat(t);
+    const dt = String(t.datetime).replace('T', ' ');
+    return `<div class="card">${viewHeadHtml('🚌 تفاصيل الرحلة')}
+    <p style="margin-top:0"><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
+    <span class="muted">📅 ${esc(boardDayLabel(dt.slice(0, 10)))} — ${esc(dt.slice(0, 10))}</span></p>
+    ${tripDriverCard(t) || (t.driverName ? `<div class="captain"><span class="avatar">${esc((t.driverName || '؟').trim().charAt(0))}</span><div class="cinfo"><div class="cname">${esc(t.driverName)} <span class="badge ok">سائق الرحلة</span></div>
+    <div class="cmeta">${t.driverRating != null ? `★ ${t.driverRating}` : 'سائق جديد — لا تقييمات بعد'}${t.vehicleMake ? ` — 🚗 ${esc(t.vehicleMake)} — لوحة ${esc(t.vehiclePlate || '')}` : ''}</div></div></div>` : '')}
+    ${dv.vehicle ? `<p>🚗 <b>المركبة:</b> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>${dv.vehicle.year ? ` — موديل ${esc(dv.vehicle.year)}` : ''} — سعة ${esc(dv.vehicle.capacity)} مقاعد ركاب</p>` : (t.vehicleMake ? `<p>🚗 <b>المركبة:</b> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate || '')}</span>${t.vehicleYear ? ` — موديل ${esc(t.vehicleYear)}` : ''} — سعة ${esc(t.vehicleCapacity)} مقاعد ركاب</p>` : '')}
+    <p>${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats || 0} من ${t.vehicleCapacity}</span>${t.acceptsParcels ? ' <span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
+    <h3>السعر للمقعد الواحد — مفصّلاً</h3>
+    <div id="bk-pricebox">${priceBox(price)}</div>
+    <p class="muted">السعر ثابت من إدارة برق ولا يتغير بعد تأكيد الحجز. عند حجز أكثر من مقعد يُحتسب الإجمالي على شاشة التأكيد قبل الإتمام.</p>
+    <div class="notice info">↩️ <b>سياسة الإلغاء:</b> يمكنك إلغاء حجزك في أي وقت من «حجوزاتي» دون أي رسوم. الدفع للسائق مباشرة عند الصعود — نقداً أو عبر CliQ إلى حساب السائق نفسه.</div>
+    <p class="row" style="margin-bottom:0">${t.driverId !== u.id ? tripActionCell(t) : '<span class="badge">رحلتك</span>'} <button type="button" class="btn-sm btn-ghost" onclick="A.setTab('trips')">🚌 كل الرحلات</button></p>
+    </div>`;
+  }
+
+  /* ================= v42 (Stage 10, Bundle 1 — ب1): the e-ticket =================
+     One ticket per booking (IMG_0662 layout): brand + status badge,
+     route with the departure time, booking number, seats, pickup
+     point, payment method, the frozen price — and a QR code encoding
+     the ticket payload. The payload is `BARQ1.<bookingId>.<tripId>.<check>`
+     where <check> is a 2-char base-36 FNV-1a tag over
+     bookingId|tripId|passengerPhone: the driver's copy of the booking
+     (a party row, contacts revealed after acceptance) recomputes the
+     same tag, so a screenshot of SOMEONE ELSE'S ticket or a retyped
+     number does not verify. The human code (BRK-XXXXXX) is a stable
+     FNV-1a derivation of the booking id, printed beside the QR for
+     the manual-entry path. A ticket is bound to its booking only —
+     it cannot be re-used on another trip (IMG_0663). */
+  function fnv1a(str){ let h = 0x811c9dc5; const s = String(str == null ? '' : str); for (let i = 0; i < s.length; i++){ h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; }
+  function ticketCodeOf(b){ return 'BRK-' + String(100000 + (fnv1a(b && b.id) % 900000)); }
+  function ticketCheckOf(b){ return (fnv1a((b && b.id) + '|' + ((b && b.tripId) || '') + '|' + ((b && b.passengerPhone) || '')) % 1296).toString(36).toUpperCase().padStart(2, '0'); }
+  function ticketPayload(b){ return 'BARQ1.' + b.id + '.' + (b.tripId || '-') + '.' + ticketCheckOf(b); }
+  function parseTicketPayload(text){
+    const s = String(text || '').trim();
+    if (!s) return null;
+    if (s.startsWith('BARQ1.')){
+      const parts = s.split('.');
+      /* booking/trip ids may themselves contain dots in theory; the
+         check tag is always the LAST segment and the trip id the
+         second-to-last. */
+      if (parts.length < 4) return null;
+      return { bookingId: parts.slice(1, -2).join('.'), tripId: parts[parts.length - 2], check: parts[parts.length - 1] };
+    }
+    return { raw: s };
+  }
+  function ticketEligible(b){ return !!b && !!b.price_snapshot && ['assigned', 'awaiting_driver', 'accepted', 'completed'].includes(b.status); }
+  function ticketView(u){
+    const b = state.bookings.find(x => x.id === ui.ticketId);
+    if (!b || b.passengerId !== u.id || !ticketEligible(b))
+      return `<div class="card">${viewHeadHtml('🎫 تذكرة الرحلة')}<p class="muted">لا توجد تذكرة لعرضها — التذاكر تظهر لحجوزاتك المؤكدة من «حجوزاتي».</p><p><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p></div>`;
+    const dt = String(b.datetime).replace('T', ' ');
+    const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 5) : '';
+    return `<div class="card ticket-card">${viewHeadHtml('🎫 تذكرة رحلة')}
+    <div class="ticket-head"><span class="ticket-brand">برق</span><span class="badge ${b.status === 'completed' ? 'ok' : b.status === 'accepted' || b.status === 'assigned' ? 'ok' : 'warn'}">${statusAr(b.status)}</span></div>
+    <div class="ticket-route"><div><div class="ticket-time">${esc(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow">🚌 ←</div><div><div class="ticket-time">${esc(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
+    <table class="price-sum ticket-rows">
+    <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
+    <tr><td>المقاعد</td><td>${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}</td></tr>
+    <tr><td>نقطة الصعود</td><td>${pickupLabel(b)}</td></tr>
+    <tr><td>طريقة الدفع</td><td>${b.paymentMethod === 'cliq' ? 'CliQ — للسائق' : 'نقداً — للسائق'}</td></tr>
+    <tr><td>السعر</td><td>${b.price_snapshot.total} د.أ</td></tr>
+    ${b.driverId ? `<tr><td>السائق</td><td>${esc(tripDriverName({ driverId: b.driverId, driverName: b.driverName }))}</td></tr>` : ''}
+    </table>
+    <div class="ticket-qr">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}<p class="muted" style="margin:6px 0 0">امسح الرمز عند الصعود — أو أعطِ السائق رقم الحجز <b>${esc(ticketCodeOf(b))}</b></p></div>
+    <p class="muted">هذه التذكرة مرتبطة بهذا الحجز فقط ولا تصلح لرحلة أخرى. الإلغاء مجاني في أي وقت من «حجوزاتي».</p>
+    <p class="row" style="margin-bottom:0"><button class="btn-ghost" onclick="A.setTab('mybookings')">🎫 حجوزاتي</button></p>
+    </div>`;
+  }
+
+  /* ================= v42 (Stage 10, Bundle 1 — ب2): driver ticket verification =================
+     At boarding the driver verifies a ticket two ways, checking the
+     SAME payload: (a) camera scan of the QR (vendored jsQR,
+     Apache-2.0 — js/vendor/jsQR.js; loaded by index.html, used only
+     when present and the camera is granted), or (b) manual entry of
+     the payload / BRK code / booking id. Verification is LOCAL to the
+     driver's own party rows: the booking must be HIS (driverId ===
+     me), the check tag must recompute, and the result shows the
+     passenger (contacts are revealed post-acceptance by design), the
+     seats, the fare + settlement state and the booking status — plus
+     the «لم يحضر» action (driver_mark_no_show, Stage 10 s1). */
+  function findTicketBooking(u, text){
+    const p = parseTicketPayload(text);
+    if (!p) return { error: 'أدخل رمز التذكرة أو رقم الحجز أولاً' };
+    let b = null;
+    if (p.bookingId) b = state.bookings.find(x => x.id === p.bookingId || x.tableAppId === p.bookingId) || null;
+    if (!b && p.raw) b = state.bookings.find(x => x.id === p.raw || x.tableAppId === p.raw || ticketCodeOf(x) === String(p.raw).trim().toUpperCase()) || null;
+    if (!b) return { error: 'لم يتم العثور على حجز مطابق لهذا الرمز في حجوزاتك' };
+    if (b.driverId !== u.id) return { error: 'هذه التذكرة ليست من حجوزاتك — لا يمكن التحقق منها' };
+    if (p.check && p.check !== ticketCheckOf(b)) return { error: 'رمز التحقق غير مطابق — التذكرة غير صالحة لهذا الحجز' };
+    if (p.tripId && p.tripId !== '-' && b.tripId && p.tripId !== b.tripId) return { error: 'التذكرة مرتبطة برحلة مختلفة عن هذا الحجز' };
+    return { booking: b };
+  }
+  function verifyResultHtml(u){
+    const v = ui.verify; if (!v) return '';
+    if (v.error) return `<div class="notice err">⛔ ${esc(v.error)}</div>`;
+    const b = v.booking; if (!b) return '';
+    const settled = paymentSettled(b);
+    return `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>
+    <div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
+    <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'} — الاستلام: ${pickupLabel(b)}</span><br>
+    <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
+    <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br><span class="badge ${b.status === 'completed' ? 'ok' : b.status === 'no_show' ? 'bad' : 'warn'}">${statusAr(b.status)}</span></div></div>
+    <p style="margin:8px 0 0">${b.price_snapshot ? (settled ? `<span class="badge ok">الدفع: أكدتَ الاستلام ✔</span>` : `<span class="badge warn">الدفع (${b.paymentMethod === 'cliq' ? 'CliQ' : 'نقداً'}): لم تُسوَّ بعد</span>`) : ''}</p>
+    ${['assigned', 'accepted'].includes(b.status) ? `<p class="row" style="margin:8px 0 0">${ui.verifyArm === b.id
+      ? `<span>تسجيل «لم يحضر» لهذا الراكب؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button>`
+      : `<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')">🚫 لم يحضر</button>`}</p>` : ''}
+    </div>`;
+  }
+  function ticketVerifyCardHtml(u){
+    return `<div class="card"><h2>🎫 التحقق من تذكرة عند الصعود</h2>
+    <p class="muted">امسح رمز QR على تذكرة الراكب بالكاميرا، أو أدخل رمز التذكرة / رقم الحجز (BRK-…) يدوياً — التحقق يتم على حجوزاتك أنت فقط.</p>
+    <div class="row"><input id="vf-code" type="text" placeholder="رمز التذكرة أو رقم الحجز" value="${esc(ui.verifyInput || '')}" style="flex:1">
+    <button class="btn" onclick="A.verifyTicket()">تحقق</button>
+    <button class="btn-ghost" onclick="A.scanTicket()">📷 مسح بالكاميرا</button></div>
+    <div id="vf-scan"></div>
+    <div id="vf-result">${verifyResultHtml(u)}</div></div>`;
   }
 
   /* Passenger bookings as calm CARDS (UX polish round): route + price up top,
@@ -5109,7 +5406,7 @@
     ${captainCard(b)}
     ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
-    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
+    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the
@@ -5362,6 +5659,7 @@
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
     ${myBookings.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
     ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
+    ${ticketVerifyCardHtml(u)}
     ${driverTripParcelsHtml(u)}`;
   }
 
