@@ -94,6 +94,18 @@ th{color:var(--royal-dark);font-weight:700;background:var(--royal-soft)}
 main:has(.login-wrap){background:var(--royal-soft)}
 .login-wrap{max-width:430px;margin:36px auto}
 .login-wrap .card{border-radius:var(--r-lg);border-color:var(--royal-line);box-shadow:0 18px 44px rgba(16,39,94,.16);padding:24px}
+/* v48 (Stage 16): auth-card UX — the register submit used to sit flush
+   against the screen bottom and could be cut off; the wrap now reserves
+   bottom room including the iOS home-indicator safe area, so both tabs'
+   submit buttons are always fully reachable. Tabs reuse the .tabs
+   component; the password eye is a labelled text toggle (إظهار/إخفاء). */
+.login-wrap{padding-bottom:calc(28px + env(safe-area-inset-bottom))}
+.auth-tabs button{flex:1;min-height:44px;font-family:inherit;font-weight:700;font-size:14.5px}
+.pw-wrap{position:relative}
+.pw-wrap input{padding-inline-end:78px}
+.pw-eye{position:absolute;inset-inline-end:6px;top:50%;transform:translateY(-50%);min-height:36px;padding:4px 12px;border-radius:999px;background:var(--royal-soft);color:var(--royal-dark);border:1px solid var(--royal-line);font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
+.forgot-row{margin:2px 0 0}
+.forgot-link{display:inline-flex;align-items:center;min-height:44px;padding:2px 6px;font-weight:600}
 .demo-accts{background:var(--royal-soft);color:var(--text);border:1px solid var(--royal-line);border-radius:var(--radius);padding:12px 14px;font-size:13px;line-height:1.9}
 h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-size:15px;font-weight:700}
 .switch{display:flex;background:var(--royal-soft);border-radius:999px;padding:4px;gap:4px}
