@@ -57,7 +57,8 @@ update public.settings set onboarding_slides = '[
   {"title":"أماناتك تصل بأمان","text":"أرسل أمانة مع سائق معتمد وتابعها خطوة بخطوة حتى التسليم برمز تحقق خاص بك."}
 ]'::jsonb where id = 1 and onboarding_slides = '[]'::jsonb;
 
-create or replace view public.public_config
+drop view if exists public.public_config;
+create view public.public_config
   with (security_invoker = false) as
 select id, base_fare, subzone_surcharge, outside_surcharge, geo_mode,
        commission_per_passenger, commission_per_parcel, commission_collection,
