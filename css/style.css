@@ -355,7 +355,9 @@ tr.warn-limit td{background:var(--warn-bg)}
 .ticket-arrow{font-size:20px;color:var(--muted)}
 .ticket-rows{width:100%}
 .ticket-qr{text-align:center;margin:14px 0}
-.ticket-qr svg{max-width:220px;height:auto}
+.ticket-qr svg{max-width:320px;width:100%;height:auto}
+/* v57 (Stage 22): the ONE prominent ticket button on the booking card */
+.ticket-open-btn{width:100%;font-size:17px;padding:13px 12px}
 
 /* ---------- v45 (Stage 13, Bundle 3): the seat map ----------
    IMG_0647's legend: green = available, red = booked on the
