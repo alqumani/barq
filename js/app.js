@@ -5145,7 +5145,7 @@
        the approved identity (owner guidelines 2026-12-06 §7): the
        lightning-road symbol, the name برق and the approved tagline
        «وجهتك أقرب» on the black identity surface. */
-    if (ui.splash) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#111111;color:#fff"><img src="logo-original.png" alt="برق" style="width:104px;height:104px;border-radius:26px"><div style="font-size:32px;font-weight:800;line-height:1.2">برق</div><div style="font-size:16px;font-weight:700;color:#F4C430">وجهتك أقرب</div></div>`;
+    if (ui.splash) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#111111;color:#fff"><img src="logo-original.png" alt="برق" style="width:104px;height:104px;border-radius:26px"><div style="font-size:32px;font-weight:900;line-height:1.2;font-family:'Cairo','IBM Plex Sans Arabic',sans-serif">برق</div><div style="font-size:16px;font-weight:700;color:#F4C430">وجهتك أقرب</div></div>`;
     initMapSlots();
     navPush(); // v25 history: one entry per distinct view (deduped inside)
   }
