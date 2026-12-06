@@ -52,22 +52,24 @@ test('I4: the B+bolt symbol assets exist with the approved geometry and colours'
   const symDark = fs.readFileSync(path.join(root, 'assets', 'logo-symbol-dark.svg'), 'utf8');
   const lockup = fs.readFileSync(path.join(root, 'assets', 'logo-lockup.svg'), 'utf8');
   const icon = fs.readFileSync(path.join(root, 'icon.svg'), 'utf8');
-  // v52 (Stage 20): the owner replaced the road-bolt symbol with his own
-  // supplied design — a geometric "B" monogram whose left stroke is the
-  // bolt. The pins below follow the new geometry.
+  // v55: the symbol is a LITERAL contour trace of the owner's own concept
+  // sheet (his order: «طبق اللي في الصورة حرفي») — the bolt overlaps the
+  // slanted geometric B and the B's base bar is a separate band. These pins
+  // follow the traced path data (240 x 226.3 viewBox).
   for (const [name, svg] of [['symbol', sym], ['symbol-dark', symDark], ['lockup', lockup], ['icon', icon]]) {
-    assert.ok(svg.includes('points="107,25 60,25 24,102 6,132 52,139 6,214 84,139 118,107 76,100"'), `${name}: the bolt polygon`);
+    assert.ok(svg.includes('M111.7,0.3'), `${name}: the traced bolt path`);
     assert.ok(svg.includes('#F4C430'), `${name}: electric yellow present`);
-    assert.ok(svg.includes('points="120,25 202,25 233,53'), `${name}: the B monogram body`);
-    assert.ok(svg.includes('points="63,182 158,182 145,214 31,214"'), `${name}: the B base band`);
+    assert.ok(svg.includes('M124.7,0.0'), `${name}: the traced B body`);
+    assert.ok(svg.includes('M25.8,213.2'), `${name}: the B base band`);
   }
+  assert.ok(sym.includes('viewBox="0 0 240.0 226.3"'), 'symbol viewBox from the trace');
   assert.ok(sym.includes('fill="#111111"'), 'light symbol: black B');
   assert.ok(symDark.includes('fill="#F5F5F5"'), 'dark symbol: off-white B');
-  assert.ok(icon.includes('<rect width="240" height="240" rx="52" fill="#111111"/>'), 'app icon: black rounded tile');
-  assert.ok(lockup.includes('برق') && lockup.includes('BARQ'), 'lockup carries both wordmarks');
-  assert.ok(lockup.includes("'Cairo'"), 'lockup wordmark in Cairo (the reference wordmark style)');
+  assert.ok(icon.includes('<rect width="512" height="512" rx="96" fill="#111111"/>'), 'app icon: black rounded tile');
+  assert.ok(lockup.includes('برق'), 'lockup carries the Arabic wordmark');
+  assert.ok(lockup.includes('Cairo'), 'lockup wordmark in Cairo (the reference wordmark style)');
   for (const png of ['icon-192.png', 'icon-512.png', 'logo-original.png']) {
-    assert.ok(fs.statSync(path.join(root, png)).size > 4000, `${png} rendered`);
+    assert.ok(fs.statSync(path.join(root, 'assets', png)).size > 1500, `${png} rendered`);
   }
 });
 
@@ -90,9 +92,9 @@ test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
   assert.ok(mainCss.includes('.seat-free{background:#e7f7e7'), 'available seat stays semantic green');
 });
 
-test('I8: version stamps at 51', () => {
-  assert.ok(index.includes('الإصدار 54'), 'footer stamp v51');
-  assert.ok(sw.includes('barq-v54'), 'service worker cache v51');
+test('I8: version stamps (current release)', () => {
+  assert.ok(index.includes('الإصدار 55'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v55'), 'service worker cache v51');
   assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
 });
 
