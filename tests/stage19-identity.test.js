@@ -91,8 +91,8 @@ test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
 });
 
 test('I8: version stamps at 51', () => {
-  assert.ok(index.includes('الإصدار 52'), 'footer stamp v51');
-  assert.ok(sw.includes('barq-v52'), 'service worker cache v51');
+  assert.ok(index.includes('الإصدار 53'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v53'), 'service worker cache v51');
   assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
 });
 
@@ -100,6 +100,6 @@ test('I9: admin shell unified with the identity (Stage 20, owner order)', () => 
   const dash = css.split(marker)[1];
   assert.ok(dash.includes('--head:#111111'), 'admin header black');
   assert.ok(dash.includes('--brand-soft:#FBF3D3'), 'admin tint is the identity tint');
-  assert.ok(dash.includes('background:#F4C430'), 'admin logo tile electric yellow');
+  assert.ok(dash.includes('.bqdash .logo img{width:27px'), 'admin logo tile carries the owner mark image'); // v53
   assert.ok(!dash.includes('#2a4fd0') && !dash.includes('#7f9bff'), 'mockup blues retired');
 });
