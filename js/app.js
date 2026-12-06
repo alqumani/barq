@@ -1933,6 +1933,7 @@
      path: they validate an image data URL of a sane size, then store it. */
   const MAX_IMAGE_DATA_LEN = 2000000; // ~1.5MB of base64 — keeps the synced state blob sane
   const PROFILE_PHOTO_MAX_LEN = 270000; // ~200KB of image stored as base64 (v25 profile photo cap)
+  const FAVORITES_MAX = 10; // v24 cap for favourite addresses — the declaration was lost in a later shell rewrite, which made favoritesView throw and the «العناوين المفضلة» screen dead (Stage 21 campaign finding F7, restored v56)
   function validImageData(v){ return typeof v==='string' && v.startsWith('data:image/') && v.length<=MAX_IMAGE_DATA_LEN; }
   let pendingUploads = {}; // driver-application uploads, consumed by applyDriver
   function storeParcelPhoto(url, name){
@@ -5648,7 +5649,7 @@
     <div class="bk-head"><div><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
     <span class="muted">📅 ${esc(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br>🚗 ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}${(t.stops&&t.stops.length)?`<br>📍 يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
     <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
-    <p style="margin:8px 0 0">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span>${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
+    <p style="margin:8px 0 0">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
     <p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
   }
   /* ================= v26: booking card + location sheet + results =================
@@ -5921,7 +5922,7 @@
     <div class="bk-head"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span> <span class="badge ${label === 'مطابقة تماماً' ? 'ok' : 'warn'}">${label}</span><br>
     <span class="muted">🕐 ${esc(String(t.datetime).replace('T', ' '))} — ${esc(tripDriverName(t))}${dv.rating ? ` — ★ ${dv.rating}` : ''}${dv.vehicle ? `<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>` : ''}</span></div>
     <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
-    <p style="margin:8px 0 0"><span class="badge ${left > 0 ? 'ok' : 'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats || 0} من ${t.vehicleCapacity}</span> ${tripViable(t) ? '<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>' : '<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels ? '<br><span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
+    <p style="margin:8px 0 0"><span class="badge ${left > 0 ? 'ok' : 'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats || 0} من ${(t.bookedSeats || 0) + (t.availableSeats || 0)}</span> ${tripViable(t) ? '<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>' : '<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels ? '<br><span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
     <p class="row" style="margin-bottom:0">${tripActionCell(t)}</p></div>`;
   }
   function resultsView(u){
@@ -6280,7 +6281,7 @@
     ${tripDriverCard(t) || (t.driverName ? `<div class="captain"><span class="avatar">${esc((t.driverName || '؟').trim().charAt(0))}</span><div class="cinfo"><div class="cname">${esc(t.driverName)} <span class="badge ok">سائق الرحلة</span></div>
     <div class="cmeta">${t.driverRating != null ? `★ ${t.driverRating}` : 'سائق جديد — لا تقييمات بعد'}${t.vehicleMake ? ` — 🚗 ${esc(t.vehicleMake)} — لوحة ${esc(t.vehiclePlate || '')}` : ''}</div></div></div>` : '')}
     ${dv.vehicle ? `<p>🚗 <b>المركبة:</b> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>${dv.vehicle.year ? ` — موديل ${esc(dv.vehicle.year)}` : ''} — سعة ${esc(dv.vehicle.capacity)} مقاعد ركاب</p>` : (t.vehicleMake ? `<p>🚗 <b>المركبة:</b> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate || '')}</span>${t.vehicleYear ? ` — موديل ${esc(t.vehicleYear)}` : ''} — سعة ${esc(t.vehicleCapacity)} مقاعد ركاب</p>` : '')}
-    <p>${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats || 0} من ${t.vehicleCapacity}</span>${t.acceptsParcels ? ' <span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
+    <p>${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats || 0} من ${(t.bookedSeats || 0) + (t.availableSeats || 0)}</span>${t.acceptsParcels ? ' <span class="badge ok">📦 يقبل أمانات</span>' : ''}</p>
     <h3>السعر للمقعد الواحد — مفصّلاً</h3>
     <div id="bk-pricebox">${priceBox(price)}</div>
     <p class="muted">السعر ثابت من إدارة برق ولا يتغير بعد تأكيد الحجز. عند حجز أكثر من مقعد يُحتسب الإجمالي على شاشة التأكيد قبل الإتمام.</p>
