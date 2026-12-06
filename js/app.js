@@ -2545,6 +2545,22 @@
     openTrip(id){ ui.tripDetailId = id; ui.tab = 'tripdetails'; render(); },
     /* v42 (Stage 10, ب1): open one booking's e-ticket. */
     openTicket(id){ ui.ticketId = id; ui.tab = 'ticket'; render(); },
+    async assistantSend(){
+      const st = assistantState(); if (st.busy) return;
+      const inp = document.getElementById('as-input');
+      const text = String((inp && inp.value) || '').trim(); if (!text) return;
+      st.msgs.push({ role: 'user', content: text }); st.busy = true; render();
+      const fail = msg => { st.msgs.push({ role: 'assistant', content: msg }); st.busy = false; render(); };
+      try {
+        await authEnsureFresh();
+        const r = await fetch(CFG.supabaseUrl + '/functions/v1/barq-assistant', { method: 'POST', headers: sbHeaders(), body: JSON.stringify({ messages: st.msgs.slice(-10) }) });
+        const data = await r.json().catch(() => ({}));
+        if (r.ok && data.reply) { st.msgs.push({ role: 'assistant', content: String(data.reply) }); st.busy = false; render(); }
+        else if (data.error === 'assistant_disabled') fail('المساعد الذكي غير مفعّل بعد — سيتوفر قريباً. حتى ذلك الحين جرّب لوحة الرحلات أو «احجز بالمحادثة».');
+        else if (data.error === 'rate_limited') fail('وصلت حد استخدام المساعد لهذا اليوم — جرّب غداً، أو أكمل من لوحة الرحلات مباشرة.');
+        else fail('صارت مشكلة مؤقتة عند المساعد. جرّب مرة أخرى بعد لحظات.');
+      } catch(e){ fail('تعذر الاتصال بالمساعد. تحقق من الإنترنت وجرّب مجدداً.'); }
+    },
     /* v42 (Stage 10, ب2): ticket verification (manual entry path — the
        camera path in scanTicket lands here too, with the decoded text). */
     verifyArm(id){ ui.verifyArm = id; render(); },
@@ -5458,9 +5474,9 @@
      manual راكب/سائق toggle any more — render() derives ui.mode from the
      logged-in account (approved driver → driver shell, otherwise passenger
      shell). Views opened from «القائمة» highlight the «القائمة» tab. */
-  const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','driver','support','privacy','terms'];
+  const PASS_MENU_TABS = ['menu','profile','points','favorites','parcels','notifs','assistant','driver','support','privacy','terms'];
   const PASS_TABS = ['home','trips','mybookings','chat','results','confirm','request','track','tripdetails','ticket'].concat(PASS_MENU_TABS);
-  const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','support','privacy','terms'];
+  const DRV_MENU_TABS = ['menu','profile','dues','driverprofile','favorites','notifs','assistant','support','privacy','terms'];
   const DRV_TABS = ['driver','trips','mytrips','book','parcels','mybookings','results','confirm','request','track','tripdetails','ticket'].concat(DRV_MENU_TABS);
 
   function userShell(u){
@@ -5503,6 +5519,7 @@
     else if (ui.tab==='menu') body=menuView(u);
     else if (ui.tab==='profile') body=profileView(u);
     else if (ui.tab==='points') body=pointsView(u);
+    else if (ui.tab==='assistant') body=assistantView(u);
     else if (ui.tab==='favorites') body=favoritesView(u);
     else if (ui.tab==='book') body=bookView(u);
     else if (ui.tab==='dues') body=driverDuesView(u);
@@ -5546,6 +5563,7 @@
     ${menuRow(ic('box'),'أماناتي',"A.setTab('parcels')")}
     ${menuRow(ic('bell'),'الإشعارات',"A.setTab('notifs')",notifTail)}
     <h3 class="menu-sec">خدمات</h3>
+    ${menuRow(ic('chat'),'مساعد برق الذكي',"A.setTab('assistant')")}
     ${menuRow(ic('car'),'التقديم كسائق',"A.setTab('driver')")}
     <h3 class="menu-sec">الدعم</h3>
     ${menuRow(ic('help'),'الدعم والمساعدة',"A.setTab('support')")}
@@ -5598,6 +5616,25 @@
   /* Points screen (v24): the v23 points card, reachable on its own from
      «القائمة» → «نقاطي» (it also still tops «حجوزاتي» as before). */
   function pointsView(u){ return pointsCardHtml(u); }
+
+  /* ---------- Stage 23: BARQ assistant (Gemini via Edge Function) ----------
+     The browser holds NO model key: it posts the conversation turns with
+     the user's own JWT to the barq-assistant Edge Function, which alone
+     holds the secret. The assistant never books or quotes from itself —
+     the function enforces that server-side. */
+  function assistantState(){ if (!ui.assistant) ui.assistant = { msgs: [], busy: false }; return ui.assistant; }
+  function assistantView(u){
+    const st = assistantState();
+    const bubbles = st.msgs.length ? st.msgs.map(m => m.role === 'user'
+      ? `<div class="as-row me"><div class="as-bubble me">${esc(m.content)}</div></div>`
+      : `<div class="as-row"><div class="as-bubble bot">${esc(m.content)}</div></div>`).join('')
+      : `<div class="as-row"><div class="as-bubble bot">أهلاً ${esc(u.name)} 👋 أنا مساعد برق. اسألني مثلاً: «شو في رحلات من المفرق لعمّان بكرة؟» أو «شو حالة حجوزاتي؟» أو «كيف بدفع للسائق؟»</div></div>`;
+    return `<div class="card"><h2>🤖 مساعد برق</h2>
+    <p class="muted">أجيبك من بيانات برق الحقيقية (الرحلات المنشورة والأسعار الثابتة وحجوزاتك). لا أستطيع إنشاء حجز بنفسي — أرشدك للخطوات داخل التطبيق.</p>
+    <div class="as-msgs">${bubbles}${st.busy ? '<div class="as-row"><div class="as-bubble bot">…جارٍ التفكير</div></div>' : ''}</div>
+    <div class="as-compose"><input id="as-input" placeholder="اكتب سؤالك هنا…" ${st.busy ? 'disabled' : ''}><button class="btn" onclick="A.assistantSend()" ${st.busy ? 'disabled' : ''}>إرسال</button></div>
+    </div>`;
+  }
 
   /* Favourite addresses (v24): add form + saved list. Each favourite can be
      used as the booking pickup address (A.useFavorite — text field only) or
@@ -5789,6 +5826,7 @@
     <div class="tile" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>📦 أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="tile-visual">💬</span><b>💬 احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
     <div class="tile" role="button" tabindex="0" onclick="A.setTab('request')"><span class="tile-visual">🚗</span><b>🚗 اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
+    <div class="tile" role="button" tabindex="0" onclick="A.setTab('assistant')"><span class="tile-visual">🤖</span><b>🤖 مساعد برق</b><span>اسألني عن الرحلات والأسعار وحجوزاتك — أجيبك من بيانات برق الحقيقية</span></div>
     </div>`;
   }
 
