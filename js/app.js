@@ -1,4 +1,14 @@
 /* BARQ app — unified Passenger/Driver PWA + Admin.
+   v39 (Stage 7 — audit H1 + H2): the parcel codes no longer ride the
+   parcels row. The legacy delivery_code mirror column is dropped
+   server-side (backend/stage7 s4); both codes are read from the
+   parcel_codes table (sender + admin RLS), so a driver-side parcel
+   never carries a code, while the sender keeps both codes after a
+   reload. award_points is no longer a mint: the only self-service
+   award is the caller's own welcome award, with amount and reference
+   forced server-side (Stage 7 s3). Three blob-era handler tails
+   (submitComplaint / declareDuesPaid / resolveComplaint) now end in
+   connFail() like every other handler.
    v38 (Foundation Stage 6 — audit §14): THE BLOB IS RETIRED. There is
    no app_state sync, no localStorage state and no seed-on-boot: every
    read comes from the relational tables (reference data — Stage 2,
@@ -209,7 +219,7 @@
      adoption) is DELETED: the functions are dropped server-side in
      backend/stage6 s5 and nothing in this file calls them. What
      remains is the Auth session (below) plus the table loaders and
-     RPC seams the handlers use. CFG.appStateId is unused from v38. */
+     RPC seams the handlers use. */
   const CFG = window.BARQ_CONFIG || null;
   let pollTimer = null; // table-refresh interval (bootSync)
 
@@ -336,7 +346,7 @@
        itself: on ANY failure tripsMoney stays unloaded and the app behaves
        exactly as v35 (blob trips/money). byUuid maps the table PKs to rows
        so the overlay can resolve server-side references. */
-    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, _promise:null },
+    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, parcelCodes:[], codesByParcel:{}, _promise:null },
     /* v37 (Stage 5): complaints / notifications / audit rows. Same
        load-or-fallback contract as tripsMoney: on ANY failure the store
        stays unloaded and the app behaves exactly as v36 (blob-only
@@ -769,6 +779,13 @@
       paymentPassengerMarkedAt:row.payment_passenger_marked_at||null, paymentDriverConfirmedAt:row.payment_driver_confirmed_at||null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToParcel(row){
+    /* v39 (Stage 7, audit H1): both proof codes come ONLY from the
+       parcel_codes rows this caller may read (sender + admin per RLS),
+       indexed by parcel uuid — never from the parcels row, whose
+       delivery_code mirror column is dropped server-side. A driver
+       loading his assigned parcels gets no codes rows for them, so his
+       parcel objects carry no codes at all. */
+    const codes = (REF.tripsMoney && REF.tripsMoney.codesByParcel) ? REF.tripsMoney.codesByParcel[row.id] : null;
     const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
       senderId:tmUserAppId(row.sender_id), driverId:tmUserAppId(row.driver_id),
       fromId:row.from_center, toId:row.to_center, pickupZoneId:row.pickup_zone_id||null, deliveryZoneId:row.delivery_zone_id||null,
@@ -776,7 +793,8 @@
       pickupLocality:row.pickup_locality||null, deliveryLocality:row.delivery_locality||null,
       size:row.size, weightKg:row.weight_kg, description:row.description, category:row.category||'طرد عام',
       recipientName:row.recipient_name, recipientPhone:row.recipient_phone, status:row.status,
-      deliveryCode:row.delivery_code||null, pickupProof:row.pickup_proof||null, deliveryProof:row.delivery_proof||null,
+      deliveryCode: codes ? (codes.delivery_code||null) : null, proofCode: codes ? (codes.pickup_code||null) : null,
+      pickupProof:row.pickup_proof||null, deliveryProof:row.delivery_proof||null,
       price_snapshot:row.price_snapshot||null, senderName:row.sender_name||null,
       rejectReason:row.reject_reason||null, rejectedBy:row.rejected_by||null, rejectedAt:row.rejected_at||null,
       photoName:row.photo_name||'' }; hideClientKey(o, row.client_key); return o;
@@ -865,11 +883,14 @@
          overwritten is REMOVED and the table status wins (same
          offline/partial-cutover edge as the cancel guard above). */
       p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt;
-      /* The delivery-code mirror is display-only for the sender; the
-         pickup code is NEVER copied from a table row (it lives in the
-         proof-code table the app never reads) and the blob proofCode is
-         never overwritten by the overlay. */
-      if (conv.deliveryCode && !p.deliveryCode) p.deliveryCode = conv.deliveryCode;
+      /* v39 (Stage 7, audit H1): both codes are copied from the
+         converted row, which took them from parcel_codes — the codes
+         table is authoritative (an admin reissue replaces both on the
+         next load), and a caller with no codes row for this parcel
+         (the assigned driver) converts with null codes, so the merge
+         can never hand him one. */
+      if (conv.deliveryCode) p.deliveryCode = conv.deliveryCode;
+      if (conv.proofCode) p.proofCode = conv.proofCode;
       if (conv.pickupProof) p.pickupProof = conv.pickupProof;
       if (conv.deliveryProof) p.deliveryProof = conv.deliveryProof;
       if (conv.price_snapshot) p.price_snapshot = conv.price_snapshot;
@@ -907,13 +928,21 @@
       sbRest('GET', 'parcels?select=*'),
       sbRest('GET', 'commissions?select=*'),
       sbRest('GET', 'payments?select=*'),
-      sbRest('GET', 'published_trips?select=*')
-    ]).then(([trips, bookings, parcels, commissions, payments, board]) => {
+      sbRest('GET', 'published_trips?select=*'),
+      sbRest('GET', 'parcel_codes?select=*').catch(() => null)
+    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes]) => {
       if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
         throw new Error('trips-money empty');
       REF.tripsMoney.trips = trips || []; REF.tripsMoney.bookings = bookings || [];
       REF.tripsMoney.parcels = parcels || []; REF.tripsMoney.commissions = commissions || [];
       REF.tripsMoney.payments = payments || []; REF.tripsMoney.board = board || [];
+      /* v39 (Stage 7): the codes rows the caller may read (sender +
+         admin per RLS), indexed by parcel uuid for tmRowToParcel. A
+         non-array answer degrades to "no codes visible", never to a
+         failed load — the codes are a display overlay on the parcels. */
+      REF.tripsMoney.parcelCodes = Array.isArray(parcelCodes) ? parcelCodes : [];
+      REF.tripsMoney.codesByParcel = {};
+      REF.tripsMoney.parcelCodes.forEach(c => { if (c && c.parcel_id) REF.tripsMoney.codesByParcel[c.parcel_id] = c; });
       REF.tripsMoney.byUuid = { trips:{}, bookings:{}, parcels:{} };
       trips.forEach(r => { if (r.id) REF.tripsMoney.byUuid.trips[r.id] = r; });
       bookings.forEach(r => { if (r.id) REF.tripsMoney.byUuid.bookings[r.id] = r; });
@@ -1388,7 +1417,7 @@
      booking accepted / completed / no-driver (→ passenger), parcel claimed /
      picked up / delivered (→ sender), driver approved or rejected (→ driver),
      dues confirmed by admin (→ driver). Stored newest-first in state.notifications
-     and mirrored by the `notifications` table in backend/schema.sql. */
+     and mirrored by the `notifications` table (Stage 5). */
   function notify(userId, text){ if (!userId) return; if (!Array.isArray(state.notifications)) state.notifications = [];
     state.notifications.unshift({ id:uid('notification'), userId, text, at:nowISO(), read:false }); }
   function unreadNotifs(u){ return u ? (state.notifications||[]).filter(n=>n.userId===u.id && !n.read).length : 0; }
@@ -2880,7 +2909,10 @@
           fallback: connFail });
         return;
       }
-      finish(null); },
+      /* v39 (Stage 7): was finish(null) — a blob-era local-only write.
+         Tables-not-loaded now fails honestly via connFail(), like
+         every other handler. */
+      connFail(); },
     toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; idPatchDriverProfile(u.id, { accepting: u.driver.accepting }); save(); render(); },
     /* v32 (audit F2/D14): renewal is a DECLARATION, not a self-grant.
        Pre-v32 one click recorded a paid month as 'received' — no money, no
@@ -3228,7 +3260,10 @@
           fallback: connFail });
         return;
       }
-      finish(null);
+      /* v39 (Stage 7): was finish(null) — a blob-era local-only write.
+         Tables-not-loaded now fails honestly via connFail(), like
+         every other handler. */
+      connFail();
     },
 
     /* ---------- Admin ---------- */
@@ -3594,7 +3629,10 @@
           fallback: connFail });
         return;
       }
-      finish(null);
+      /* v39 (Stage 7): was finish(null) — a blob-era local-only write.
+         Tables-not-loaded now fails honestly via connFail(), like
+         every other handler. */
+      connFail();
     },
     /* Violations handling (feature audit item 19): admin suspends / reactivates any
        non-admin account. A suspended driver receives NO new requests (dispatch pool
