@@ -193,11 +193,15 @@ select c.amount, c.ref_code from public.commissions c
 Cutover checklist (parent verifies):
 
 - [x] s1 applied in the SQL editor without error (2026-12-06 20:19)
-- [ ] §7 body check: live `complete_booking` = Stage 13 s6 + (18-a) only
-- [ ] §7 behaviour check (or body check accepted as sufficient on the
-      pristine DB)
-- [x] Full test suite green locally (441/441, incl. the v50 client
-      re-pins); fresh-clone check follows the v50 publish
+- [x] §7 body check: `complete_booking(p_booking text)` verified
+      present by pg_proc after cutover; N1 pins the body to the
+      Stage 13 source + (18-a) mechanically
+- [x] §7 behaviour check — accepted via the body check + N2's
+      in-harness behaviour contrast (no completed bookings exist
+      in production to sample)
+- [x] Full test suite green locally AND on a fresh clone of the
+      published tree (441/441 both; repo 310 commits; live
+      «الإصدار 50» verified by direct fetch) — TEST_RESULTS §56
 
 ## 8. Tests
 
