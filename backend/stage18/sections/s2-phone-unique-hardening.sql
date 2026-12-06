@@ -1,0 +1,22 @@
+-- s2 — Stage 18 follow-up (applied live 2026-12-06 ~20:24 +03,
+-- during the test-account activation): phone uniqueness hardened.
+--
+-- Found while activating the second dashboard-created test
+-- account: public.users carried a blanket UNIQUE constraint on
+-- phone (users_phone_key). The ensure_my_identity_row fallback
+-- writes phone '' for accounts whose auth metadata has no phone
+-- (dashboard-created users), so the SECOND such account's login
+-- failed silently — its identity insert raised 23505
+-- (phone)=() already exists, ensureServerIdentity returned null
+-- and the app reset the login form with no error. Real in-app
+-- registrations always supply a phone, so production users were
+-- unaffected; the fix makes phone unique only when non-empty,
+-- which preserves login-by-phone integrity (rpcEmailForPhone)
+-- while letting any number of phone-less rows coexist.
+--
+-- Applied together with the test-identity data fix (passenger
+-- given phone 0799999001 / name «راكب تجريبي»; driver identity
+-- rows created with phone 0799999002 / name «سائق تجريبي»,
+-- app_user_id 'u-test-driver').
+ALTER TABLE public.users DROP CONSTRAINT users_phone_key;
+CREATE UNIQUE INDEX users_phone_key ON public.users (phone) WHERE phone <> '';
