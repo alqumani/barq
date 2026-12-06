@@ -74,9 +74,9 @@ test('A2: duplicated branding — in-card hero gone; the top bar still carries l
   assert.ok(!LV.includes('brand-hero'), 'no brand-hero in loginView');
   assert.ok(!app.includes('brand-hero'), 'brand-hero markup gone from app.js');
   assert.ok(!LV.includes('logo-original.png'), 'no second logo image inside the auth card');
-  assert.ok(!LV.includes('من مكانك إلى وجهتك بسرعة وسهولة.'), 'tagline not duplicated inside the card');
+  assert.ok(!LV.includes('وجهتك أقرب'), 'tagline not duplicated inside the card'); // v51: approved tagline per the 2026-12-06 identity guidelines (was the retired long sentence)
   assert.ok(index.includes('<div class="logo"><img src="logo-original.png"'), 'top bar logo intact');
-  assert.ok(index.includes('<small>من مكانك إلى وجهتك بسرعة وسهولة.</small>'), 'top bar tagline intact, exact text');
+  assert.ok(index.includes('<small>وجهتك أقرب</small>'), 'top bar tagline intact, exact text'); // v51: approved tagline
 });
 
 test('A3: bottom cut-off — the login wrap reserves safe-area bottom padding; both submits present', () => {
@@ -170,8 +170,8 @@ test('A9: the four auth actions are byte-identical to v47 (sha256 body pins); fi
     'login password keeps its loginFieldEdit hook');
 });
 
-test('A10: version pins — footer 50, cache barq-v50, config header Stage 16', () => {
-  assert.ok(index.includes('برق — الإصدار 50'), 'footer stamp «الإصدار 50»');
-  assert.ok(sw.includes("const CACHE = 'barq-v50'"), 'service worker cache barq-v50');
+test('A10: version pins — footer 50, cache barq-v51, config header Stage 16', () => {
+  assert.ok(index.includes('برق — الإصدار 51'), 'footer stamp «الإصدار 51»');
+  assert.ok(sw.includes("const CACHE = 'barq-v51'"), 'service worker cache barq-v51');
   assert.ok(config.includes('STAGE 16 (v48'), 'config header carries the Stage 16 block');
 });

@@ -1,0 +1,97 @@
+/* Stage 19 (v51) — the owner's Brand Identity Guidelines applied
+   (Barq_Brand_Identity_Guidelines_for_Muse.docx, 2026-12-06).
+   The identity: electric yellow #F4C430 + black #111111 + off-white
+   #F5F5F5; the lightning bolt and the road are ONE symbol; the approved
+   tagline is «وجهتك أقرب» (pinned in tagline.test.js). Yellow is an
+   accent for primary actions and interaction points — never a flood
+   colour and never small text on white (guidelines §4), so small
+   brand-coloured text uses the accessible dark-amber derivative.
+   The admin shell (.bqdash) keeps the owner's own dashboard design
+   (Stage 17) in this stage — pinned as a deliberate exclusion (I9). */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const root = path.join(__dirname, '..');
+const css = fs.readFileSync(path.join(root, 'css', 'style.css'), 'utf8');
+const marker = '/* ===== Stage 17: admin dashboard (owner mockup) =====';
+const mainCss = css.split(marker)[0];
+const index = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+const app = fs.readFileSync(path.join(root, 'js', 'app.js'), 'utf8');
+const manifest = fs.readFileSync(path.join(root, 'manifest.json'), 'utf8');
+const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
+
+test('I1: identity tokens live in :root; the old royal palette is gone from the main shell', () => {
+  assert.ok(mainCss.includes('--brand:#F4C430'), 'electric yellow token');
+  assert.ok(mainCss.includes('--ink:#111111'), 'black token');
+  assert.ok(mainCss.includes('--bg:#F5F5F5'), 'off-white background token');
+  assert.ok(mainCss.includes('--brand-text:#7C5E00'), 'accessible text derivative token');
+  for (const hex of ['#1d4ed8', '#1740b4', '#10275e', '#e9effd', '#c7d6fa', '#f4f7fe', '#d3e0fd']) {
+    assert.ok(!mainCss.includes(hex), `old royal hex ${hex} gone from the main shell`);
+  }
+  assert.ok(!mainCss.includes('--royal:'), 'royal token definitions removed');
+});
+
+test('I2: primary actions are electric yellow with black text (guidelines §6)', () => {
+  assert.ok(mainCss.includes('.btn{background:var(--brand);color:var(--ink)'), 'primary button yellow/black');
+  assert.ok(mainCss.includes('.btn-cta{'), 'booking CTA component present');
+  assert.ok(mainCss.includes('.tabs button.active{background:var(--brand);color:var(--ink)'), 'active tab yellow/black');
+  assert.ok(mainCss.includes('.fchip.active{background:var(--brand);color:var(--ink)'), 'active filter chip yellow/black');
+});
+
+test('I3: dark identity surfaces — header, hero and auth backdrop are black', () => {
+  assert.ok(mainCss.includes('header.top{background:var(--ink)'), 'header black');
+  assert.ok(mainCss.includes('.hero{background:var(--ink)'), 'hero black');
+  assert.ok(mainCss.includes('main:has(.login-wrap){background:var(--ink)}'), 'auth backdrop black');
+  assert.ok(mainCss.includes('.logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}'), 'header tagline in yellow on black');
+});
+
+test('I4: the lightning-road symbol assets exist with the approved geometry and colours', () => {
+  const sym = fs.readFileSync(path.join(root, 'assets', 'logo-symbol.svg'), 'utf8');
+  const symDark = fs.readFileSync(path.join(root, 'assets', 'logo-symbol-dark.svg'), 'utf8');
+  const lockup = fs.readFileSync(path.join(root, 'assets', 'logo-lockup.svg'), 'utf8');
+  const icon = fs.readFileSync(path.join(root, 'icon.svg'), 'utf8');
+  for (const [name, svg] of [['symbol', sym], ['symbol-dark', symDark], ['lockup', lockup], ['icon', icon]]) {
+    assert.ok(svg.includes('points="168,14 118,104 146,104 122,196 192,88 160,88"'), `${name}: the bolt polygon`);
+    assert.ok(svg.includes('#F4C430'), `${name}: electric yellow present`);
+    assert.ok(svg.includes('stroke-dasharray="17 13"'), `${name}: the road centre line is part of the mark`);
+  }
+  assert.ok(sym.includes('<path fill="#111111"'), 'light symbol: black road');
+  assert.ok(symDark.includes('<path fill="#F5F5F5"'), 'dark symbol: off-white road');
+  assert.ok(icon.includes('<rect width="240" height="240" rx="52" fill="#111111"/>'), 'app icon: black rounded tile');
+  assert.ok(lockup.includes('برق') && lockup.includes('BARQ'), 'lockup carries both wordmarks');
+  for (const png of ['icon-192.png', 'icon-512.png', 'logo-original.png']) {
+    assert.ok(fs.statSync(path.join(root, png)).size > 4000, `${png} rendered`);
+  }
+});
+
+test('I5: PWA chrome follows the identity (black splash/theme)', () => {
+  assert.ok(manifest.includes('"theme_color":"#111111"'), 'manifest theme black');
+  assert.ok(manifest.includes('"background_color":"#111111"'), 'manifest splash background black');
+  assert.ok(index.includes('<meta name="theme-color" content="#111111">'), 'theme-color meta black');
+});
+
+test('I6: no retired blue remains in the app code or the canvas report', () => {
+  for (const hex of ['#1d4ed8', '#1740b4', '#10275e', '#2563eb']) {
+    assert.ok(!app.includes(hex), `app.js free of ${hex}`);
+    assert.ok(!index.includes(hex), `index.html free of ${hex}`);
+  }
+  assert.ok(app.includes("ctx.strokeStyle = '#F4C430'"), 'report header rule in electric yellow');
+});
+
+test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
+  assert.ok(mainCss.includes('.seat-sel{background:var(--brand);border-color:var(--ink);color:var(--ink)}'), 'selected seat yellow');
+  assert.ok(mainCss.includes('.seat-free{background:#e7f7e7'), 'available seat stays semantic green');
+});
+
+test('I8: version stamps at 51', () => {
+  assert.ok(index.includes('الإصدار 51'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v51'), 'service worker cache v51');
+  assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
+});
+
+test('I9: deliberate exclusion — the admin shell keeps the owner mockup palette this stage', () => {
+  const dash = css.split(marker)[1];
+  assert.ok(dash.includes('--brand:#2a4fd0'), 'admin palette untouched (owner ruling pending)');
+});
