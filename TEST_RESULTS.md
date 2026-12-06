@@ -1423,3 +1423,28 @@ change (guidelines §11/§12 preserve all functions and business rules).
   c42bc4e (assets), 846863a (tests) — repo 317 commits. Live verified
   by direct fetch: «الإصدار 51», `--brand:#F4C430` in the served CSS,
   the symbol SVG served under assets/.
+
+## §58 — Stage 20 (v52): admin unified + the owner's logo (2026-12-06)
+
+Two owner decisions in one release. (1) 22:01, by option tap:
+«وحّد ألوان لوحة الإدارة مع الهوية الجديدة» — the .bqdash shell keeps
+the Stage 17 structure; its variables moved to the identity (light:
+--head/--brand #111111, --brand-soft #FBF3D3, bg #F5F5F5; dark:
+--brand #F4C430 on #111111; header logo tile yellow with black bolt).
+D7 pins updated; Stage 19's I9 reversed to pin the unification.
+(2) 22:02: Amad supplied his own logo design (geometric "B"
+monogram, its left stroke the yellow bolt; «برق» in a heavy
+geometric Arabic style) and ordered it used as-is. The mark was
+redrawn as clean vector from his reference image (silhouette-
+measured, two render iterations) and replaced the Stage 19 road
+symbol in all assets (logo-symbol/-dark/lockup SVGs, icon.svg,
+icon-192/512, logo-original). «برق» now renders in Cairo Black
+(header .logo, splash, lockup); Cairo 700;900 added to the fonts
+link. Standing note: the designer's original vector files, once
+delivered, replace the redraw 1:1.
+- **Tests:** 451/451 locally AND on a fresh clone.
+- **Publish:** 6 commits — 1ecac3e (root), 1a5b64b (css), 5b1cf3c
+  (js), 7080c9d (assets), 43707df (tests), d019b12 (stage20
+  contract) — repo 325 commits. Live verified by direct fetch:
+  «الإصدار 52», the new bolt polygon in the served symbol SVG,
+  `--head:#111111` in the served CSS.
