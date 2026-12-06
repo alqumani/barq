@@ -430,7 +430,8 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .iconbtn:hover{background:rgba(255,255,255,.24)}
 .bqdash .top :focus-visible{outline-color:#fff}
 .bqdash .brand{display:flex;align-items:center;gap:10px;min-width:0}
-.bqdash .logo{width:38px;height:38px;border-radius:11px;background:#F4C430;display:grid;place-items:center;color:#111111;border:1px solid rgba(255,255,255,.28)}
+.bqdash .logo{width:38px;height:38px;border-radius:11px;background:#ffffff;display:grid;place-items:center;color:#111111;border:1px solid rgba(255,255,255,.28)} /* v53: white tile carrying the owner's B+bolt mark (black B + yellow bolt both read on white) */
+.bqdash .logo img{width:27px;height:27px;display:block}
 .bqdash .logo svg{width:20px;height:20px;fill:currentColor;stroke:none}
 .bqdash .brand b{font-family:var(--num);font-size:20px;letter-spacing:.04em;line-height:1}
 .bqdash .brand span{font-size:20px;font-weight:700;line-height:1}
