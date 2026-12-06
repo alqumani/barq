@@ -1202,3 +1202,65 @@
 - تحقق قاعدة البيانات: استعلام حالة بقراءة فقط: reject_server_side=true، users_guard_warnings=true، driver_doc_triggers=2، points_insert_policy_left=0، bucket_limit=5242880، pool_view_exists=1، prohibited_terms_count=9، users=1.
 - التحقق الحي (REST بحسابات اختبار مؤقتة: راكب + سائقان معتمدان، حُذفت كلها بعد الاختبار وعاد الإنتاج نظيفاً users=1 وكل الجداول 0): H2 — منح ذاتي بقيمة 1,000,000 نزل +10 (قيمة welcome_points المفروضة) مرة واحدة، التكرار بمرجع مختلف awarded=false، منح رحلة ذاتي 400 «only the welcome award is self-service»، منح لغيره 400، سجل points_log صف واحد والرصيد 10 — وهذا نفسه إثبات M8 الحي: دالة SECURITY DEFINER حدّثت points_balance بنجاح تحت مشغّل المرحلة 8 بينما PATCH المباشر لنفس العمود رُفض 400 «privileged user columns are admin-only». H1 — صف parcels للمرسِل بلا مفتاح delivery_code، رمزا الأمانة في parcel_codes للمرسِل فقط، السائق غير الطرف قرأ [] من الجدولين. M1 — رفض السائق الأول بعلم no_driver=true والحجز بقي pending_dispatch (سائق ثانٍ متاح)، ورفض الأخير أعطى no_driver شرعياً. M2 — PATCH تقييم السائق لنفسه 400 «privileged driver profile columns are admin-only»، وPATCH accepting نجح 200. M3 — PATCH warnings ‏400. L3 — إدراج points_log مباشر 403. L4 — عرض parcels_pool أظهر الأمانة للسائق بلا recipient_name/recipient_phone إطلاقاً (المفاتيح غير موجودة)، والوصف ظاهر. L7 — أمانة بوصف «مخدرات» رُفضت 400 «prohibited item». M5/T1 — استنساخ جديد كامل من GitHub: كل الملفات موجودة والمجموعة 71/71 خضراء من الاستنساخ النظيف. M6 — مفتاح Google موثّق التقييد (محيل alqumani.github.io + localhost، 3 خدمات خرائط) وتنبيه GitHub أُغلق «won't fix» بتعليق موثّق 2026-12-06.
 - النتيجة: دفعة الإصلاحات المتبقية كاملة منفّذة حياً وموثّقة؛ المتبقي خارج الدفعة بقرار معلَن: تقسيم app.js (مشروع مستقل)، M7 CSP (تُعاد مع قرار النطاق/الاستضافة)، M9 (مقفولة بقرار المالك: الدخول بالهاتف).
+
+## §47 — Stage 9 (v41): PRD Phase 1 cutover + live verification (2026-12-06)
+
+Client v41 published (20 direct commits, repo at 228 commits, live site
+verified serving «الإصدار 41»). SQL applied in two parts (s1–s4, then
+s5–s8), each section in its own editor query.
+
+Incidents during cutover, both resolved and re-verified:
+1. s1 failed on CREATE OR REPLACE VIEW public_config (column order,
+   42P16) and rolled back cleanly; the section was corrected to
+   DROP + CREATE the view and re-applied successfully. The corrected
+   section and root files are the ones now in the repo.
+2. The s8 paste carried a transcription typo in publish_trip
+   (p_from/p_to in the INSERT). The live retest caught it (42703 on
+   the first publish call); publish_trip was re-applied verbatim from
+   sections/s8-seat-cap.sql and the full battery then passed. The
+   section files themselves were always correct.
+
+Post-cutover state queries (all as expected): settings id=1 →
+max_passenger_seats 4, booking_mode instant, grace 60,
+acceptance_timeout 0, faq_items 5, onboarding_slides 3;
+bookings_pool has NO passenger_name/passenger_phone columns and its
+view definition contains no 'passenger_phone'; the bookings policy
+USING text contains no 'pending_dispatch'; all 8 new RPCs present;
+users with onboarded_at null = 0.
+
+Live REST retests with 4 throwaway accounts (passenger, 2 drivers,
+promoted admin) — ALL PASS:
+- Pool privacy: driver GET bookings_pool returns the open request with
+  NO contact keys; driver GET bookings excludes it; passenger pool [].
+- Instant flow: publish 2-seat trip → book 1 seat (total 5.00 JOD,
+  status accepted); pool request → driver accepts → contacts revealed
+  in the bookings row ONLY after acceptance.
+- Seat cap: publish_trip with 5 seats → 400; REST PATCH vehicle
+  capacity 5 → 400 with the trigger's message (cap is the setting, 4).
+- driver_approval mode: book → awaiting_driver (contacts NULL);
+  other driver approve → 400; passenger approve → 400; designated
+  driver approve → 200 and contacts revealed; decline → cancelled;
+  passenger cancel of an awaiting booking → cancelled.
+- Completion gate: admin_request_completion as driver → 400; empty
+  note → 400; with note → 200 (verification needs_completion);
+  driver_resubmit_documents → 200 (back to pending).
+- Subscriptions: admin_set_subscription_status as non-admin → 400;
+  'trial' via the setter → 400 (grant-only); grant_free_month → trial
+  to 2027-01-06; extend_subscription → 200 (10 JOD, flips to active,
+  end 2027-02-06).
+- Maintenance/sweep: run_phase1_maintenance twice → second run all
+  zeros; sweep_booking_states → 200 (expired 0, no_show 0, timed_out 0
+  — timeout ships disabled at 0).
+- Parcels (Stage 8 battery): submit (5.00 JOD) → claim → pickup with
+  pickup code → deliver with delivery code → commission C-000003.
+- mark_onboarded → 200.
+
+One further defect found and fixed by the retest: accept_booking never
+filled passenger contacts, so pool contacts stayed hidden even after
+acceptance (contrary to owner ruling #3). Fixed in
+sections/s9-accept-reveal-fix.sql (Stage 6 body + contacts filled from
+users in both accept UPDATEs), applied live and re-verified above.
+
+Cleanup: all test rows and the 4 throwaway accounts deleted; final
+state query — users 1, auth 1, bookings/trips/parcels/subscriptions/
+drivers 0, booking_mode back to 'instant'. Fresh-clone suite: 85/85.
