@@ -2526,6 +2526,15 @@
         tmCall('mark_notification_read', { p_notification: n.tableAppId }, { ok: ()=>{}, reject: ()=>{}, fallback: ()=>{} });
     },
     setAdminTab(t){ ui.adminTab=t; render(); },
+    /* v49 (Stage 17): admin-dashboard drawer open/close — presentation-only
+       (the Stage 16 A.togglePw pattern): toggles the mockup's menu-open
+       class + aria attributes on the live shell DOM. No state, no render. */
+    dashMenu(open){ const root = document.getElementById('bqdash'); if (!root || !root.classList) return;
+      root.classList.toggle('menu-open', !!open);
+      if (root.querySelectorAll) root.querySelectorAll('.bq-menu-btn').forEach(b => b.setAttribute('aria-expanded', String(!!open)));
+      const dr = root.querySelector ? root.querySelector('.drawer') : null;
+      if (dr) dr.setAttribute('aria-hidden', String(!open));
+      if (open){ const c = root.querySelector ? root.querySelector('.bq-close-btn') : null; if (c && c.focus) c.focus(); } },
     /* v29: open the dedicated trip-tracking view for one booking (passenger:
        «🗺 تتبع الرحلة»; driver: «🗺 خريطة الرحلة» — same view, side-aware). */
     openTrack(id){ ui.trackId = id; ui.tab = 'track'; render(); },
@@ -5109,6 +5118,12 @@
   }
   function render(){
     const app=document.getElementById('app'); const u=me();
+    /* v49 (Stage 17): admin mode hides the app's global header/footer —
+       the dashboard shell carries its own chrome (body.bq-admin-mode CSS).
+       The class is removed on every non-admin render (login / passenger /
+       driver / boot error), so the other shells are untouched. */
+    if (document.body && document.body.classList)
+      document.body.classList.toggle('bq-admin-mode', !!(u && (u.role==='admin'||u.role==='staff') && !(ui.bootError && authSession)));
     /* v24 identity routing: NO manual راكب/سائق toggle — the shell follows the
        logged-in ACCOUNT on every render (approved driver → driver shell,
        everyone else → passenger shell). No stored manual override exists. */
@@ -6903,8 +6918,25 @@
   }
 
   /* ================= ADMIN ================= */
+  /* v49 (Stage 17): the admin shell is the owner's dashboard mockup
+     (design/dashboard-mockup.html) — sticky header, side drawer with the
+     16 sections in 4 groups, mobile bottom bar — wrapped around the SAME
+     section bodies and the SAME A.setAdminTab navigation (tab ids and
+     history keys unchanged). The sprite below is the mockup's SVG symbol
+     set, paths verbatim. */
+  const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n  </defs>\n</svg>";
+  const ADMIN_GROUPS = [
+    ['التحليل', [['dashboard','المؤشرات','i-chart'],['reports','التقارير','i-trend'],['ai','تحليلات ذكية','i-spark'],['audit','سجل العمليات','i-list']]],
+    ['العمليات', [['bookings','الحجوزات','i-ticket'],['trips','الرحلات','i-bus'],['parcels','الأمانات','i-box'],['geo','المناطق','i-map']]],
+    ['المالية', [['pricing','الأسعار والعمولات','i-tag'],['commissions','سجل العمولات','i-receipt'],['subscriptions','الاشتراكات','i-cal'],['payments','المدفوعات','i-card'],['revenue','تقرير الرحلات والإيرادات','i-wallet']]],
+    ['الإدارة', [['users','المستخدمون','i-users'],['approvals','اعتماد السائقين','i-check'],['complaints','الشكاوى','i-buoy']]],
+  ];
+  const ADMIN_TITLES = {};
+  ADMIN_GROUPS.forEach(g => g[1].forEach(x => { ADMIN_TITLES[x[0]] = x[1]; }));
+  let dashEscBound = false;
   function adminView(u){
-    const tabs=[['dashboard','📊 المؤشرات'],['approvals','✅ اعتماد السائقين'],['users','👥 المستخدمون'],['bookings','🎫 الحجوزات'],['trips','🚌 الرحلات'],['parcels','📦 الأمانات'],['geo','🗺️ المناطق'],['pricing','💰 الأسعار والعمولات'],['commissions','🧾 سجل العمولات'],['subscriptions','📅 الاشتراكات'],['payments','💳 المدفوعات'],['complaints','🛟 الشكاوى'],['reports','📈 التقارير'],['revenue','💰 تقرير الرحلات والإيرادات'],['ai','🤖 تحليلات ذكية'],['audit','📜 سجل العمليات']];
+    /* Escape closes the drawer — one guarded, presentation-only listener. */
+    if (!dashEscBound){ dashEscBound = true; document.addEventListener('keydown', e => { if (e.key === 'Escape') A.dashMenu(false); }); }
     let body='';
     const t=ui.adminTab;
     if (t==='dashboard') body=adminDashboard();
@@ -6923,24 +6955,68 @@
     else if (t==='revenue') body=adminRevenue();
     else if (t==='ai') body=adminAI();
     else if (t==='audit') body=adminAudit();
-    return `<div class="row" style="justify-content:space-between"><h2>لوحة تحكم BARQ</h2></div>
-    <div class="tabs">${tabs.map(x=>`<button class="${t===x[0]?'active':''}" onclick="A.setAdminTab('${x[0]}')">${x[1]}</button>`).join('')}</div>${body}`;
+    const title = ADMIN_TITLES[t] || 'المؤشرات';
+    const today = new Date().toLocaleDateString('ar-JO-u-nu-latn',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+    const initial = esc(String(u.name || '').trim().slice(0, 1) || '؟');
+    const cur = id => t===id ? ' aria-current="page"' : '';
+    return `<div class="bqdash" id="bqdash">
+    ${BQ_SPRITE}
+    <header class="top"><div class="wrap">
+      <button class="iconbtn bq-menu-btn" onclick="A.dashMenu(true)" aria-label="فتح القائمة" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg></button>
+      <div class="brand"><div class="logo"><svg><use href="#i-bolt"/></svg></div><b>BARQ</b><span>برق</span><span class="tag">من مكانك إلى وجهتك بسرعة وسهولة.</span></div>
+      <div class="spacer"></div>
+      <div class="user"><span class="uname">${esc(u.name)}</span><div class="avatar" aria-hidden="true">${initial}</div></div>
+    </div></header>
+    <main class="wrap">
+      <div class="pagehead"><h1>${title}</h1><p>${today}</p></div>
+      ${body}
+    </main>
+    <nav class="bnav" aria-label="التنقل السريع"><div class="wrap">
+      <button data-target="dashboard" onclick="A.setAdminTab('dashboard')"${cur('dashboard')}><svg class="i"><use href="#i-chart"/></svg>المؤشرات</button>
+      <button data-target="bookings" onclick="A.setAdminTab('bookings')"${cur('bookings')}><svg class="i"><use href="#i-ticket"/></svg>الحجوزات</button>
+      <button data-target="trips" onclick="A.setAdminTab('trips')"${cur('trips')}><svg class="i"><use href="#i-bus"/></svg>الرحلات</button>
+      <button class="bq-menu-btn" onclick="A.dashMenu(true)" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg>المزيد</button>
+    </div></nav>
+    <div class="scrim" onclick="A.dashMenu(false)"></div>
+    <aside class="drawer" id="bqdrawer" aria-label="القائمة الرئيسية" aria-hidden="true">
+      <div class="dhead"><strong>الأقسام</strong><button class="iconbtn bq-close-btn" onclick="A.dashMenu(false)" aria-label="إغلاق القائمة"><svg class="i"><use href="#i-close"/></svg></button></div>
+      <div class="dbody">${ADMIN_GROUPS.map(g => `<div class="grp"><h2>${g[0]}</h2>${g[1].map(x => `<button class="item" data-target="${x[0]}" onclick="A.setAdminTab('${x[0]}')"${cur(x[0])}><svg class="i"><use href="#${x[2]}"/></svg>${x[1]}</button>`).join('')}</div>`).join('')}</div>
+      <div class="dfoot"><button class="item" onclick="A.logout()"><svg class="i"><use href="#i-logout"/></svg>تسجيل الخروج</button></div>
+    </aside>
+    </div>`;
   }
   function adminDashboard(){
     const rev = state.payments.filter(p=>!(p.status||'').startsWith('pending')).reduce((a,p)=>a+p.amount,0);
     const comm = state.commissions.reduce((a,c)=>a+c.amount,0);
     const drivers = state.users.filter(x=>x.driver);
-    return `<div class="grid g4">
-    <div class="kpi"><b>${state.bookings.length}</b><span>حجوزات (منها ${state.bookings.filter(b=>b.status==='completed').length} مكتملة)</span></div>
-    <div class="kpi"><b>${state.parcels.length}</b><span>أمانات (منها ${state.parcels.filter(p=>p.status==='delivered').length} مسلّمة)</span></div>
-    <div class="kpi"><b>${drivers.filter(d=>d.driver.verification==='approved').length} / ${drivers.length}</b><span>سائقون معتمدون / متقدمون</span></div>
-    <div class="kpi"><b>${rev.toFixed(2)} د.أ</b><span>قيمة المدفوعات المسجلة</span></div>
-    <div class="kpi"><b>${comm.toFixed(2)} د.أ</b><span>عمولات المنصة المستحقة</span></div>
-    <div class="kpi"><b>${state.trips.filter(t=>t.status==='open').length}</b><span>رحلات مفتوحة</span></div>
-    <div class="kpi"><b>${state.complaints.filter(c=>c.status==='open').length}</b><span>شكاوى مفتوحة</span></div>
-    <div class="kpi"><b>${state.centers.filter(c=>c.active).length} مراكز / ${state.zones.filter(z=>z.active).length} منطقة</b><span>التغطية الجغرافية</span></div></div>
-    <div class="notice info">كل الأرقام محسوبة مباشرة من بيانات التطبيق الحالية (البيانات الأولية تجريبية وموسومة).</div>`;
+    const pendingApprovals = drivers.filter(d=>d.driver.verification==='pending').length;
+    const openComplaints = state.complaints.filter(c=>c.status==='open').length;
+    const kpi = (icon, chipCls, val, lbl, sub) => `<article class="kpi"><div class="row"><div class="chip${chipCls ? ' ' + chipCls : ''}"><svg class="i"><use href="#${icon}"/></svg></div></div><div class="val">${val}</div><div><div class="lbl">${lbl}</div></div><div class="sub">${sub}</div></article>`;
+    const cards = [
+      kpi('i-ticket', '', `${state.bookings.length}`, 'الحجوزات', `منها ${state.bookings.filter(b=>b.status==='completed').length} مكتملة`),
+      kpi('i-box', '', `${state.parcels.length}`, 'الأمانات', `منها ${state.parcels.filter(p=>p.status==='delivered').length} مسلّمة`),
+      kpi('i-check', '', `${drivers.filter(d=>d.driver.verification==='approved').length} / ${drivers.length}`, 'السائقون', 'معتمدون / متقدمون'),
+      kpi('i-bus', '', `${state.trips.filter(t=>t.status==='open').length}`, 'رحلات مفتوحة', 'قيد التشغيل الآن'),
+      kpi('i-card', 'money', `${rev.toFixed(2)}<small>د.أ</small>`, 'قيمة المدفوعات', 'المسجلة حتى الآن'),
+      kpi('i-wallet', 'money', `${comm.toFixed(2)}<small>د.أ</small>`, 'عمولات المنصة', 'المستحقة'),
+      kpi('i-buoy', 'alert', `${openComplaints}`, 'شكاوى مفتوحة', 'بانتظار المعالجة'),
+      kpi('i-map', '', `${state.zones.filter(z=>z.active).length}`, 'مناطق نشطة', 'مفعّلة للحجز'),
+    ].join('');
+    const attention = (pendingApprovals === 0 && openComplaints === 0)
+      ? `<div class="ok"><div class="chip"><svg class="i"><use href="#i-check"/></svg></div><div><strong>لا يوجد شيء معلّق الآن</strong><p>طلبات اعتماد السائقين والشكاوى المفتوحة تظهر هنا فور وصولها.</p></div></div>`
+      : `<div class="quick">${pendingApprovals ? `<button data-target="approvals" onclick="A.setAdminTab('approvals')"><svg class="i"><use href="#i-check"/></svg>طلبات اعتماد سائقين بانتظار المراجعة: ${pendingApprovals}</button>` : ''}${openComplaints ? `<button data-target="complaints" onclick="A.setAdminTab('complaints')"><svg class="i"><use href="#i-buoy"/></svg>شكاوى مفتوحة بانتظار المعالجة: ${openComplaints}</button>` : ''}</div>`;
+    return `<div class="grid">${cards}</div>
+    <div class="panels">
+      <div class="panel"><h2>يحتاج إلى إجراء</h2>${attention}</div>
+      <div class="panel"><h2>اختصارات</h2><div class="quick">
+        <button data-target="approvals" onclick="A.setAdminTab('approvals')"><svg class="i"><use href="#i-check"/></svg>اعتماد السائقين</button>
+        <button data-target="pricing" onclick="A.setAdminTab('pricing')"><svg class="i"><use href="#i-tag"/></svg>الأسعار والعمولات</button>
+        <button data-target="complaints" onclick="A.setAdminTab('complaints')"><svg class="i"><use href="#i-buoy"/></svg>الشكاوى</button>
+        <button data-target="revenue" onclick="A.setAdminTab('revenue')"><svg class="i"><use href="#i-wallet"/></svg>تقرير الإيرادات</button>
+      </div></div>
+    </div>`;
   }
+
   function adminApprovals(){
     const pend = state.users.filter(x=>x.driver);
     return `<div class="card"><h2>إدارة السائقين والمركبات والوثائق</h2><table><tr><th>السائق</th><th>المركبة</th><th>الوثائق</th><th>المركز</th><th>الحالة</th><th>إجراء</th></tr>
