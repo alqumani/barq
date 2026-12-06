@@ -1,34 +1,38 @@
-/* BARQ visual system v15 — OWNER-SET brand identity (2026-12-04).
-   The owner fixed the identity himself: PRIMARY = royal blue, SECONDARY =
-   white; modern, simple, professional commercial-app look (references:
-   SHIFT's deep royal-blue splash + clean white cards, a tidy fare-confirm
-   screen with one big CTA, a bookings screen with a bold coloured header,
-   white trip cards and a bottom tab bar). The previous cyan→blue gradient
-   chrome is RETIRED — the owner's logo image keeps its own artwork, but no
-   UI chrome (header, buttons, cards) uses a gradient any more.
+/* BARQ visual system v51 — OWNER BRAND IDENTITY (2026-12-06 guidelines
+   document, Barq_Brand_Identity_Guidelines_for_Muse.docx): the approved
+   identity is electric yellow + black + off-white. The lightning bolt and
+   the road are ONE symbol (assets/logo-symbol.svg). This section governs
+   the passenger/driver shells; the admin shell keeps the owner's own
+   dashboard design under .bqdash (Stage 17) until he rules otherwise.
    Exact palette:
-     --royal       #1d4ed8  primary royal blue (header, primary buttons, active states, KPI numerals)
-     --royal-dark  #1740b4  hover / pressed shade of the primary
-     --royal-deep  #10275e  deep royal accent (totals, strong numerals)
-     --royal-soft  #e9effd  royal tint surface (chips, table heads, switch track, demo panel)
-     --royal-line  #c7d6fa  royal tint border
-     --royal-softer #f4f7fe palest royal tint (price box, captain card)
-     --bg          #f3f6fc  very light blue-grey app background
-     surfaces      #ffffff  white cards / nav / sheets (the secondary colour)
+     --brand        #F4C430  electric yellow — primary actions, active
+                              states, interaction points (accent, never a
+                              flood colour; never small text on white)
+     --brand-press  #D9A91F  pressed/hover shade of the primary
+     --brand-text   #7C5E00  accessible dark-amber derivative, used ONLY
+                              where small brand-coloured text must sit on
+                              a light surface (links, default badges)
+     --brand-tint   #FBF3D3  pale yellow tint surface (chips, table heads)
+     --brand-tint-line #EDDFA6  tint border
+     --brand-pale   #FDF9EA  palest tint (price box, captain card)
+     --ink          #111111  primary text, dark surfaces (header, hero)
+     --bg           #F5F5F5  off-white app background
+     surfaces       #ffffff  white cards / nav / sheets
    One radius/shadow scale, ≥44px touch targets, calm muted status colours. */
 :root{
-  --royal:#1d4ed8; --royal-dark:#1740b4; --royal-deep:#10275e;
-  --royal-soft:#e9effd; --royal-line:#c7d6fa; --royal-softer:#f4f7fe;
-  --bg:#f3f6fc; --card:#fff;
-  --text:#182540; --muted:#64748f; --line:#e3eaf5;
+  --brand:#F4C430; --brand-press:#D9A91F; --brand-text:#7C5E00;
+  --brand-tint:#FBF3D3; --brand-tint-line:#EDDFA6; --brand-pale:#FDF9EA;
+  --ink:#111111;
+  --bg:#F5F5F5; --card:#fff;
+  --text:#111111; --muted:#5F5F5F; --line:#E3E3E3;
   --ok:#12805c; --ok-bg:#e2f4ec; --bad:#cf3f57; --bad-bg:#fbe7ea; --warn:#a86e0a; --warn-bg:#faf0da;
-  --info-bg:#e9effd; --info-line:#c7d6fa;
+  --info-bg:#FBF3D3; --info-line:#EDDFA6;
   /* v25 design tokens: ONE spacing scale (4/8/12/16/24/32), ONE card radius
      (16px) and ONE soft card shadow level, applied across every shell. */
   --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px; --sp-5:24px; --sp-6:32px;
   --r-sm:10px; --radius:16px; --r-lg:24px;
-  --shadow:0 1px 3px rgba(16,39,94,.05),0 12px 32px rgba(16,39,94,.08);
-  --shadow-sm:0 1px 3px rgba(16,39,94,.06),0 4px 14px rgba(16,39,94,.05);
+  --shadow:0 1px 3px rgba(17,17,17,.05),0 12px 32px rgba(17,17,17,.08);
+  --shadow-sm:0 1px 3px rgba(17,17,17,.06),0 4px 14px rgba(17,17,17,.05);
 }
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent} html{direction:rtl}
 /* v29 mobile fit: the shell height uses dynamic viewport units (100dvh with
@@ -36,23 +40,23 @@
    overflow-x is clipped at the body so no shell can scroll sideways at
    360/390/412px widths. */
 body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-x:clip}
-a{color:var(--royal)}
-header.top{background:var(--royal);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(16,39,94,.22)}
-header.top .logo img{box-shadow:0 0 0 2px rgba(255,255,255,.45)}
+a{color:var(--brand-text)}
+header.top{background:var(--ink);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(17,17,17,.25)}
+header.top .logo img{box-shadow:0 0 0 2px rgba(244,196,48,.55)}
 .logo{font-size:22px;font-weight:800;letter-spacing:.5px}
-.logo small{display:block;font-size:11px;font-weight:400;color:#d3e0fd}
+.logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}
 header.top .spacer{flex:1}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
 button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;touch-action:manipulation;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
 button:active{transform:scale(.98)}
-.btn{background:var(--royal);color:#fff}.btn:hover{background:var(--royal-dark)}
-/* Primary actions: solid royal blue (the old cyan→blue gradient is retired) */
-.btn-accent{background:var(--royal);color:#fff;font-weight:700;box-shadow:0 4px 14px rgba(29,78,216,.28)}
-.btn-accent:hover{background:var(--royal-dark)}
-.btn-cyan{background:var(--royal);color:#fff;font-weight:700}
-.btn-cyan:hover{background:var(--royal-dark)}
+.btn{background:var(--brand);color:var(--ink);font-weight:700}.btn:hover{background:var(--brand-press)}
+/* Primary actions: solid electric yellow with black text (identity v51) */
+.btn-accent{background:var(--brand);color:var(--ink);font-weight:700;box-shadow:0 4px 14px rgba(217,169,31,.40)}
+.btn-accent:hover{background:var(--brand-press)}
+.btn-cyan{background:var(--brand);color:var(--ink);font-weight:700}
+.btn-cyan:hover{background:var(--brand-press)}
 /* Main booking CTA: large, grows to fill its row, strongly rounded — the
-   reference fare-confirm screen's one big action, in royal blue. */
+   reference fare-confirm screen's one big action, in brand yellow. */
 .btn-cta{flex:1;min-height:54px;font-size:16.5px;font-weight:800;border-radius:16px}
 .btn-ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
 .btn-ok{background:var(--ok);color:#fff}.btn-bad{background:var(--bad);color:#fff}
@@ -64,36 +68,36 @@ main{max-width:1080px;margin:0 auto;padding:var(--sp-4)}
 #app .card,#app .hero{animation:viewIn .22s ease both}
 .grid{display:grid;gap:12px}.g2{grid-template-columns:repeat(auto-fit,minmax(240px,1fr))}.g3{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.g4{grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .kpi{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:16px;box-shadow:var(--shadow-sm)}
-.kpi b{font-size:24px;color:var(--royal)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
+.kpi b{font-size:24px;color:var(--ink)} .kpi span{display:block;color:var(--muted);font-size:12px;margin-top:4px}
 label{display:block;font-size:13px;color:var(--muted);margin:8px 0 4px}
 /* v29: font-size 16px on form controls — iOS Safari auto-zooms any focused
    control below 16px; 16px is the threshold that keeps the page steady. */
 input,select,textarea{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:12px;font-family:inherit;font-size:16px;background:#fff;min-height:44px;line-height:1.5}
-input:focus,select:focus,textarea:focus{outline:2px solid rgba(29,78,216,.35);border-color:var(--royal)}
+input:focus,select:focus,textarea:focus{outline:2px solid rgba(244,196,48,.55);border-color:var(--ink)}
 textarea{resize:vertical;min-height:0}
 table{width:100%;border-collapse:collapse;font-size:13px;background:#fff} th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
-th{color:var(--royal-dark);font-weight:700;background:var(--royal-soft)}
-.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:var(--royal-soft);color:var(--royal-dark);line-height:1.7}
+th{color:var(--ink);font-weight:700;background:var(--brand-tint)}
+.badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:var(--brand-tint);color:var(--brand-text);line-height:1.7}
 .badge.ok{background:var(--ok-bg);color:#0a5c41}.badge.bad{background:var(--bad-bg);color:#8f2438}.badge.warn{background:var(--warn-bg);color:#7a5205}.badge.demo{background:#eef1f5;color:#5b6a7d}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
 .tabs button{background:#fff;border:1px solid var(--line);color:var(--text)}
-.tabs button.active{background:var(--royal);color:#fff;border-color:var(--royal)}
+.tabs button.active{background:var(--brand);color:var(--ink);border-color:var(--brand)}
 .notice{border-radius:12px;padding:10px 12px;font-size:13px;margin:10px 0}
 .notice.warn{background:#fdf6e3;border:1px solid #ecd9a0}.notice.err{background:#fdf0f2;border:1px solid #f0c3cc}.notice.ok{background:var(--ok-bg);border:1px solid #a9dfc6}.notice.info{background:var(--info-bg);border:1px solid var(--info-line)}
 /* Calm price summary card (upfront total before confirming — Uber/Careem pattern) */
-.price-box{background:var(--royal-softer);border:1px solid var(--info-line);border-radius:var(--radius);padding:14px 16px;font-size:14px}
-.price-box .total{font-size:21px;font-weight:800;color:var(--royal-deep)}
+.price-box{background:var(--brand-pale);border:1px solid var(--info-line);border-radius:var(--radius);padding:14px 16px;font-size:14px}
+.price-box .total{font-size:21px;font-weight:800;color:var(--ink)}
 .price-sum{width:100%;border-collapse:collapse;background:transparent}
 .price-sum td{border:none;padding:5px 0;font-size:14px}
 .price-sum td:last-child{text-align:left;font-weight:600;white-space:nowrap}
 .price-sum tr.sum-total td{border-top:1px solid var(--info-line);padding-top:10px}
-.price-sum tr.sum-total td:last-child{font-size:20px;font-weight:800;color:var(--royal-deep)}
+.price-sum tr.sum-total td:last-child{font-size:20px;font-weight:800;color:var(--ink)}
 .price-detail{color:var(--muted);font-size:12px;margin-top:8px;line-height:1.7}
 .muted{color:var(--muted);font-size:12px}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-/* Login / register: white card on a royal-blue-tinted backdrop, commercial entry */
-main:has(.login-wrap){background:var(--royal-soft)}
+/* Login / register: white card on the black identity backdrop, commercial entry */
+main:has(.login-wrap){background:var(--ink)}
 .login-wrap{max-width:430px;margin:36px auto}
-.login-wrap .card{border-radius:var(--r-lg);border-color:var(--royal-line);box-shadow:0 18px 44px rgba(16,39,94,.16);padding:24px}
+.login-wrap .card{border-radius:var(--r-lg);border-color:var(--line);box-shadow:0 18px 44px rgba(0,0,0,.35);padding:24px}
 /* v48 (Stage 16): auth-card UX — the register submit used to sit flush
    against the screen bottom and could be cut off; the wrap now reserves
    bottom room including the iOS home-indicator safe area, so both tabs'
@@ -103,14 +107,14 @@ main:has(.login-wrap){background:var(--royal-soft)}
 .auth-tabs button{flex:1;min-height:44px;font-family:inherit;font-weight:700;font-size:14.5px}
 .pw-wrap{position:relative}
 .pw-wrap input{padding-inline-end:78px}
-.pw-eye{position:absolute;inset-inline-end:6px;top:50%;transform:translateY(-50%);min-height:36px;padding:4px 12px;border-radius:999px;background:var(--royal-soft);color:var(--royal-dark);border:1px solid var(--royal-line);font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
+.pw-eye{position:absolute;inset-inline-end:6px;top:50%;transform:translateY(-50%);min-height:36px;padding:4px 12px;border-radius:999px;background:var(--brand-tint);color:var(--ink);border:1px solid var(--brand-tint-line);font-family:inherit;font-size:12.5px;font-weight:700;cursor:pointer}
 .forgot-row{margin:2px 0 0}
 .forgot-link{display:inline-flex;align-items:center;min-height:44px;padding:2px 6px;font-weight:600}
-.demo-accts{background:var(--royal-soft);color:var(--text);border:1px solid var(--royal-line);border-radius:var(--radius);padding:12px 14px;font-size:13px;line-height:1.9}
+.demo-accts{background:var(--brand-tint);color:var(--text);border:1px solid var(--brand-tint-line);border-radius:var(--radius);padding:12px 14px;font-size:13px;line-height:1.9}
 h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-size:15px;font-weight:700}
-.switch{display:flex;background:var(--royal-soft);border-radius:999px;padding:4px;gap:4px}
-.switch button{background:transparent;color:var(--royal-dark);padding:7px 16px;border-radius:999px;min-height:40px}
-.switch button.active{background:var(--royal);color:#fff}
+.switch{display:flex;background:var(--brand-tint);border-radius:999px;padding:4px;gap:4px}
+.switch button{background:transparent;color:var(--ink);padding:7px 16px;border-radius:999px;min-height:40px}
+.switch button.active{background:var(--brand);color:var(--ink);font-weight:700}
 /* ----- Status timeline / stepper (trip-status tracking — Uber/Careem pattern) ----- */
 .steps{list-style:none;display:flex;gap:0;margin:12px 0 4px;padding:0;max-width:100%}
 .steps li{flex:1;min-width:0;text-align:center;position:relative;font-size:11.5px;color:var(--muted);padding-top:2px}
@@ -125,35 +129,35 @@ h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-s
 .steps li.done{color:var(--ok)}
 .steps li.done::before{background:var(--ok)}
 .steps li.done i{background:var(--ok);border-color:var(--ok);color:#fff}
-.steps li.current{color:var(--royal-dark);font-weight:700}
+.steps li.current{color:var(--ink);font-weight:700}
 .steps li.current::before{background:var(--ok)}
-.steps li.current i{background:#fff;border-color:var(--royal);color:var(--royal);box-shadow:0 0 0 4px rgba(29,78,216,.14)}
+.steps li.current i{background:#fff;border-color:var(--brand);color:var(--ink);box-shadow:0 0 0 4px rgba(244,196,48,.35)}
 .steps.sm li{font-size:10.5px}.steps.sm li i{width:19px;height:19px;font-size:10px}
 /* ----- Captain (driver) card shown to the passenger after acceptance ----- */
-.captain{display:flex;gap:12px;align-items:center;background:var(--royal-softer);border:1px solid var(--info-line);border-radius:var(--radius);padding:12px 14px;margin-top:10px}
-.captain .avatar{width:54px;height:54px;border-radius:50%;object-fit:cover;flex:none;background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;border:2px solid #fff;box-shadow:var(--shadow-sm)}
+.captain{display:flex;gap:12px;align-items:center;background:var(--brand-pale);border:1px solid var(--info-line);border-radius:var(--radius);padding:12px 14px;margin-top:10px}
+.captain .avatar{width:54px;height:54px;border-radius:50%;object-fit:cover;flex:none;background:var(--ink);color:var(--brand);display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:800;border:2px solid #fff;box-shadow:var(--shadow-sm)}
 .captain .cinfo{flex:1;min-width:0}
-.captain .cname{font-weight:800;font-size:16px;color:var(--royal-deep)}
+.captain .cname{font-weight:800;font-size:16px;color:var(--ink)}
 .captain .cmeta{color:var(--muted);font-size:12.5px}
 .captain .cactions{display:flex;gap:8px;flex:none}
 .captain .cactions a{min-height:46px;display:inline-flex;align-items:center;padding:8px 14px;font-size:13.5px;font-weight:700}
 /* ----- Booking / parcel cards (passenger lists) ----- */
 .bk-card{border:1px solid var(--line);border-radius:var(--radius);padding:16px;margin-bottom:12px;background:#fff;box-shadow:var(--shadow-sm)}
 .bk-head{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start}
-.bk-route{font-size:16.5px;font-weight:800;color:var(--royal-deep)}
-.bk-price{font-size:19px;font-weight:800;color:var(--royal);white-space:nowrap}
+.bk-route{font-size:16.5px;font-weight:800;color:var(--ink)}
+.bk-price{font-size:19px;font-weight:800;color:var(--ink);white-space:nowrap}
 /* ----- Driver request cards: fare first, big thumb-friendly actions ----- */
-.fare-big{font-size:22px;font-weight:800;color:var(--royal);line-height:1.3}
+.fare-big{font-size:22px;font-weight:800;color:var(--ink);line-height:1.3}
 .req-actions{display:flex;flex-direction:column;gap:8px;min-width:150px}
 .req-actions button{min-height:50px;font-size:15px;font-weight:800;border-radius:12px;width:100%}
 /* ----- Bottom tab bar (passenger + driver shells) -----
    The SAME tab buttons, order and A.setTab handlers as the old top .tabs,
    restructured as a fixed bottom bar (reference bookings screen): white
-   surface, icon over label, active tab in royal blue with a top indicator.
+   surface, icon over label, active tab in black with a yellow top indicator.
    Centred within the app max-width on desktop; content gets bottom padding
    via the :has() rules so nothing hides behind the bar. The ADMIN shell
    keeps its top .tabs (dense data work) and never renders .bottom-nav. */
-.bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:1080px;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(16,39,94,.10);display:flex;z-index:30;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
+.bottom-nav{position:fixed;bottom:0;left:50%;transform:translateX(-50%);width:100%;max-width:1080px;background:#fff;border-top:1px solid var(--line);box-shadow:0 -6px 24px rgba(17,17,17,.10);display:flex;z-index:30;padding:6px 4px calc(6px + env(safe-area-inset-bottom))}
 .bnav-btn{flex:1;background:transparent;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:6px 2px;min-height:54px;color:var(--muted);border-radius:12px;position:relative}
 .bnav-ic{font-size:20px;line-height:1.25;display:flex}
 /* v25: navigation/menu icons are inline SVG (one stroke style, currentColor) */
@@ -161,57 +165,56 @@ h2{margin:4px 0 12px;font-size:20px;font-weight:700} h3{margin:10px 0 8px;font-s
 .bnav-ic .ic{width:22px;height:22px}
 h2 .ic{width:20px;height:20px;vertical-align:-4px}
 .bnav-lb{font-size:11px;font-weight:600;line-height:1.35;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
-.bnav-btn.active{color:var(--royal)}
-.bnav-btn.active::before{content:'';position:absolute;top:-7px;left:50%;transform:translateX(-50%);width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--royal)}
+.bnav-btn.active{color:var(--ink)}
+.bnav-btn.active::before{content:'';position:absolute;top:-7px;left:50%;transform:translateX(-50%);width:28px;height:3px;border-radius:0 0 4px 4px;background:var(--brand)}
 body:has(.bottom-nav) main{padding-bottom:100px}
 body:has(.bottom-nav) footer{padding-bottom:100px}
 /* ----- Passenger home v23 (owner references: Uber / Petra Ride / Careem) -----
-   Royal-blue hero with the big pill destination search «إلى أين؟», two large
-   service tiles, the slim «أنا سائق» row, info chips (points / last trip) and
-   the last-trip card. Solid royal blue only — the no-gradient brand rule and
-   the royal/white identity are unchanged. */
-.hero{background:var(--royal);color:#fff;border-radius:var(--r-lg);padding:22px 20px;margin-bottom:14px;box-shadow:0 10px 28px rgba(16,39,94,.22)}
+   Black identity hero with the big pill destination search «إلى أين؟», two
+   large service tiles, the slim «أنا سائق» row, info chips (points / last
+   trip) and the last-trip card. Solid colours only (identity v51). */
+.hero{background:var(--ink);color:#fff;border-radius:var(--r-lg);padding:22px 20px;margin-bottom:14px;box-shadow:0 10px 28px rgba(17,17,17,.25)}
 .hero-greet{font-size:22px;font-weight:800}
-.hero-sub{color:#d3e0fd;margin:2px 0 14px;font-size:14px}
-.hero-search{display:flex;align-items:center;gap:10px;width:100%;background:#fff;color:var(--text);border-radius:999px;padding:8px 10px 8px 20px;font-size:16.5px;font-weight:700;min-height:56px;box-shadow:0 6px 18px rgba(16,39,94,.25);text-align:right}
+.hero-sub{color:#CFCFCF;margin:2px 0 14px;font-size:14px}
+.hero-search{display:flex;align-items:center;gap:10px;width:100%;background:#fff;color:var(--text);border-radius:999px;padding:8px 10px 8px 20px;font-size:16.5px;font-weight:700;min-height:56px;box-shadow:0 6px 18px rgba(0,0,0,.30);text-align:right}
 .hero-search-main{flex:1;display:flex;align-items:center;gap:10px;cursor:pointer;padding:6px 0}
-.hero-search-ic{font-size:18px;display:flex;color:var(--royal)}
+.hero-search-ic{font-size:18px;display:flex;color:var(--ink)}
 .hero-search-ic .ic{width:20px;height:20px}
 /* v25: the «📅 لاحقاً» chip inside the pill — advance booking in one tap */
-.hero-later{background:var(--royal);color:#fff;border-radius:999px;padding:8px 16px;min-height:42px;font-weight:700;font-size:14px;flex:none;box-shadow:0 3px 10px rgba(29,78,216,.35)}
-.hero-later:hover{background:var(--royal-dark)}
+.hero-later{background:var(--brand);color:var(--ink);border-radius:999px;padding:8px 16px;min-height:42px;font-weight:700;font-size:14px;flex:none;box-shadow:0 3px 10px rgba(217,169,31,.40)}
+.hero-later:hover{background:var(--brand-press)}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
 .tile{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:18px 16px;box-shadow:var(--shadow-sm);cursor:pointer;display:flex;flex-direction:column;gap:2px;transition:transform .15s ease,box-shadow .2s ease}
 .tile:active{transform:scale(.98)}
 .tile-visual{font-size:40px;line-height:1.2}
-.tile b{font-size:17px;color:var(--royal-deep)}
+.tile b{font-size:17px;color:var(--ink)}
 .tile span:last-child{color:var(--muted);font-size:12.5px}
 .driver-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px 16px;box-shadow:var(--shadow-sm);cursor:pointer;margin-bottom:12px}
-.driver-row-t b{font-size:15.5px;color:var(--royal-deep);display:block}
+.driver-row-t b{font-size:15.5px;color:var(--ink);display:block}
 .driver-row-t span{color:var(--muted);font-size:12.5px}
-.driver-row-arrow{font-size:26px;color:var(--royal);font-weight:800;line-height:1}
+.driver-row-arrow{font-size:26px;color:var(--ink);font-weight:800;line-height:1}
 .chiprow{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
-.info-chip{background:var(--royal-soft);border:1px solid var(--royal-line);color:var(--royal-dark);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700}
-.last-trip h3{color:var(--royal-deep)}
+.info-chip{background:var(--brand-tint);border:1px solid var(--brand-tint-line);color:var(--brand-text);border-radius:999px;padding:6px 14px;font-size:13px;font-weight:700}
+.last-trip h3{color:var(--ink)}
 /* ----- «القائمة» menu screen (v24 nav restructure) -----
    Sectioned account menu in the style of the owner's reference screenshots:
    white card, bold section headings, rows of icon + label + optional value
-   or badge + a royal chevron. Rows are full-width buttons (≥52px targets). */
-.menu-sec{color:var(--royal-deep);font-size:14px;font-weight:800;margin:18px 0 4px}
+   or badge + a black chevron. Rows are full-width buttons (≥52px targets). */
+.menu-sec{color:var(--ink);font-size:14px;font-weight:800;margin:18px 0 4px}
 .menu-row{display:flex;align-items:center;gap:12px;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);border-radius:0;padding:12px 2px;min-height:52px;text-align:right;font-size:15px;color:var(--text)}
 .menu-row:last-child{border-bottom:none}
-.menu-ic{font-size:19px;width:27px;text-align:center;flex:none;display:flex;align-items:center;justify-content:center;color:var(--royal)}
+.menu-ic{font-size:19px;width:27px;text-align:center;flex:none;display:flex;align-items:center;justify-content:center;color:var(--ink)}
 .menu-ic .ic{width:21px;height:21px}
 .menu-row{transition:background .18s ease}
-.menu-row:active{background:var(--royal-softer)}
+.menu-row:active{background:var(--brand-pale)}
 .menu-lb{flex:1;font-weight:600}
 .menu-val{color:var(--muted);font-size:13px;font-weight:700}
-.menu-chv{font-size:23px;color:var(--royal);font-weight:800;line-height:1;flex:none}
+.menu-chv{font-size:23px;color:var(--ink);font-weight:800;line-height:1;flex:none}
 /* ----- Google Maps blocks (pin picker + live driver tracking) -----
    Rendered ONLY when a Maps API key is configured (js/config.js); without a
    key no .barq-map element ever reaches the DOM and the app looks unchanged. */
 .map-block{margin:12px 0}
-.barq-map{height:230px;border-radius:var(--radius);border:1px solid var(--line);background:var(--royal-soft);overflow:hidden}
+.barq-map{height:230px;border-radius:var(--radius);border:1px solid var(--line);background:var(--brand-tint);overflow:hidden}
 /* v46 (Stage 14): the shorter pin map inside the location sheet and the admin locality-coords editor. */
 .sheet-map{height:200px;margin-top:8px}
 @media(max-width:640px){ main{padding:var(--sp-4)} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} .bnav-lb{font-size:10px} .bnav-ic{font-size:18px} }
@@ -219,35 +222,35 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 /* ----- v25 components: filter chips, departure board, chat booking,
    profile screen, empty states, skeleton loading ----- */
 .fchip{background:#fff;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;min-height:38px;font-size:13px;font-weight:700}
-.fchip.active{background:var(--royal);color:#fff;border-color:var(--royal)}
+.fchip.active{background:var(--brand);color:var(--ink);border-color:var(--brand)}
 .board-filters{margin-bottom:var(--sp-2)}
 .board-filters label{display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;font-weight:700}
 .board-filters select{width:auto;min-height:40px;padding:6px 10px}
 .board-chips{margin-bottom:var(--sp-3)}
-.plate{font-weight:800;color:var(--royal-deep);font-size:14.5px}
+.plate{font-weight:800;color:var(--ink);font-size:14.5px}
 .chat-log{display:flex;flex-direction:column;gap:var(--sp-2);margin-bottom:var(--sp-3)}
 .chat-msg{max-width:86%;padding:10px 14px;border-radius:16px;font-size:14px;line-height:1.6;animation:viewIn .2s ease both}
-.chat-msg.bot{background:var(--royal-softer);border:1px solid var(--info-line);align-self:flex-start;border-bottom-right-radius:4px}
-.chat-msg.me{background:var(--royal);color:#fff;align-self:flex-end;border-bottom-left-radius:4px}
+.chat-msg.bot{background:var(--brand-pale);border:1px solid var(--info-line);align-self:flex-start;border-bottom-right-radius:4px}
+.chat-msg.me{background:var(--brand);color:var(--ink);align-self:flex-end;border-bottom-left-radius:4px}
 .chat-chips{display:flex;gap:var(--sp-2);flex-wrap:wrap;margin:var(--sp-2) 0}
 .chat-chip{min-height:42px;padding:8px 16px;font-size:14px}
 .chat-inputs{margin:var(--sp-2) 0}
 .pf-head{display:flex;flex-direction:column;align-items:center;gap:var(--sp-2);margin-bottom:var(--sp-2)}
 .pf-avatar{width:96px;height:96px;border-radius:50%;object-fit:cover;box-shadow:var(--shadow-sm)}
-.pf-initials{background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:700}
-.pf-name{font-size:18px;font-weight:700;color:var(--royal-deep)}
+.pf-initials{background:var(--ink);color:var(--brand);display:flex;align-items:center;justify-content:center;font-size:38px;font-weight:700}
+.pf-name{font-size:18px;font-weight:700;color:var(--ink)}
 .pf-photo-btn{cursor:pointer;display:inline-flex;align-items:center}
 .pf-rowwrap{border-bottom:1px solid var(--line)}
 .pf-row{border-bottom:none}
 .pf-editor{padding:2px 2px 12px}
 .empty-state{text-align:center;padding:var(--sp-5) var(--sp-4)}
-.empty-state .es-ic{width:56px;height:56px;margin:0 auto 10px;border-radius:50%;background:var(--royal-soft);color:var(--royal);display:flex;align-items:center;justify-content:center}
+.empty-state .es-ic{width:56px;height:56px;margin:0 auto 10px;border-radius:50%;background:var(--brand-tint);color:var(--ink);display:flex;align-items:center;justify-content:center}
 .empty-state .es-ic .ic{width:28px;height:28px}
 .empty-state p{color:var(--muted);margin:0 0 14px;font-size:13.5px}
 /* Skeleton loading (initial app load while state syncs): shimmer cards in
    the shape of the real content, replacing the old blank «جارٍ التحميل». */
-.skel{border-radius:var(--radius);background:#e6edfa;animation:skelPulse 1.15s ease-in-out infinite}
-@keyframes skelPulse{0%,100%{background:#e6edfa}50%{background:#f4f7fe}}
+.skel{border-radius:var(--radius);background:#E9E9E9;animation:skelPulse 1.15s ease-in-out infinite}
+@keyframes skelPulse{0%,100%{background:#E9E9E9}50%{background:#F5F5F5}}
 .skel-hero{height:120px;margin-bottom:var(--sp-4)}
 .skel-row{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:var(--sp-4)}
 .skel-tile{height:96px}
@@ -261,16 +264,16 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .book-seg{margin-bottom:var(--sp-3)}
 .book-seg button{flex:1;font-weight:700}
 .date-chips{margin:0 0 var(--sp-2)}
-.loc-row{display:flex;align-items:center;gap:12px;width:100%;background:var(--royal-softer);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:54px;margin-bottom:var(--sp-2);text-align:right;font-size:15px;color:var(--text);cursor:pointer}
+.loc-row{display:flex;align-items:center;gap:12px;width:100%;background:var(--brand-pale);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:54px;margin-bottom:var(--sp-2);text-align:right;font-size:15px;color:var(--text);cursor:pointer}
 .loc-row.static{cursor:default;background:#fff}
-.loc-lb{font-weight:800;color:var(--royal-deep);min-width:52px}
+.loc-lb{font-weight:800;color:var(--ink);min-width:52px}
 .loc-val{flex:1;font-weight:600}
 .stepper{display:inline-flex;align-items:center;gap:14px}
-.step-btn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--royal-deep);font-size:20px;font-weight:800;line-height:1;display:flex;align-items:center;justify-content:center}
+.step-btn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:20px;font-weight:800;line-height:1;display:flex;align-items:center;justify-content:center}
 .step-btn:disabled{opacity:.35}
 .step-val{font-size:17px;min-width:22px;text-align:center}
 .book-search{width:100%}
-.sheet-overlay{position:fixed;inset:0;background:rgba(10,22,48,.45);z-index:60;display:flex;align-items:flex-end;justify-content:center}
+.sheet-overlay{position:fixed;inset:0;background:rgba(17,17,17,.5);z-index:60;display:flex;align-items:flex-end;justify-content:center}
 .sheet{background:#fff;width:100%;max-width:560px;max-height:88vh;overflow-y:auto;border-radius:20px 20px 0 0;padding:16px 16px calc(20px + env(safe-area-inset-bottom));box-shadow:var(--shadow-sm);animation:viewIn .2s ease both}
 .sheet-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:var(--sp-2);font-size:16px}
 .sheet-crumbs{margin:var(--sp-2) 0}
@@ -278,8 +281,8 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .sheet-shortcuts{margin-bottom:var(--sp-2)}
 .sheet-list{display:flex;flex-direction:column;max-height:38vh;overflow-y:auto;margin:var(--sp-2) 0}
 .sheet-item{display:flex;align-items:center;justify-content:space-between;width:100%;background:transparent;border:none;border-bottom:1px solid var(--line);padding:12px 4px;min-height:48px;font-size:15px;color:var(--text);text-align:right;cursor:pointer}
-.sheet-item:active{background:var(--royal-softer)}
-.res-group{margin:14px 0 8px;color:var(--royal-deep)}
+.sheet-item:active{background:var(--brand-pale)}
+.res-group{margin:14px 0 8px;color:var(--ink)}
 
 /* ---------- v28: circular back button, booking confirmation screen,
    admin warning highlight, report header ----------
@@ -287,7 +290,7 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
    a soft shadow. Floating over the confirmation map it is positioned at the
    map's TOP-RIGHT (the owner's screenshots); in-flow it heads sub-screens
    via .view-head (RTL: the first flex child sits at the right). */
-.back-btn{width:44px;height:44px;min-height:44px;border-radius:50%;background:#fff;color:var(--royal-deep);border:1px solid var(--line);box-shadow:var(--shadow-sm);display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none}
+.back-btn{width:44px;height:44px;min-height:44px;border-radius:50%;background:#fff;color:var(--ink);border:1px solid var(--line);box-shadow:var(--shadow-sm);display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none}
 .back-btn .ic{width:21px;height:21px}
 .back-btn:active{transform:scale(.96)}
 .back-btn.map-back{position:absolute;top:12px;right:12px;z-index:5}
@@ -295,11 +298,11 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .view-head h2{margin:0}
 /* Confirmation screen: map on top (~55% of the viewport), white sheet with a
    rounded top overlapping it below. Without a Maps key the map area is a
-   plain royal band carrying the route text — the sheet is unchanged. */
+   plain black band carrying the route text — the sheet is unchanged. */
 .confirm-wrap{margin:-16px -16px 0}
 .confirm-mapwrap{position:relative}
-.confirm-map{height:52vh;min-height:300px;border:none;border-radius:0;background:var(--royal-soft)}
-.confirm-map-plain{background:var(--royal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;padding:20px;text-align:center}
+.confirm-map{height:52vh;min-height:300px;border:none;border-radius:0;background:var(--brand-tint)}
+.confirm-map-plain{background:var(--ink);color:#fff;display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;padding:20px;text-align:center}
 .confirm-sheet{border-radius:24px 24px 0 0;margin-top:-22px;position:relative;z-index:2;padding:20px}
 .confirm-route{font-size:15.5px;line-height:1.8;margin:6px 0}
 .confirm-cta{width:100%}
@@ -310,18 +313,18 @@ tr.warn-limit td{background:var(--warn-bg)}
 .report-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:8px}
 .report-logo{width:52px;height:52px;border-radius:14px}
 .report-head-t{flex:1;min-width:200px}
-.report-title{font-size:19px;font-weight:800;color:var(--royal-deep)}
+.report-title{font-size:19px;font-weight:800;color:var(--ink)}
 
 /* ---------- v29: sync toast, trip-tracking map, confirm-map fallback ------
    The sync toast is the ONE user-visible trace of the revision-guard
-   conflict path: subtle, royal, above the bottom tab bar, auto-hiding.
+   conflict path: subtle, black, above the bottom tab bar, auto-hiding.
    The tracking view's map is taller than the inline tracking snippet.
    A route map that fails to build degrades to a centred route-summary card
    in the map area (.confirm-map-failed) — never a blank pale void. */
-.sync-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--royal-deep);color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;font-weight:700;box-shadow:0 10px 28px rgba(16,39,94,.35);z-index:90;display:none;max-width:calc(100vw - 32px);text-align:center}
+.sync-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(96px + env(safe-area-inset-bottom));background:var(--ink);color:#fff;padding:10px 18px;border-radius:999px;font-size:13.5px;font-weight:700;box-shadow:0 10px 28px rgba(17,17,17,.35);z-index:90;display:none;max-width:calc(100vw - 32px);text-align:center}
 .track-map{height:300px}
 .confirm-map-failed{display:flex;align-items:center;justify-content:center}
-.confirm-map-fallback{text-align:center;padding:20px;color:var(--royal-deep)}
+.confirm-map-fallback{text-align:center;padding:20px;color:var(--ink)}
 .confirm-map-fallback b{display:block;font-size:18px;margin-bottom:6px}
 .confirm-map-fallback span{color:var(--muted);font-size:13px}
 
@@ -341,14 +344,14 @@ tr.warn-limit td{background:var(--warn-bg)}
    the ticket layout (IMG_0662: brand + status on top, route/time band,
    detail rows, centred QR). Current palette only — the brand identity
    is ON HOLD and nothing here anticipates it. */
-.board-time{font-size:21px;font-weight:800;color:var(--royal-deep)}
-.board-day{margin:18px 0 10px;font-size:15px;color:var(--royal-deep)}
+.board-time{font-size:21px;font-weight:800;color:var(--ink)}
+.board-day{margin:18px 0 10px;font-size:15px;color:var(--ink)}
 .board-full{opacity:.75}
 .board-filters{margin-bottom:4px}
 .ticket-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
-.ticket-brand{font-size:20px;font-weight:800;color:var(--royal-deep)}
+.ticket-brand{font-size:20px;font-weight:800;color:var(--ink)}
 .ticket-route{display:flex;justify-content:space-between;align-items:center;text-align:center;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line);padding:12px 4px;margin-bottom:12px}
-.ticket-time{font-size:19px;font-weight:800;color:var(--royal)}
+.ticket-time{font-size:19px;font-weight:800;color:var(--ink)}
 .ticket-arrow{font-size:20px;color:var(--muted)}
 .ticket-rows{width:100%}
 .ticket-qr{text-align:center;margin:14px 0}
@@ -363,12 +366,12 @@ tr.warn-limit td{background:var(--warn-bg)}
 .seat{width:46px;height:46px;border-radius:10px;border:2px solid var(--line);background:#fff;font-weight:800;font-size:16px;cursor:pointer;padding:0}
 .seat-free{background:#e7f7e7;border-color:#2e9e4f;color:#1d6b34}
 .seat-taken{background:#fbe4e4;border-color:#d34a4a;color:#9c2b2b;cursor:not-allowed;opacity:.85}
-.seat-sel{background:#dbeafe;border-color:#2563eb;color:#1d4ed8}
+.seat-sel{background:var(--brand);border-color:var(--ink);color:var(--ink)}
 .seat-driver{background:#f1f1f1;border-color:#c9c9c9;color:#666;cursor:default}
 .seat-key{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;border:1px solid var(--line)}
 .seat-key.k-free{background:#e7f7e7;border-color:#2e9e4f}
 .seat-key.k-taken{background:#fbe4e4;border-color:#d34a4a}
-.seat-key.k-sel{background:#dbeafe;border-color:#2563eb}
+.seat-key.k-sel{background:var(--brand);border-color:var(--ink)}
 
 /* ===== Stage 17: admin dashboard (owner mockup) =====
    v49: the owner's dashboard design (design/dashboard-mockup.html) ported
