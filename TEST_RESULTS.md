@@ -1385,3 +1385,41 @@ Owner ruling 2026-12-06 19:55: **«مافي عمولة حجز خاص»** — a p
 **Test accounts (owner request 20:01, completed 20:32):** two dashboard-created Auth users — passenger 17aaqa17+barqpass@gmail.com and driver 17aaqa17+barqdriver@gmail.com (passwords delivered to the owner in chat, never stored in the repo/memory). A first activation attempt in a shared test browser tangled both accounts onto one app identity (u101) — cleaned by SQL (all test rows deleted, verified). Re-activation in a fresh browser: passenger verified in the passenger interface («راكب تجريبي», 0799999001); the driver's identity rows were created directly after the s2 diagnosis («سائق تجريبي», 0799999002, app_user_id u-test-driver); his in-app driver application (Toyota Camry, plate 10-12345, 2022, capacity 4, base Amman) was submitted from his own session; approval + a paid monthly subscription (10 JOD, 2026-12-06 → 2027-01-06) were applied server-side mirroring `admin_approve_driver` + «تمديد شهر» exactly (the test browser's admin session resolved to the passenger shell — noted below — so the UI clicks were replaced by the identical writes and verified in the DB). Final live checks: the driver login opens the DRIVER interface (معتمد, 31 days left on the subscription, vehicle shown); the passenger login opens the PASSENGER interface. Production now holds exactly 3 identities: owner admin + the 2 test accounts.
 
 **Noted, not fixed (observation):** in the fresh test browser, the owner's admin login (by phone AND by email, in sequence after other accounts) authenticated correctly but resolved to a passenger shell without the admin role/email — consistent with identity maps cached under a previous session's visibility in that browser. The owner's established sessions render the admin panel normally (verified earlier the same day on the other browser, where the v49 dashboard and an approval were done through the UI). Flagged for a future stage if it ever reproduces on the owner's own device; no production data was affected.
+
+## §57 — Stage 19 (v51): brand identity application (2026-12-06)
+
+Owner order 21:23 «طبق الهوية البصرية على برق» with the governing
+document `Barq_Brand_Identity_Guidelines_for_Muse.docx` (brand/):
+electric yellow #F4C430 + black #111111 + off-white #F5F5F5; the
+approved tagline «وجهتك أقرب» (the v14 long sentence retired); the
+lightning bolt and the road as ONE symbol. The identity hold of
+2026-12-06 01:17 is lifted BY THIS ORDER; the document supersedes the
+2026-12-05 brief's navy/green palette. Client-only — no SQL, no logic
+change (guidelines §11/§12 preserve all functions and business rules).
+
+- **Symbol:** hand-built vector, iterated on renders — black road
+  sweeping up in perspective, off-white dashed centre line, #F4C430
+  bolt on the same diagonal. `assets/logo-symbol.svg` (light),
+  `logo-symbol-dark.svg` (dark), `logo-lockup.svg` (live-text
+  wordmarks), `icon.svg` black tile; PNGs icon-192/512 +
+  logo-original rendered via cairosvg.
+- **CSS (main shell):** royal tokens replaced by identity tokens
+  (--brand/--brand-press/--brand-text accessible derivative/
+  --brand-tint/-line/-pale/--ink/--bg #F5F5F5, neutral shadows);
+  header + hero + auth backdrop black; primary buttons yellow with
+  black text; active tabs/chips/switch yellow; selected seat yellow;
+  splash rebuilt per §7 (black, symbol, «وجهتك أقرب» in yellow);
+  canvas report colours → black + yellow rule; manifest/theme #111.
+- **Design file:** `assets/DESIGN-SYSTEM.md` (guidelines §8/§11).
+- **Deliberate exclusion:** the admin shell (.bqdash) keeps the
+  owner's own Stage 17 mockup palette (its tagline text follows the
+  global change) — unification is the owner's ruling to make; pinned
+  by test I9.
+- **Tests:** 451/451 locally AND on a fresh clone (441 prior + T5 +
+  I1–I9; tagline.test.js rewritten with the supersession recorded;
+  v48 pins + version re-pins 50→51 across the cumulative files).
+- **Publish:** 5 commits (GitHub upload flattens folders, so batch 1
+  split by directory): d201fef (root), 094994f (css), e0d1638 (js),
+  c42bc4e (assets), 846863a (tests) — repo 317 commits. Live verified
+  by direct fetch: «الإصدار 51», `--brand:#F4C430` in the served CSS,
+  the symbol SVG served under assets/.
