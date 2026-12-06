@@ -349,7 +349,7 @@
        itself: on ANY failure tripsMoney stays unloaded and the app behaves
        exactly as v35 (blob trips/money). byUuid maps the table PKs to rows
        so the overlay can resolve server-side references. */
-    tripsMoney:{ loaded:false, trips:[], bookings:[], poolBookings:[], parcels:[], poolParcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, parcelCodes:[], codesByParcel:{}, _promise:null },
+    tripsMoney:{ loaded:false, trips:[], bookings:[], poolBookings:[], parcels:[], poolParcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, parcelCodes:[], codesByParcel:{}, waitlist:[], tripStops:[], bookingSeats:[], seatMap:[], seatMapOk:false, seatNosByBooking:{}, _promise:null },
     /* v37 (Stage 5): complaints / notifications / audit rows. Same
        load-or-fallback contract as tripsMoney: on ANY failure the store
        stays unloaded and the app behaves exactly as v36 (blob-only
@@ -796,7 +796,12 @@
          the details screen shows them even when the driver's full
          record is not in the caller's RLS reach. */
       driverRating:row.driver_rating!=null?Number(row.driver_rating):null,
-      vehicleMake:row.vehicle_make||null, vehiclePlate:row.vehicle_plate||null, vehicleYear:row.vehicle_year||null }; hideClientKey(o, row.client_key); return o;
+      vehicleMake:row.vehicle_make||null, vehiclePlate:row.vehicle_plate||null, vehicleYear:row.vehicle_year||null,
+      /* v45 (Stage 13, أ5): the trip's ordered intermediate stops
+         (published_trips.stops on board rows; the trip_stops table
+         read merges onto table rows in the overlay). null = the row
+         carries no stops information (pre-cutover server). */
+      stops: Array.isArray(row.stops) ? row.stops.filter(x=>typeof x==='string') : null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToBooking(row){
     const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
@@ -816,6 +821,14 @@
       /* v44 (Stage 12): the whole-car private booking flag
          (bookings.is_private, s1) — absent pre-cutover, reads false. */
       isPrivate:!!row.is_private,
+      /* v45 (Stage 13, أ3/أ4): the booking's span on its trip's point
+         list + its numbered seats. board_idx/alight_idx ride the
+         bookings row (NULL pre-Stage-13 = the full route); the seat
+         numbers come from the booking_seats read, indexed in
+         loadTripsMoney (a party read — the passenger's own and the
+         trip driver's bookings only, per RLS). */
+      boardIdx:row.board_idx!=null?row.board_idx:null, alightIdx:row.alight_idx!=null?row.alight_idx:null,
+      seatNumbers:(REF.tripsMoney && REF.tripsMoney.seatNosByBooking && row.id && REF.tripsMoney.seatNosByBooking[row.id]) || [],
       paymentPassengerMarkedAt:row.payment_passenger_marked_at||null, paymentDriverConfirmedAt:row.payment_driver_confirmed_at||null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToParcel(row){
@@ -944,6 +957,12 @@
     }
     if (conv.driverName) b.driverName = conv.driverName;
     if (conv.rating!=null) b.rating = conv.rating;
+    /* v45 (Stage 13): the span + numbered seats ride along (the
+       converter resolved the seat numbers from the booking_seats
+       index; an empty list pre-cutover leaves any known numbers). */
+    if (conv.boardIdx!=null) b.boardIdx = conv.boardIdx;
+    if (conv.alightIdx!=null) b.alightIdx = conv.alightIdx;
+    if (conv.seatNumbers && conv.seatNumbers.length) b.seatNumbers = conv.seatNumbers;
     b.immediate = conv.immediate; b.requiresQuote = conv.requiresQuote;
     b.paymentPassengerMarkedAt = conv.paymentPassengerMarkedAt; b.paymentDriverConfirmedAt = conv.paymentDriverConfirmedAt;
   }
@@ -959,6 +978,17 @@
       t.fromId = conv.fromId; t.toId = conv.toId; t.datetime = conv.datetime;
       t.vehicleCapacity = conv.vehicleCapacity; t.bookedSeats = conv.bookedSeats; t.availableSeats = conv.availableSeats;
       t.status = conv.status; t.acceptsParcels = conv.acceptsParcels; if (conv.driverName) t.driverName = conv.driverName;
+      if (conv.stops) t.stops = conv.stops;
+    });
+    /* v45 (Stage 13, أ5): merge the trip_stops table rows onto their
+       trips (ordered by seq) — this read covers ALL of the caller's
+       trips (any status), where the board view below only carries
+       the published ones. */
+    const stopsByTripUuid = {};
+    (TM.tripStops||[]).forEach(r => { if (r && r.trip_id) (stopsByTripUuid[r.trip_id] = stopsByTripUuid[r.trip_id] || []).push(r); });
+    Object.keys(stopsByTripUuid).forEach(uuid => {
+      const t = state.trips.find(x=>x.tableId===uuid || x.id===tmTripAppId(uuid));
+      if (t) t.stops = stopsByTripUuid[uuid].slice().sort((a,b)=>a.seq-b.seq).map(r=>r.center_id);
     });
     /* v42 (Stage 10, أ2): merge the published_trips (board) rows'
        denormalized driver facts onto their trips — name, rating and
@@ -971,6 +1001,7 @@
       if (row.driver_name) t.driverName = row.driver_name;
       if (row.driver_rating != null) t.driverRating = Number(row.driver_rating);
       if (row.vehicle_make){ t.vehicleMake = row.vehicle_make; t.vehiclePlate = row.vehicle_plate || ''; t.vehicleYear = row.vehicle_year || null; }
+      if (Array.isArray(row.stops)) t.stops = row.stops.slice(); // v45 (Stage 13, أ5): published_trips.stops
     });
     (TM.bookings||[]).forEach(row => applyBookingRow(row, true));
     (TM.poolBookings||[]).forEach(row => applyBookingRow(row, false));
@@ -1027,8 +1058,21 @@
          a driver the entries on HIS trips, an admin all. Failure-
          tolerant like the pool views: a missing table (pre-cutover
          server) degrades to "no entries", never a failed load. */
-      sbRest('GET', 'trip_waitlist?select=*').catch(() => null)
-    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels, poolBookings, waitlist]) => {
+      sbRest('GET', 'trip_waitlist?select=*').catch(() => null),
+      /* v45 (Stage 13): the Bundle 3 reads — trip stops (أ5), the
+         numbered seats of bookings the caller is a party to
+         (booking_seats, أ3) and the PUBLIC seat occupancy for the
+         seat map (trip_seat_map view — seat numbers + spans, no
+         identities). All three failure-tolerant like the pool
+         views: a missing relation (pre-cutover server) degrades
+         to "no stops / no seat numbers / no map", never a failed
+         load; seatMapOk records whether the occupancy read really
+         answered, so the confirm screen only draws a map it can
+         stand behind. */
+      sbRest('GET', 'trip_stops?select=*').catch(() => null),
+      sbRest('GET', 'booking_seats?select=*').catch(() => null),
+      sbRest('GET', 'trip_seat_map?select=*').catch(() => null)
+    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels, poolBookings, waitlist, tripStops, bookingSeats, seatMap]) => {
       if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
         throw new Error('trips-money empty');
       REF.tripsMoney.trips = trips || []; REF.tripsMoney.bookings = bookings || [];
@@ -1044,6 +1088,16 @@
       REF.tripsMoney.parcelCodes = Array.isArray(parcelCodes) ? parcelCodes : [];
       REF.tripsMoney.codesByParcel = {};
       REF.tripsMoney.parcelCodes.forEach(c => { if (c && c.parcel_id) REF.tripsMoney.codesByParcel[c.parcel_id] = c; });
+      /* v45 (Stage 13): the Bundle 3 stores + the seat-number index
+         (booking uuid → sorted seat numbers) the booking converter
+         reads. */
+      REF.tripsMoney.tripStops = Array.isArray(tripStops) ? tripStops : [];
+      REF.tripsMoney.bookingSeats = Array.isArray(bookingSeats) ? bookingSeats : [];
+      REF.tripsMoney.seatMap = Array.isArray(seatMap) ? seatMap : [];
+      REF.tripsMoney.seatMapOk = Array.isArray(seatMap);
+      REF.tripsMoney.seatNosByBooking = {};
+      REF.tripsMoney.bookingSeats.forEach(r => { if (r && r.booking_id) (REF.tripsMoney.seatNosByBooking[r.booking_id] = REF.tripsMoney.seatNosByBooking[r.booking_id] || []).push(r.seat_no); });
+      Object.keys(REF.tripsMoney.seatNosByBooking).forEach(k => REF.tripsMoney.seatNosByBooking[k].sort((a, b) => a - b));
       REF.tripsMoney.byUuid = { trips:{}, bookings:{}, parcels:{} };
       trips.forEach(r => { if (r.id) REF.tripsMoney.byUuid.trips[r.id] = r; });
       bookings.forEach(r => { if (r.id) REF.tripsMoney.byUuid.bookings[r.id] = r; });
@@ -1070,6 +1124,35 @@
   }
   function tripWaitlistCount(tripId){
     return waitlistRows().filter(w => w.tripId === tripId && (w.status === 'waiting' || w.status === 'notified')).length;
+  }
+  /* ----- v45 (Stage 13, Bundle 3): points, segments, the seat map -----
+     A trip's POINT LIST is [from, ...stops, to] (أ5); a booking
+     occupies its numbered seats only over its span of that list
+     (board_idx..alight_idx, أ4). The occupancy the seat map draws
+     comes from the trip_seat_map view (REF.tripsMoney.seatMap):
+     seat numbers + spans for LIVE bookings, no identities. */
+  function tripPoints(t){ if (!t) return []; return [t.fromId].concat(t.stops || [], [t.toId]); }
+  function tripStopsLabel(t){ const st = (t && t.stops) || []; return st.length ? st.map(id => centerName(id)).join(' ← ') : ''; }
+  function seatMapRows(tripId){ return (REF.tripsMoney.seatMap || []).filter(r => r.trip_app_id === tripId); }
+  function seatTakenOn(rows, seatNo, bi, ai){ return rows.some(r => r.seat_no === seatNo && r.board_idx < ai && r.alight_idx > bi); }
+  /* The seat numbers free over the span [bi, ai) of trip t — the
+     map's own arithmetic; trips.seatsTotal is booked+available (the
+     blob trip carries no separate seats_total field). */
+  function freeSeatsFor(t, bi, ai){
+    const rows = seatMapRows(t.id);
+    const total = (t.bookedSeats || 0) + (t.availableSeats || 0);
+    const out = [];
+    for (let s = 1; s <= total; s++) if (!seatTakenOn(rows, s, bi, ai)) out.push(s);
+    return out;
+  }
+  /* «مقعد 2» / «مقاعد 1، 3» — the numbered-seat label the ticket,
+     the bookings list and the driver's passenger list render when
+     the booking holds concrete seats (Stage 13); '' otherwise
+     (pre-Stage-13 bookings keep the plain count). */
+  function seatNumbersLabel(b){
+    const ns = (b && b.seatNumbers) || [];
+    if (!ns.length) return '';
+    return ns.length === 1 ? 'مقعد ' + ns[0] : 'مقاعد ' + ns.join('، ');
   }
   /* ----- Foundation Stage 5 (v37): complaints / notifications / audit -----
      The Stage 4 tables are the money record; Stage 5 adds the three
@@ -1819,7 +1902,7 @@
       ? `راكب برق<br><span class="muted">تظهر بيانات التواصل بعد قبول الطلب</span>`
       : `${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span>`;
     return `<tr><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}${b.immediate?'<br><span class="badge warn">⚡ طلب فوري (الآن)</span>':''}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok">⭐ الأفضل تطابقاً لك</span>':''}${b.status==='awaiting_driver'?'<br><span class="badge warn">بانتظار موافقتك على الحجز</span>':''}</td><td>${passengerCell}</td>
-    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span><br>${statusTracksHtml(b)}</td>
+    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${seatNumbersLabel(b) || b.seats}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span><br>${statusTracksHtml(b)}</td>
     <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<span class="req-actions"><button class="btn-ok" onclick="A.driverAccept('${b.id}')">✔ قبول الطلب</button><button class="btn-bad" onclick="A.driverReject('${b.id}')">✖ رفض</button></span>`:''}
     ${b.status==='awaiting_driver'&&b.driverId===u.id?`<span class="req-actions"><button class="btn-ok" onclick="A.approveTripBooking('${b.id}')">✔ موافقة على الحجز</button><button class="btn-bad" onclick="A.declineTripBooking('${b.id}')">✖ رفض الحجز</button></span>`:''}
     ${['accepted','boarded'].includes(b.status)&&b.driverId===u.id?bookingTimeline(b, true):''}
@@ -2988,15 +3071,67 @@
       const input=document.getElementById('ts-'+tripId);
       const seats=parseInt(input?input.value:'1',10);
       const check=P.canBookSeats(t, seats);
-      if (!check.ok){ alert('لا يمكن إتمام الحجز: '+check.reason); return; }
+      /* v45 (Stage 13, أ4): on a trip WITH stops the count check is
+         about the FULL route — a segment rider may still fit when
+         it fails, so the flow proceeds and the confirm screen's
+         seat map (backed by the server's per-seat check) decides.
+         A stop-less trip keeps the exact pre-Stage-13 refusal. */
+      if (!check.ok && !((t.stops && t.stops.length) && seats >= 1 && seats <= seatCap())){ alert('لا يمكن إتمام الحجز: '+check.reason); return; }
       const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() });
       ui.tripConfirm[tripId]={ seats, total:price.total };
       // v28: step 2 moved to the full-screen «أكّد التفاصيل» confirmation
       // screen (map + bottom sheet) — the draft carries the SAME computed
       // price; executing there (confirmTripBooking) creates the identical
       // booking record the old inline confirm created.
-      ui.confirm = { kind:'trip', tripId, seats, total:price.total, price, paymentMethod:'cash' };
+      // v45 (Stage 13): the draft also carries the segment (default:
+      // the full route) and the seat-map selection (empty = the
+      // server auto-assigns the lowest free seats).
+      ui.confirm = { kind:'trip', tripId, seats, total:price.total, price, paymentMethod:'cash', board:t.fromId, alight:t.toId, seatNumbers:[] };
       ui.tab = 'confirm';
+      render();
+    },
+    /* v45 (Stage 13, أ4): change the segment on the confirmation
+       screen — the price follows the EFFECTIVE pair (the existing
+       fare function), the seat selection resets (the map's taken
+       seats are span-relative), and the trip draft stays in sync
+       for confirmTripBooking. An inverted pair is refused and the
+       segment falls back to the full route. */
+    confirmSeg(which, value){ const c=ui.confirm; if (!c || c.kind!=='trip') return;
+      const t=state.trips.find(x=>x.id===c.tripId); if (!t) return;
+      if (which==='board') c.board=value; else c.alight=value;
+      const pts=tripPoints(t);
+      const bi=pts.indexOf(c.board||t.fromId), ai=pts.indexOf(c.alight||t.toId);
+      if (bi<0 || ai<0 || bi>=ai){ alert('اختر نقطة نزول تقع بعد نقطة الصعود على مسار الرحلة'); c.board=t.fromId; c.alight=t.toId; }
+      c.seatNumbers=[];
+      c.price=P.computeTripPrice({ fromId:c.board, toId:c.alight, seats:c.seats, pickupZone:zoneById(baseZoneId(c.board)), dropoffZone:zoneById(baseZoneId(c.alight)), settings:S() });
+      c.total=c.price.total;
+      if (ui.tripConfirm[c.tripId]) ui.tripConfirm[c.tripId]={ seats:c.seats, total:c.total };
+      render();
+    },
+    /* v45 (Stage 13, أ3): tap a seat on the confirmation screen's
+       map — taken seats (over the chosen span) ignore the tap; the
+       selection IS the booking's seat count while it is non-empty
+       (the price + the trip draft follow it). Emptying the
+       selection returns the booking to the count chosen on the
+       board, auto-assigned by the server at execution. */
+    toggleSeat(n){ const c=ui.confirm; if (!c || c.kind!=='trip') return;
+      const t=state.trips.find(x=>x.id===c.tripId); if (!t) return;
+      const pts=tripPoints(t);
+      const bi=pts.indexOf(c.board||t.fromId), ai=pts.indexOf(c.alight||t.toId);
+      if (bi<0 || ai<0 || bi>=ai) return;
+      if (seatTakenOn(seatMapRows(t.id), n, bi, ai)) return;
+      const sel=(c.seatNumbers||[]).slice();
+      const i=sel.indexOf(n);
+      if (i>=0) sel.splice(i,1);
+      else { if (sel.length>=seatCap()){ alert('بلغت الحد الأقصى للمقاعد في حجز واحد'); return; } sel.push(n); }
+      sel.sort((a,b)=>a-b);
+      c.seatNumbers=sel;
+      if (sel.length){
+        c.seats=sel.length;
+        c.price=P.computeTripPrice({ fromId:c.board, toId:c.alight, seats:sel.length, pickupZone:zoneById(baseZoneId(c.board)), dropoffZone:zoneById(baseZoneId(c.alight)), settings:S() });
+        c.total=c.price.total;
+        if (ui.tripConfirm[c.tripId]) ui.tripConfirm[c.tripId]={ seats:sel.length, total:c.total };
+      }
       render();
     },
     confirmTripBooking(tripId){ const t=state.trips.find(x=>x.id===tripId); const u=me(); const conf=ui.tripConfirm[tripId];
@@ -3005,19 +3140,41 @@
       // v28: the driver may have been suspended after the confirm screen opened
       const drv = state.users.find(x=>x.id===t.driverId);
       if (drv && drv.status==='suspended'){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('هذه الرحلة غير متاحة للحجز حالياً'); render(); return; }
-      const check=P.canBookSeats(t, conf.seats); // re-validate: seats may have been taken since step 1
-      if (!check.ok){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: '+check.reason); render(); return; }
-      const seats=conf.seats;
+      /* v45 (Stage 13, أ3/أ4): the segment + seat selection the
+         passenger settled on the confirmation screen. Defaults are
+         the pre-Stage-13 booking exactly: the full route, no seat
+         numbers (the server auto-assigns the lowest free seats). */
+      const cTrip = (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ? ui.confirm : null;
+      const segBoard = (cTrip && cTrip.board) || t.fromId;
+      const segAlight = (cTrip && cTrip.alight) || t.toId;
+      const selSeats = (cTrip && Array.isArray(cTrip.seatNumbers)) ? cTrip.seatNumbers.slice() : [];
+      const seats = selSeats.length ? selSeats.length : conf.seats;
+      const pts = tripPoints(t);
+      const bi = pts.indexOf(segBoard), ai = pts.indexOf(segAlight);
+      if (bi < 0 || ai <= bi){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: مقطع غير صالح على مسار الرحلة'); render(); return; }
+      if (selSeats.length){
+        // a chosen seat that was taken since the map rendered: keep
+        // the screen open, drop the selection, let him re-pick.
+        if (REF.tripsMoney.seatMapOk && selSeats.some(s => seatTakenOn(seatMapRows(t.id), s, bi, ai))){
+          cTrip.seatNumbers = []; alert('أحد المقاعد المختارة لم يعد متاحاً على هذا المقطع — أعد الاختيار من خريطة المقاعد'); render(); return;
+        }
+      } else if (segBoard===t.fromId && segAlight===t.toId){
+        const check=P.canBookSeats(t, seats); // re-validate: seats may have been taken since step 1
+        if (!check.ok){ delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: '+check.reason); render(); return; }
+      } else if (REF.tripsMoney.seatMapOk && freeSeatsFor(t, bi, ai).length < seats){
+        delete ui.tripConfirm[tripId]; ui.confirm=null; alert('لا يمكن إتمام الحجز: المقاعد غير متاحة على هذا المقطع'); render(); return;
+      }
       const seatsTotal=(t.bookedSeats||0)+(t.availableSeats||0);
-      const price=P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() });
+      const price=P.computeTripPrice({ fromId:segBoard, toId:segAlight, seats, pickupZone:zoneById(baseZoneId(segBoard)), dropoffZone:zoneById(baseZoneId(segAlight)), settings:S() });
       // v28: the payment method chosen on the confirmation screen. كاش (the
       // default) creates EXACTLY the historical record; كليك mirrors the
       // submitBook CliQ handling (pending_driver_confirmation + ONE payment
       // record) — the fare still flows passenger → driver directly.
       const payM = (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId && ui.confirm.paymentMethod==='cliq') ? 'cliq' : 'cash';
       const bk = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
-        fromId:t.fromId, toId:t.toId, pickupZoneId:baseZoneId(t.fromId), dropoffZoneId:baseZoneId(t.toId), pickupType:'center', pickupAddress:'',
-        datetime:t.datetime, seats, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price) };
+        fromId:segBoard, toId:segAlight, pickupZoneId:baseZoneId(segBoard), dropoffZoneId:baseZoneId(segAlight), pickupType:'center', pickupAddress:'',
+        datetime:t.datetime, seats, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price),
+        boardIdx:bi, alightIdx:ai, seatNumbers:selSeats.slice() };
       hideClientKey(bk, bk.clientKey);
       if (payM==='cliq') bk.paymentStatus='pending_driver_confirmation';
       /* v36 (Stage 4): the server price is authoritative — book_trip_seats
@@ -3025,11 +3182,18 @@
          returns the total + the atomic seats_taken; the blob snapshot keeps
          the client price as the provisional hint until the RPC total lands.
          Two concurrent bookings for the last seat serialise server-side
-         (row lock): the loser is rejected and nothing is mirrored. */
+         (row lock): the loser is rejected and nothing is mirrored.
+         v45 (Stage 13): the RPC also re-validates the segment + the
+         seat numbers under the same lock and returns the seats it
+         actually assigned (seat_numbers) — the server's word wins
+         over the map the passenger saw. */
       const finish = (serverRes) => {
         if (serverRes){
           bk.tableAppId = serverRes.booking_app_id;
           bk.price_snapshot = Object.assign({}, bk.price_snapshot, { total: serverRes.total });
+          if (Array.isArray(serverRes.seat_numbers)) bk.seatNumbers = serverRes.seat_numbers.slice();
+          if (serverRes.board_idx!=null) bk.boardIdx = serverRes.board_idx;
+          if (serverRes.alight_idx!=null) bk.alightIdx = serverRes.alight_idx;
           t.bookedSeats = serverRes.seats_taken; t.availableSeats = Math.max(0, seatsTotal - serverRes.seats_taken);
           if (t.availableSeats<=0) t.status='full';
         } else { t.bookedSeats += seats; t.availableSeats -= seats; if (t.availableSeats<=0) t.status='full'; }
@@ -3040,7 +3204,7 @@
         audit(u.name, `حجز ${seats} مقعد في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
       };
       if (tmLoaded()){
-        tmCall('book_trip_seats', { p_trip: t.tableAppId || t.id, p_seats: seats, p_pay: payM, p_key: bk.clientKey }, {
+        tmCall('book_trip_seats', { p_trip: t.tableAppId || t.id, p_seats: seats, p_pay: payM, p_key: bk.clientKey, p_seat_numbers: selSeats.length ? selSeats : null, p_board: segBoard, p_alight: segAlight }, {
           ok: res => { finish(res); tmRefresh(); },
           reject: () => { delete ui.tripConfirm[tripId]; ui.confirm = null; alert('لا يمكن إتمام الحجز: المقاعد غير متاحة أو الرحلة مغلقة'); render(); },
           fallback: connFail });
@@ -3215,17 +3379,24 @@
       const seats = parseInt(f.seats.value,10);
       if (seats>cap){ alert(`لا يمكن تجاوز سعة المركبة (${cap}) والحد الأعلى ${seatCap()}`); return; }
       if (f.fromId.value===f.toId.value){ alert('اختر وجهة مختلفة'); return; }
+      /* v45 (Stage 13, أ5): the optional intermediate stops, in the
+         form's field order — de-duplicated and stripped of the
+         endpoints here; publish_trip re-validates them server-side
+         (known centres only, no endpoint, no repeat) and writes
+         them in the same transaction as the trip. */
+      const stops = [f.stop1, f.stop2, f.stop3].map(x => (x && x.value) ? x.value : '').filter(Boolean)
+        .filter((s, i, a) => a.indexOf(s) === i && s !== f.fromId.value && s !== f.toId.value);
       /* v36 (Stage 4): clientKey is the publish_trip idempotency key — a
          retried submit returns the existing trip instead of publishing
          twice. The table row is created first (RPC); the blob trip is the
          mirror and keeps the server app id for the overlay. */
       const trip = { id:uid('trip'), clientKey:'ck-trip-'+Date.now()+'-'+Math.floor(Math.random()*1e6), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
-        vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
+        vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open', stops,
         acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
       hideClientKey(trip, trip.clientKey);
       const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render(); };
       if (tmLoaded()){
-        tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey }, {
+        tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey, p_stops: stops.length ? stops : null }, {
           ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
           reject: () => alert('تعذّر نشر الرحلة — تحقق من البيانات (المسار/المقاعد/الاشتراك) وحاول مجدداً'),
           fallback: connFail });
@@ -5104,7 +5275,7 @@
     const dt = String(t.datetime).replace('T', ' ');
     return `<div class="bk-card board-trip${left <= 0 ? ' board-full' : ''}">
     <div class="bk-head"><div><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted">📅 ${esc(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br>🚗 ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}</span></div>
+    <span class="muted">📅 ${esc(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br>🚗 ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br>🚗 ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}${(t.stops&&t.stops.length)?`<br>📍 يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
     <div><span class="bk-price">${price.total} د.أ</span><br><span class="muted">للمقعد الواحد</span></div></div>
     <p style="margin:8px 0 0">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${t.vehicleCapacity}</span>${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</p>
     <p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</p></div>`;
@@ -5354,6 +5525,46 @@
     return `<div class="captain">${avatar}<div class="cinfo"><div class="cname">${esc(drv.name)} <span class="badge ok">سائق الرحلة</span></div>
     <div class="cmeta">${dv.rating?`★ ${dv.rating} (من ${dv.ratingCount||0} تقييم)`:'سائق جديد — لا تقييمات بعد'}${dv.vehicle?` — 🚗 ${esc(dv.vehicle.make)} — لوحة ${esc(dv.vehicle.plate)}`:''}</div></div></div>`;
   }
+  /* v45 (Stage 13, أ4): the segment picker on the trip confirmation
+     screen — boarding/alighting over the trip's point list (أ5).
+     Only a trip WITH stops has a choice to offer; a stop-less trip
+     is the full route, exactly as before. */
+  function segmentPickerHtml(t, c){
+    const pts = tripPoints(t);
+    if (pts.length <= 2) return '';
+    const board = c.board || t.fromId, alight = c.alight || t.toId;
+    const opts = sel => pts.map(p => `<option value="${p}" ${p === sel ? 'selected' : ''}>${esc(centerName(p))}</option>`).join('');
+    return `<div class="grid g2">
+    <div><label>الصعود من</label><select id="cf-board" onchange="A.confirmSeg('board', this.value)">${opts(board)}</select></div>
+    <div><label>النزول في</label><select id="cf-alight" onchange="A.confirmSeg('alight', this.value)">${opts(alight)}</select></div></div>
+    <p class="muted" style="margin:4px 0 0">رحلتك على مقطع من مسار هذه الرحلة — مقعدك محجوز على مقطعك فقط، ويُباع من جديد بعد نزولك.</p>`;
+  }
+  /* v45 (Stage 13, أ3): the seat map (IMG_0647's colours: green =
+     available, red = booked on YOUR span, blue = your selection,
+     grey = not bookable — the driver's seat). Drawn only when the
+     occupancy read really answered (seatMapOk): pre-cutover the
+     screen says so plainly and the booking auto-assigns instead of
+     pretending a map it cannot stand behind. */
+  function seatMapHtml(t, c){
+    if (!REF.tripsMoney.seatMapOk)
+      return `<label>خريطة المقاعد</label><p class="muted" style="margin:4px 0 0">خريطة المقاعد غير متاحة حالياً — سيُسند لك أدنى مقعد متاح تلقائياً عند التأكيد.</p>`;
+    const pts = tripPoints(t);
+    const bi = Math.max(0, pts.indexOf(c.board || t.fromId));
+    const aiRaw = pts.indexOf(c.alight || t.toId);
+    const ai = aiRaw < 0 ? pts.length - 1 : aiRaw;
+    const rows = seatMapRows(t.id);
+    const sel = c.seatNumbers || [];
+    const total = (t.bookedSeats || 0) + (t.availableSeats || 0);
+    let cells = '';
+    for (let s = 1; s <= total; s++){
+      if (seatTakenOn(rows, s, bi, ai)) cells += `<button type="button" class="seat seat-taken" disabled title="محجوز على مقطعك">${s}</button>`;
+      else if (sel.includes(s)) cells += `<button type="button" class="seat seat-sel" onclick="A.toggleSeat(${s})" title="مقعدك المختار">${s}</button>`;
+      else cells += `<button type="button" class="seat seat-free" onclick="A.toggleSeat(${s})" title="متاح">${s}</button>`;
+    }
+    return `<label>خريطة المقاعد — اختر مقعدك بنفسك، أو اترك الاختيار فارغاً ونُسند لك الأدنى رقماً</label>
+    <div class="seatmap"><span class="seat seat-driver" title="مقعد السائق">🚗</span>${cells}</div>
+    <p class="muted" style="margin:4px 0 0"><span class="seat-key k-free"></span> متاح · <span class="seat-key k-taken"></span> محجوز على مقطعك · <span class="seat-key k-sel"></span> اختيارك${sel.length ? ` — اخترت: ${sel.join('، ')}` : ''}</p>`;
+  }
   function confirmView(u){
     const c = ui.confirm;
     if (!c) return `<div class="card">${viewHeadHtml('أكّد التفاصيل')}<p class="muted">لا توجد عملية تأكيد قيد الانتظار — ارجع واختر رحلتك من النتائج أو الرحلات المنشورة.</p></div>`;
@@ -5361,11 +5572,14 @@
     if (c.kind === 'trip'){
       const t = state.trips.find(x=>x.id===c.tripId);
       if (!t) return `<div class="card">${viewHeadHtml('أكّد التفاصيل')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع واختر رحلة أخرى.</p></div>`;
-      fromId = t.fromId; toId = t.toId;
-      fromText = centerName(t.fromId); toText = centerName(t.toId);
+      /* v45 (Stage 13): the route shown (and mapped) is the chosen
+         SEGMENT; the seat count follows the seat-map selection
+         while one exists. */
+      fromId = c.board || t.fromId; toId = c.alight || t.toId;
+      fromText = centerName(fromId); toText = centerName(toId);
       dtText = '🕐 ' + esc(String(t.datetime).replace('T', ' '));
-      seats = c.seats; price = c.price;
-      driverHtml = tripDriverCard(t);
+      seats = (c.seatNumbers && c.seatNumbers.length) ? c.seatNumbers.length : c.seats; price = c.price;
+      driverHtml = tripDriverCard(t) + segmentPickerHtml(t, c) + seatMapHtml(t, c);
       btnLabel = 'تأكيد حجز المقعد'; btnAction = `A.confirmTripBooking('${t.id}')`;
     } else if (c.kind === 'private'){
       /* v44 (Stage 12): the whole-car confirmation — same sheet, the
@@ -5542,7 +5756,12 @@
     <button type="button" class="btn-sm btn" onclick="A.joinWaitlist('${t.id}')">🔔 نبّهني عند توفر مقعد</button></span>`;
   }
   function tripActionCell(t){
-    if (t.availableSeats<=0) return waitlistCellHtml(t);
+    /* v45 (Stage 13, أ4): a «full» trip WITH stops may still sell
+       its later segments — its action cell keeps the booking entry
+       (the confirm screen's seat map is the authority) with the
+       waitlist cell above it for full-route hopefuls. A full trip
+       WITHOUT stops is the Stage 12 waitlist cell, unchanged. */
+    if (t.availableSeats<=0 && !(t.stops && t.stops.length)) return waitlistCellHtml(t);
     // v28: a suspended driver's trips refuse new bookings (guarded again in
     // bookTrip/confirmTripBooking — this is the visible state of that rule).
     const drv = state.users.find(x=>x.id===t.driverId);
@@ -5560,7 +5779,11 @@
        it the moment any seat is taken — book_trip_private, s2). */
     const privateBtn = (t.bookedSeats||0) === 0
       ? `<button type="button" class="btn-sm btn-ghost" onclick="A.bookTripPrivate('${t.id}')">🚗 السيارة كاملة — ${privateBookingPrice()} د.أ</button>` : '';
-    return `<span class="row"><label>المقاعد <input id="ts-${t.id}" type="number" min="1" max="${Math.min(seatCap(),t.availableSeats)}" value="1" style="width:64px"></label>
+    /* v45 (Stage 13): on a full-with-stops trip the waitlist cell
+       rides above the booking cell (both honest: the queue is for
+       the full route, the cell books a segment). */
+    const wl = (t.availableSeats<=0) ? waitlistCellHtml(t) : '';
+    return `${wl}<span class="row"><label>المقاعد <input id="ts-${t.id}" type="number" min="1" max="${Math.min(seatCap(), Math.max(1, t.availableSeats))}" value="1" style="width:64px"></label>
     <button type="button" class="btn-sm btn" onclick="A.bookTrip('${t.id}')">احجز مقعداً</button>${privateBtn}</span>`;
   }
   /* v42 (Stage 10, أ1): the trips tab IS the timetable board now —
@@ -5600,7 +5823,7 @@
     const dt = String(t.datetime).replace('T', ' ');
     return `<div class="card">${viewHeadHtml('🚌 تفاصيل الرحلة')}
     <p style="margin-top:0"><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted">📅 ${esc(boardDayLabel(dt.slice(0, 10)))} — ${esc(dt.slice(0, 10))}</span></p>
+    <span class="muted">📅 ${esc(boardDayLabel(dt.slice(0, 10)))} — ${esc(dt.slice(0, 10))}</span>${(t.stops&&t.stops.length)?`<br><span class="muted">📍 يمر بـ: ${esc(tripStopsLabel(t))} — يمكنك الصعود أو النزول عند أي محطة على المسار، ومقعدك يُحجز على مقطعك فقط.</span>`:''}</p>
     ${tripDriverCard(t) || (t.driverName ? `<div class="captain"><span class="avatar">${esc((t.driverName || '؟').trim().charAt(0))}</span><div class="cinfo"><div class="cname">${esc(t.driverName)} <span class="badge ok">سائق الرحلة</span></div>
     <div class="cmeta">${t.driverRating != null ? `★ ${t.driverRating}` : 'سائق جديد — لا تقييمات بعد'}${t.vehicleMake ? ` — 🚗 ${esc(t.vehicleMake)} — لوحة ${esc(t.vehiclePlate || '')}` : ''}</div></div></div>` : '')}
     ${dv.vehicle ? `<p>🚗 <b>المركبة:</b> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>${dv.vehicle.year ? ` — موديل ${esc(dv.vehicle.year)}` : ''} — سعة ${esc(dv.vehicle.capacity)} مقاعد ركاب</p>` : (t.vehicleMake ? `<p>🚗 <b>المركبة:</b> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate || '')}</span>${t.vehicleYear ? ` — موديل ${esc(t.vehicleYear)}` : ''} — سعة ${esc(t.vehicleCapacity)} مقاعد ركاب</p>` : '')}
@@ -5644,6 +5867,21 @@
     return { raw: s };
   }
   function ticketEligible(b){ return !!b && !!b.price_snapshot && ['assigned', 'awaiting_driver', 'accepted', 'boarded', 'completed'].includes(b.status); }
+  /* v45 (Stage 13, أ4): when the booking rides only PART of its
+     trip's route, the ticket says so — the trip's full route plus
+     its stops — while the route header above keeps the passenger's
+     own boarding → alighting pair. */
+  function ticketSegmentRow(b){
+    if (!b || !b.tripId) return '';
+    const t = state.trips.find(x => x.id === b.tripId);
+    if (!t) return '';
+    const pts = tripPoints(t);
+    if (pts.length <= 2) return '';
+    const bi = b.boardIdx != null ? b.boardIdx : 0;
+    const ai = b.alightIdx != null ? b.alightIdx : pts.length - 1;
+    if (bi <= 0 && ai >= pts.length - 1) return '';
+    return `<tr><td>مقطع من رحلة</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))} (يمر بـ: ${esc(tripStopsLabel(t))})</td></tr>`;
+  }
   function ticketView(u){
     const b = state.bookings.find(x => x.id === ui.ticketId);
     if (!b || b.passengerId !== u.id || !ticketEligible(b))
@@ -5655,7 +5893,8 @@
     <div class="ticket-route"><div><div class="ticket-time">${esc(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow">🚌 ←</div><div><div class="ticket-time">${esc(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
     <table class="price-sum ticket-rows">
     <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
-    <tr><td>المقاعد</td><td>${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}</td></tr>
+    <tr><td>المقاعد</td><td>${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}</td></tr>
+    ${ticketSegmentRow(b)}
     ${b.isPrivate ? '<tr><td>نوع الحجز</td><td>🚗 خاص — السيارة كاملة</td></tr>' : ''}
     <tr><td>نقطة الصعود</td><td>${pickupLabel(b)}</td></tr>
     <tr><td>طريقة الدفع</td><td>${b.paymentMethod === 'cliq' ? 'CliQ — للسائق' : 'نقداً — للسائق'}</td></tr>
@@ -5698,7 +5937,7 @@
     const settled = paymentSettled(b);
     return `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>
     <div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
-    <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}${b.isPrivate ? ' — 🚗 حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
+    <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}${b.isPrivate ? ' — 🚗 حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
     <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
     <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br>${statusTracksHtml(b)}</div></div>
     <p style="margin:8px 0 0">${b.price_snapshot ? (settled ? `<span class="badge ok">الدفع: أكدتَ الاستلام ✔</span>` : `<span class="badge warn">الدفع (${b.paymentMethod === 'cliq' ? 'CliQ' : 'نقداً'}): لم تُسوَّ بعد</span>`) : ''}</p>
@@ -5753,7 +5992,7 @@
     if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`+myWaitlistHtml(u);
     return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${mine.map(b=>`<div class="bk-card">
     <div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
-    <span class="muted">🕐 ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${b.seats} مقعد — الاستلام: ${pickupLabel(b)}</span></div>
+    <span class="muted">🕐 ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${seatNumbersLabel(b) || (b.seats + ' مقعد')} — الاستلام: ${pickupLabel(b)}</span></div>
     <div>${b.price_snapshot?`<span class="bk-price">${b.price_snapshot.total} د.أ</span>`:`<span class="badge warn">تسعيرة تقديرية</span>`}</div></div>
     <p style="margin:8px 0 0">${statusTracksHtml(b)} ${b.immediate?'<span class="badge warn">⚡ طلب فوري</span>':'<span class="badge">📅 حجز مسبق</span>'}${b.isPrivate?'<span class="badge info">🚗 حجز خاص — السيارة كاملة</span>':''}</p>
     ${bookingTimeline(b)}
@@ -6028,7 +6267,7 @@
     if (!t) return '';
     const live = state.bookings.filter(b => b.tripId === t.id && ['accepted', 'boarded', 'awaiting_driver'].includes(b.status));
     const started = !!t.startedAt;
-    const rows = live.length ? live.map(b => `<tr><td>${b.status === 'awaiting_driver' ? 'راكب برق' : esc(b.passengerName || userName(b.passengerId))}</td><td>${pickupLabel(b)}</td><td>${b.seats}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')
+    const rows = live.length ? live.map(b => `<tr><td>${b.status === 'awaiting_driver' ? 'راكب برق' : esc(b.passengerName || userName(b.passengerId))}</td><td>${pickupLabel(b)}</td><td>${seatNumbersLabel(b) || b.seats}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')
       : '<tr><td colspan="4" class="muted">لا حجوزات بعد — الرحلة منشورة وبانتظار الركاب.</td></tr>';
     const firstLive = live.find(b => b.status === 'accepted' || b.status === 'boarded');
     const issueOpen = ui.tripIssueFor === t.id;
@@ -6060,7 +6299,10 @@
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(seatCap(),d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(seatCap(),d.vehicle.capacity)}" value="${Math.min(seatCap(),d.vehicle.capacity)}"></div>
-    <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div></div>
+    <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div>
+    <div><label>محطة توقف ١ (اختياري)</label><select name="stop1"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
+    <div><label>محطة توقف ٢ (اختياري)</label><select name="stop2"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
+    <div><label>محطة توقف ٣ (اختياري)</label><select name="stop3"><option value="">— بدون توقف —</option>${centerOptions('')}</select><span class="muted">محطات تمر بها الرحلة بالترتيب بين الانطلاق والوجهة — يستطيع الراكب الصعود/النزول عندها، ويُحجز مقعده على مقطعه فقط.</span></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
     <h3>رحلاتي</h3>${myTrips.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا رحلات بعد</p>'}</div>
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>

@@ -170,6 +170,28 @@
    Auth screens, identity, other prices, the seat cap and masking:
    untouched.
 
+   STAGE 13 (v45, 2026-12-06 — backend/stage13/stage13-bundle3.sql):
+   design-images Bundle 3 — أ3 the seat map + per-seat inventory
+   (booking_seats + the trip_seat_map occupancy view: numbered
+   seats, shown green/red/blue per IMG_0647), أ4 segment booking
+   (a seat is held only over the legs its passenger rides and
+   resells after alighting; book_trip_seats gains p_board /
+   p_alight / p_seat_numbers and prices the EFFECTIVE centre pair
+   through the existing fare function — no new pricing model), أ5
+   trip stops (publish_trip gains p_stops: optional ordered
+   intermediate CENTRE stops, rendered «يمر بـ» from the
+   published_trips.stops column / trip_stops read). trips.
+   seats_taken is now the PEAK leg occupancy (trip_refresh_taken)
+   — identical to the old arithmetic on stop-less trips, which is
+   every pre-Stage-13 trip; the release writers (cancel / decline
+   / no-show / complete-on-stop-trips) refresh it after their
+   status flip, and occupancy itself is derived from live booking
+   statuses, so a flip frees exactly the seats and span held.
+   Every new call degrades honestly (404 → connection notice, no
+   local write; the seat-map read is failure-tolerant) until the
+   SQL is applied. Money model, the seat cap, masking, the auth
+   screens and identity: untouched.
+
    STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
    the remaining-fixes batch of the same audit. Server-side:
    reject_booking computes the no_driver outcome itself (the client
