@@ -150,6 +150,26 @@
    SQL is applied. No pricing, money-model, masking or seat-cap
    behaviour changes.
 
+   STAGE 12 (v44, 2026-12-06 — backend/stage12/stage12-group-
+   waitlist.sql): the owner's two approved additions (plan §8
+   Q4/Q5 as amended §9). (A) book_trip_private — the whole-car
+   group booking: an ordinary bookings row with seats = the trip's
+   seats_total and is_private = true, charged the FLAT admin price
+   settings.private_booking_price (default 15 JOD — NOT seats ×
+   fare), under the seats writer's full guard set (empty car only,
+   close window, booking_mode + masking identical); completing it
+   accrues commission through the UNCHANGED complete_booking path
+   (per-seat rate × seats_total — CONTRACT §2). (B) trip_waitlist
+   + join_waitlist / leave_waitlist + run_waitlist_notifications:
+   the FIFO waiting list for full trips — a state-derived
+   maintenance pass (expire / reconcile / notify, strict FIFO,
+   status-flip dedupe) so a seat release is delayed at most one
+   throttle window, never missed; a notification is an alert, not
+   a reservation. Every new call degrades honestly (404 →
+   connection notice, no local write) until the SQL is applied.
+   Auth screens, identity, other prices, the seat cap and masking:
+   untouched.
+
    STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
    the remaining-fixes batch of the same audit. Server-side:
    reject_booking computes the no_driver outcome itself (the client

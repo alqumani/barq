@@ -34,6 +34,12 @@
     bookingMode: 'instant',      // 'instant' | 'driver_approval' — PRD §6.6: how a published-trip seat booking confirms
     bookingExpiryGraceMinutes: 60, // grace after trip time before the sweep expires a pool booking / marks no_show
     acceptanceTimeoutMinutes: 0, // PRD §28.8 hook: 0 = disabled (owner's value still open)
+    // Whole-car private booking (v44, Stage 12 — backend/stage12): the flat
+    // price a customer pays to book an ENTIRE car for himself (owner ruling
+    // 2026-12-06: 15 JOD flat, NOT seats × fare). Admin-editable in
+    // «إعدادات التسعير والنقاط»; the settings row is authoritative and
+    // book_trip_private charges it server-side — this copy only drives display.
+    privateBookingPrice: 15,     // JOD flat for a whole-car private booking
     faqItems: [],                // PRD §11.8: help FAQ content (settings JSON)
     onboardingSlides: [],        // PRD §11.1: the 3 intro slides for a brand-new user (settings JSON)
     // PLATFORM DUES CliQ (owner model, corrected 2026-12-04): these are the ADMIN/PLATFORM aliases.

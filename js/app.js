@@ -396,6 +396,11 @@
          public_config has no such key, which reads as 0 = the cutoff
          is OFF (the pre-Stage-11 behaviour), never as a wrong number. */
       bookingCloseMinutes: Number(row.booking_close_minutes) || 0,
+      /* v44 (Stage 12): the whole-car private booking price — a
+         pre-cutover public_config has no such key, which reads as
+         the SQL default 15 (display only; book_trip_private does
+         not exist pre-cutover and the action fails honestly). */
+      privateBookingPrice: row.private_booking_price == null ? 15 : Number(row.private_booking_price),
       bookingExpiryGraceMinutes: Number(row.booking_expiry_grace_minutes) || 0,
       acceptanceTimeoutMinutes: Number(row.acceptance_timeout_minutes) || 0,
       faqItems: Array.isArray(row.faq_items) ? row.faq_items : [],
@@ -808,6 +813,9 @@
       passengerName:row.passenger_name||null, passengerPhone:row.passenger_phone||null,
       driverName:row.driver_name||null, rating:(row.rating==null?null:row.rating),
       immediate:!!row.immediate, requiresQuote:!!row.requires_quote,
+      /* v44 (Stage 12): the whole-car private booking flag
+         (bookings.is_private, s1) — absent pre-cutover, reads false. */
+      isPrivate:!!row.is_private,
       paymentPassengerMarkedAt:row.payment_passenger_marked_at||null, paymentDriverConfirmedAt:row.payment_driver_confirmed_at||null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToParcel(row){
@@ -1013,8 +1021,14 @@
          the driver incoming list. Failure-tolerant like parcels_pool:
          a missing view (pre-cutover server) degrades to "no pool
          rows", never a failed load. */
-      sbRest('GET', 'bookings_pool?select=*').catch(() => null)
-    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels, poolBookings]) => {
+      sbRest('GET', 'bookings_pool?select=*').catch(() => null),
+      /* v44 (Stage 12): the trip waitlist (trip_waitlist, s3) — RLS
+         shapes it per caller: a passenger gets ONLY his own entries,
+         a driver the entries on HIS trips, an admin all. Failure-
+         tolerant like the pool views: a missing table (pre-cutover
+         server) degrades to "no entries", never a failed load. */
+      sbRest('GET', 'trip_waitlist?select=*').catch(() => null)
+    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels, poolBookings, waitlist]) => {
       if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
         throw new Error('trips-money empty');
       REF.tripsMoney.trips = trips || []; REF.tripsMoney.bookings = bookings || [];
@@ -1022,6 +1036,7 @@
       REF.tripsMoney.parcels = parcels || []; REF.tripsMoney.poolParcels = Array.isArray(poolParcels) ? poolParcels : [];
       REF.tripsMoney.commissions = commissions || [];
       REF.tripsMoney.payments = payments || []; REF.tripsMoney.board = board || [];
+      REF.tripsMoney.waitlist = Array.isArray(waitlist) ? waitlist : [];
       /* v39 (Stage 7): the codes rows the caller may read (sender +
          admin per RLS), indexed by parcel uuid for tmRowToParcel. A
          non-array answer degrades to "no codes visible", never to a
@@ -1039,6 +1054,22 @@
       return true;
     }).catch(() => { REF.tripsMoney._promise = null; return false; });
     return REF.tripsMoney._promise;
+  }
+  /* v44 (Stage 12): the waitlist rows in the client's shape. RLS
+     already scoped them (own entries / my trips' entries / all for
+     admin) — the helpers only translate ids and read own state. */
+  function waitlistRows(){
+    return (REF.tripsMoney.waitlist || []).map(w => ({
+      id: w.app_id, tripId: tmTripAppId(w.trip_id), passengerId: tmUserAppId(w.passenger_id),
+      seats: w.seats, status: w.status, createdAt: w.created_at, notifiedAt: w.notified_at || null
+    }));
+  }
+  function myWaitlistEntry(tripId){
+    const u = me(); if (!u) return null;
+    return waitlistRows().find(w => w.tripId === tripId && w.passengerId === u.id && (w.status === 'waiting' || w.status === 'notified')) || null;
+  }
+  function tripWaitlistCount(tripId){
+    return waitlistRows().filter(w => w.tripId === tripId && (w.status === 'waiting' || w.status === 'notified')).length;
   }
   /* ----- Foundation Stage 5 (v37): complaints / notifications / audit -----
      The Stage 4 tables are the money record; Stage 5 adds the three
@@ -1296,11 +1327,16 @@
       /* v43 (Stage 11, ب4): the day/hour trip reminders ride the same
          throttled pass; a pre-cutover server 404s and this is a
          silent no-op, exactly like the two calls above. */
-      sbRpc('run_booking_reminders', {}).catch(() => null)
-    ]).then(([maint, sweep, rem]) => {
+      sbRpc('run_booking_reminders', {}).catch(() => null),
+      /* v44 (Stage 12): the waitlist pass (s5) rides the same
+         throttled maintenance — state-derived, so a seat release
+         is delayed at most one window, never missed. */
+      sbRpc('run_waitlist_notifications', {}).catch(() => null)
+    ]).then(([maint, sweep, rem, wl]) => {
       const changed = (maint && (Number(maint.subscription_alerts) > 0 || Number(maint.document_alerts) > 0))
         || (sweep && (Number(sweep.expired) > 0 || Number(sweep.no_show) > 0 || Number(sweep.timed_out) > 0))
-        || (rem && (Number(rem.day_reminders) > 0 || Number(rem.hour_reminders) > 0));
+        || (rem && (Number(rem.day_reminders) > 0 || Number(rem.hour_reminders) > 0))
+        || (wl && (Number(wl.notified) > 0 || Number(wl.expired) > 0 || Number(wl.booked) > 0));
       if (changed){ REF.notifs._promise = null; loadNotifications(); tmRefresh(); }
     }).catch(() => {});
   }
@@ -1584,6 +1620,19 @@
     if (!isFinite(dep)) return false;
     const delta = dep - Date.now();
     return delta > 0 && delta <= m * 60000; // the future window only — a departed trip is not "closed", it is gone
+  }
+  /* v44 (Stage 12): the whole-car private booking — the owner's
+     flat price (ruling 2026-12-06: 15 JOD, NOT seats × fare),
+     read from the settings exactly like every other price; the
+     server (book_trip_private, s2) charges the settings value,
+     this only drives display. */
+  function privateBookingPrice(){ const p = Number(S().privateBookingPrice); return (isFinite(p) && p >= 0) ? p : 15; }
+  function privatePriceOf(t){
+    const price = privateBookingPrice();
+    const per = tripPricePerSeat(t);
+    return { kind: 'private', routeFare: per ? per.routeFare : null, seats: t.vehicleCapacity,
+      fareTotal: price, geoCharge: 0, total: price, requiresQuote: false, currency: 'JOD',
+      breakdown: ['حجز خاص — السيارة كاملة (' + t.vehicleCapacity + ' مقاعد): ' + price + ' د.أ — سعر ثابت من إدارة برق، لا يُحتسب بعدد المقاعد'] };
   }
   /* v41 (Stage 9, PRD §12.2): driver verification states, incl. the new
      needs_completion — an admin request for missing documents, NOT a
@@ -2304,7 +2353,10 @@
         b.status = 'no_show';
         audit(u.name, `تسجيل عدم حضور راكب الحجز ${id}`);
         save(); render();
-        if (serverRes) tmRefresh();
+        if (serverRes){ tmRefresh();
+          /* v44 (Stage 12): freed seats may wake the waitlist. */
+          sbRpc('run_waitlist_notifications', {}).catch(() => null);
+        }
       };
       if (tmLoaded()){
         tmCall('driver_mark_no_show', { p_booking: b.tableAppId || b.id }, {
@@ -2905,7 +2957,12 @@
       const finish = (serverRes) => {
         releaseTripSeats(b);
         b.status='cancelled'; audit(u.name, `إلغاء حجز ${id}`); save(); render();
-        if (serverRes) tmRefresh();
+        if (serverRes){ tmRefresh();
+          /* v44 (Stage 12): the freed seats may wake the trip's
+             waitlist — fire the pass now instead of waiting for the
+             next maintenance window (best-effort, state-derived). */
+          sbRpc('run_waitlist_notifications', {}).catch(() => null);
+        }
       };
       if (tmLoaded()){
         tmCall('cancel_booking', { p_booking: b.tableAppId || b.id }, {
@@ -2991,7 +3048,91 @@
       }
       connFail();
     },
-    cancelTripBooking(tripId){ delete ui.tripConfirm[tripId]; if (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ui.confirm=null; render(); },
+    cancelTripBooking(tripId){ delete ui.tripConfirm[tripId]; if (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ui.confirm=null; if (ui.confirm && ui.confirm.kind==='private' && ui.confirm.tripId===tripId) ui.confirm=null; render(); },
+    /* ---------- v44 (Stage 12): whole-car private booking + waitlist ----------
+       The two owner-approved additions (backend/stage12). The private
+       booking books the trip's ENTIRE car at the flat admin price
+       (settings.private_booking_price) — never seats × fare — and the
+       waitlist queues a passenger for a full trip; both execute ONLY
+       through their guarded RPCs via tmCall (server rejection = alert +
+       NO local write; pre-cutover 404 = connFail, exactly like every
+       Stage 4+ write — there is no legacy path for either). */
+    bookTripPrivate(tripId){ const t=state.trips.find(x=>x.id===tripId); if(!t) return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; }
+      const drv = state.users.find(x=>x.id===t.driverId);
+      if (drv && drv.status==='suspended'){ alert('هذه الرحلة غير متاحة للحجز حالياً'); return; }
+      if ((t.bookedSeats||0) > 0){ alert('الحجز الخاص متاح فقط عندما تكون السيارة شاغرة بالكامل — هذه الرحلة عليها حجوزات بالفعل'); return; }
+      if (bookingClosedFor(t)){ alert('أُغلق الحجز على هذه الرحلة — الانطلاق قريب'); return; }
+      const price = privatePriceOf(t);
+      ui.confirm = { kind:'private', tripId, seats: t.vehicleCapacity, total: price.total, price, paymentMethod:'cash' };
+      ui.tab = 'confirm';
+      render();
+    },
+    confirmPrivateBooking(tripId){ const t=state.trips.find(x=>x.id===tripId); const u=me();
+      if (!t || !u) return;
+      if (iAmSuspended()){ ui.confirm=null; alert(SUSP_MSG); render(); return; }
+      const drv = state.users.find(x=>x.id===t.driverId);
+      if (drv && drv.status==='suspended'){ ui.confirm=null; alert('هذه الرحلة غير متاحة للحجز حالياً'); render(); return; }
+      if (t.status !== 'open' || (t.bookedSeats||0) > 0){ ui.confirm=null; alert('تعذّر إتمام الحجز الخاص: السيارة لم تعد شاغرة بالكامل أو الرحلة مغلقة'); render(); return; }
+      const payM = (ui.confirm && ui.confirm.kind==='private' && ui.confirm.tripId===tripId && ui.confirm.paymentMethod==='cliq') ? 'cliq' : 'cash';
+      const price = privatePriceOf(t);
+      const bk = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
+        fromId:t.fromId, toId:t.toId, pickupZoneId:baseZoneId(t.fromId), dropoffZoneId:baseZoneId(t.toId), pickupType:'center', pickupAddress:'',
+        datetime:t.datetime, seats:t.vehicleCapacity, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price), isPrivate:true };
+      hideClientKey(bk, bk.clientKey);
+      if (payM==='cliq') bk.paymentStatus='pending_driver_confirmation';
+      /* The server is authoritative: book_trip_private (s2) re-checks the
+         empty car under the trip row lock, charges the settings flat
+         price and flips the trip full atomically. A rejection (car no
+         longer empty, close window, mode) writes NOTHING locally. */
+      const finish = (serverRes) => {
+        bk.tableAppId = serverRes.booking_app_id;
+        bk.price_snapshot = Object.assign({}, bk.price_snapshot, { total: serverRes.total });
+        t.bookedSeats = serverRes.seats_taken; t.availableSeats = 0; t.status = 'full';
+        state.bookings.unshift(bk);
+        if (payM==='cliq') addPayment('booking', bk.id, bk.price_snapshot.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
+        ui.confirm = null;
+        audit(u.name, `حجز خاص (سيارة كاملة) في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
+      };
+      if (tmLoaded()){
+        tmCall('book_trip_private', { p_trip: t.tableAppId || t.id, p_pay: payM, p_key: bk.clientKey }, {
+          ok: res => { finish(res); tmRefresh(); },
+          reject: () => { ui.confirm = null; alert('تعذّر إتمام الحجز الخاص: السيارة لم تعد شاغرة بالكامل أو الرحلة مغلقة'); render(); },
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    joinWaitlist(tripId){ const t=state.trips.find(x=>x.id===tripId); if(!t) return;
+      if (iAmSuspended()){ alert(SUSP_MSG); return; }
+      const input=document.getElementById('wl-'+tripId);
+      const seats=parseInt(input?input.value:'1',10) || 1;
+      if (tmLoaded()){
+        tmCall('join_waitlist', { p_trip: t.tableAppId || t.id, p_seats: seats }, {
+          ok: res => { alert(res && res.duplicate ? 'أنت مسجّل في قائمة انتظار هذه الرحلة أصلاً' : 'تم تسجيلك في قائمة الانتظار — سنعلمك فور توفر مقعد'); tmRefresh(); },
+          reject: (err) => {
+            const m = String((err && err.message) || err || '');
+            if (m.indexOf('seats available') >= 0) alert('توجد مقاعد متاحة الآن في هذه الرحلة — احجزها مباشرة من بطاقة الرحلة');
+            else if (m.indexOf('already booked') >= 0) alert('لديك حجز قائم على هذه الرحلة أصلاً');
+            else if (m.indexOf('own trip') >= 0) alert('لا يمكنك الانضمام لقائمة انتظار رحلتك أنت');
+            else if (m.indexOf('trip gone') >= 0 || m.indexOf('not waitlistable') >= 0) alert('هذه الرحلة لم تعد متاحة لقائمة الانتظار');
+            else alert('تعذّر الانضمام لقائمة الانتظار — حاول مجدداً');
+          },
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    leaveWaitlist(tripId){ const t=state.trips.find(x=>x.id===tripId); if(!t) return;
+      if (tmLoaded()){
+        tmCall('leave_waitlist', { p_trip: t.tableAppId || t.id }, {
+          ok: () => { tmRefresh(); },
+          reject: () => alert('تعذّر إلغاء الانتظار — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
     /* ---------- Booking confirmation screen (v28, owner's Uber/Careem order) ----------
        The results «تأكيد الطلب» button no longer creates the booking inline:
        it opens the full-screen «أكّد التفاصيل» view (route map + bottom
@@ -3947,6 +4088,11 @@
       /* v43 (Stage 11, ب5): the booking close time — an integer >= 0;
          0 disables the cutoff. */
       if (f.bookingCloseMinutes){ bcm=num('bookingCloseMinutes'); if (bcm===null || bcm<0){ alert('وقت إغلاق الحجز يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      /* v44 (Stage 12): the whole-car private booking price — a
+         non-negative money value like every other; invalid aborts
+         the whole save. */
+      let pbp=null;
+      if (f.privateBookingPrice){ pbp=num('privateBookingPrice'); if (pbp===null || pbp<0){ alert('سعر حجز السيارة كاملة يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.bookingExpiryGraceMinutes){ bgm=num('bookingExpiryGraceMinutes'); if (bgm===null || bgm<0){ alert('مهلة سماح انتهاء الحجز يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.acceptanceTimeoutMinutes){ atm=num('acceptanceTimeoutMinutes'); if (atm===null || atm<0){ alert('مهلة قبول السائق يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       const parseJsonList = (el, keys, label) => {
@@ -3981,6 +4127,7 @@
         if (atm !== null) payload.acceptance_timeout_minutes = Math.round(atm);
         if (f.bookingMode) payload.booking_mode = f.bookingMode.value === 'driver_approval' ? 'driver_approval' : 'instant';
         if (bcm !== null) payload.booking_close_minutes = Math.round(bcm);
+        if (pbp !== null) payload.private_booking_price = pbp;
         if (faqJson !== null) payload.faq_items = faqJson;
         if (obJson !== null) payload.onboarding_slides = obJson;
         if (f.cliqAlias) payload.cliq_alias = f.cliqAlias.value.trim();
@@ -5220,6 +5367,18 @@
       seats = c.seats; price = c.price;
       driverHtml = tripDriverCard(t);
       btnLabel = 'تأكيد حجز المقعد'; btnAction = `A.confirmTripBooking('${t.id}')`;
+    } else if (c.kind === 'private'){
+      /* v44 (Stage 12): the whole-car confirmation — same sheet, the
+         seats line names the private booking, the price is the flat
+         admin price (priceBox renders the 'private' breakdown). */
+      const t = state.trips.find(x=>x.id===c.tripId);
+      if (!t) return `<div class="card">${viewHeadHtml('أكّد التفاصيل')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع واختر رحلة أخرى.</p></div>`;
+      fromId = t.fromId; toId = t.toId;
+      fromText = centerName(t.fromId); toText = centerName(t.toId);
+      dtText = '🕐 ' + esc(String(t.datetime).replace('T', ' '));
+      seats = c.seats; price = c.price;
+      driverHtml = tripDriverCard(t);
+      btnLabel = 'تأكيد حجز السيارة كاملة'; btnAction = `A.confirmPrivateBooking('${t.id}')`;
     } else {
       const v = bookFormValues();
       fromId = v.fromId; toId = v.toId;
@@ -5238,7 +5397,7 @@
     <div class="confirm-mapwrap">${mapHtml}${backBtnHtml('map')}</div>
     <div class="card confirm-sheet"><h2>أكّد التفاصيل</h2>
     <p class="confirm-route"><b>من:</b> ${esc(fromText)}${fromPath ? `<br><span class="muted">${esc(fromPath)}</span>` : ''}<br><b>إلى:</b> ${esc(toText)}${toPath ? `<br><span class="muted">${esc(toPath)}</span>` : ''}</p>
-    <p class="muted" style="margin-top:0">${dtText} — ${seats} ${seats === 1 ? 'مقعد' : 'مقاعد'}</p>
+    <p class="muted" style="margin-top:0">${dtText} — ${c.kind === 'private' ? `🚗 حجز خاص — السيارة كاملة (${seats} مقاعد)` : `${seats} ${seats === 1 ? 'مقعد' : 'مقاعد'}`}</p>
     ${driverHtml}
     <div id="bk-pricebox">${priceBox(price)}</div>
     <label>طريقة الدفع</label>
@@ -5367,8 +5526,23 @@
      Buttons carry type="button" because this cell is ALSO rendered inside the
      booking <form> (matching-trips section) where a default-type button would
      submit the request form instead of booking the seat. */
+  /* v44 (Stage 12): the full trip's action cell becomes the WAITLIST
+     cell (backend/stage12 s4) — the queue is the only honest action
+     left on a full trip. The queued passenger sees his place + the
+     leave button; everyone else gets the seats input + join button.
+     The trip's own driver and anonymous viewers keep the plain
+     «ممتلئة» badge (the server refuses them anyway). */
+  function waitlistCellHtml(t){
+    const u = me();
+    if (!u || u.id === t.driverId) return '<span class="badge bad">ممتلئة</span>';
+    const mine = myWaitlistEntry(t.id);
+    if (mine) return `<span class="row"><span class="badge info">🔔 أنت في قائمة الانتظار (${mine.seats} ${mine.seats === 1 ? 'مقعد' : 'مقاعد'})</span>
+    <button type="button" class="btn-sm btn-ghost" onclick="A.leaveWaitlist('${t.id}')">إلغاء الانتظار</button></span>`;
+    return `<span class="row"><span class="badge bad">ممتلئة</span><label>المقاعد <input id="wl-${t.id}" type="number" min="1" max="${seatCap()}" value="1" style="width:64px"></label>
+    <button type="button" class="btn-sm btn" onclick="A.joinWaitlist('${t.id}')">🔔 نبّهني عند توفر مقعد</button></span>`;
+  }
   function tripActionCell(t){
-    if (t.availableSeats<=0) return '<span class="badge bad">ممتلئة</span>';
+    if (t.availableSeats<=0) return waitlistCellHtml(t);
     // v28: a suspended driver's trips refuse new bookings (guarded again in
     // bookTrip/confirmTripBooking — this is the visible state of that rule).
     const drv = state.users.find(x=>x.id===t.driverId);
@@ -5380,9 +5554,14 @@
     /* v28: step 1 only — seat count + «احجز مقعداً». bookTrip validates and
        opens the full-screen «أكّد التفاصيل» confirmation screen; the old
        inline price-confirm branch on the row is gone (the screen replaced
-       it — same executor, same record). */
+       it — same executor, same record).
+       v44 (Stage 12): on a COMPLETELY EMPTY car the whole-car private
+       booking joins the cell (the flat admin price; the server refuses
+       it the moment any seat is taken — book_trip_private, s2). */
+    const privateBtn = (t.bookedSeats||0) === 0
+      ? `<button type="button" class="btn-sm btn-ghost" onclick="A.bookTripPrivate('${t.id}')">🚗 السيارة كاملة — ${privateBookingPrice()} د.أ</button>` : '';
     return `<span class="row"><label>المقاعد <input id="ts-${t.id}" type="number" min="1" max="${Math.min(seatCap(),t.availableSeats)}" value="1" style="width:64px"></label>
-    <button type="button" class="btn-sm btn" onclick="A.bookTrip('${t.id}')">احجز مقعداً</button></span>`;
+    <button type="button" class="btn-sm btn" onclick="A.bookTrip('${t.id}')">احجز مقعداً</button>${privateBtn}</span>`;
   }
   /* v42 (Stage 10, أ1): the trips tab IS the timetable board now —
      filters on top, then one section per day with its trips in
@@ -5477,6 +5656,7 @@
     <table class="price-sum ticket-rows">
     <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
     <tr><td>المقاعد</td><td>${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}</td></tr>
+    ${b.isPrivate ? '<tr><td>نوع الحجز</td><td>🚗 خاص — السيارة كاملة</td></tr>' : ''}
     <tr><td>نقطة الصعود</td><td>${pickupLabel(b)}</td></tr>
     <tr><td>طريقة الدفع</td><td>${b.paymentMethod === 'cliq' ? 'CliQ — للسائق' : 'نقداً — للسائق'}</td></tr>
     <tr><td>السعر</td><td>${b.price_snapshot.total} د.أ</td></tr>
@@ -5518,7 +5698,7 @@
     const settled = paymentSettled(b);
     return `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>
     <div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
-    <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'} — الاستلام: ${pickupLabel(b)}</span><br>
+    <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}${b.isPrivate ? ' — 🚗 حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
     <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
     <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br>${statusTracksHtml(b)}</div></div>
     <p style="margin:8px 0 0">${b.price_snapshot ? (settled ? `<span class="badge ok">الدفع: أكدتَ الاستلام ✔</span>` : `<span class="badge warn">الدفع (${b.paymentMethod === 'cliq' ? 'CliQ' : 'نقداً'}): لم تُسوَّ بعد</span>`) : ''}</p>
@@ -5551,14 +5731,31 @@
     <p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b> <span class="muted">(تُمنح +${Number(S().welcomePoints)||0} عند التسجيل و+${Number(S().pointsPerTrip)||0} عن كل رحلة مكتملة)</span></p>
     ${hist.length?hist.map(e=>`<p><span class="badge ${e.delta>=0?'ok':'warn'}">${e.delta>=0?'+':''}${e.delta}</span> ${esc(e.reason)} <span class="muted">${esc(String(e.at).replace('T',' '))}</span></p>`).join(''):'<p class="muted">لا حركات نقاط بعد — أكمل رحلتك الأولى لتبدأ الجمع</p>'}</div>`;
   }
+  /* v44 (Stage 12): the passenger's own waitlist entries in «حجوزاتي» —
+     the queue places he holds (RLS gives him only his own rows). A
+     'notified' entry whose trip has seats open again gets the direct
+     booking jump; the notification itself never reserved anything. */
+  function myWaitlistHtml(u){
+    const mine = waitlistRows().filter(w => w.passengerId === u.id && (w.status === 'waiting' || w.status === 'notified'));
+    if (!mine.length) return '';
+    return `<div class="card"><h2>🔔 قائمة الانتظار</h2>${mine.map(w => {
+      const t = state.trips.find(x => x.id === w.tripId);
+      if (!t) return '';
+      const canBook = w.status === 'notified' && t.status === 'open' && (t.availableSeats || 0) >= w.seats;
+      return `<div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
+      <span class="muted">🕐 ${esc(String(t.datetime).replace('T',' '))} — ${w.seats} ${w.seats === 1 ? 'مقعد' : 'مقاعد'}</span></div>
+      <div><span class="badge ${w.status === 'notified' ? 'ok' : 'info'}">${w.status === 'notified' ? '🔔 توفرت مقاعد' : 'في الانتظار'}</span></div></div>
+      <p class="row" style="margin:8px 0 0">${canBook ? `<button class="btn-sm btn" onclick="A.openTrip('${t.id}')">احجز الآن</button>` : ''}<button class="btn-sm btn-ghost" onclick="A.leaveWaitlist('${t.id}')">إلغاء الانتظار</button></p></div>`;
+    }).join('')}</div>`;
+  }
   function myBookings(u){
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
-    if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`;
+    if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`+myWaitlistHtml(u);
     return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${mine.map(b=>`<div class="bk-card">
     <div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
     <span class="muted">🕐 ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${b.seats} مقعد — الاستلام: ${pickupLabel(b)}</span></div>
     <div>${b.price_snapshot?`<span class="bk-price">${b.price_snapshot.total} د.أ</span>`:`<span class="badge warn">تسعيرة تقديرية</span>`}</div></div>
-    <p style="margin:8px 0 0">${statusTracksHtml(b)} ${b.immediate?'<span class="badge warn">⚡ طلب فوري</span>':'<span class="badge">📅 حجز مسبق</span>'}</p>
+    <p style="margin:8px 0 0">${statusTracksHtml(b)} ${b.immediate?'<span class="badge warn">⚡ طلب فوري</span>':'<span class="badge">📅 حجز مسبق</span>'}${b.isPrivate?'<span class="badge info">🚗 حجز خاص — السيارة كاملة</span>':''}</p>
     ${bookingTimeline(b)}
     ${bookingPayHtml(b)}
     ${!b.price_snapshot?`<p class="muted">${QUOTE_MSG}</p>`:''}
@@ -5566,7 +5763,7 @@
     ${captainCard(b)}
     ${driverTrackHtml(b)}
     ${b.status==='pending_dispatch'?'<p class="muted">🔎 نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
-    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`;
+    <p class="row" style="margin-bottom:0">${ticketEligible(b)?`<button class="btn-sm btn" onclick="A.openTicket('${b.id}')">🎫 التذكرة</button>`:''}${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')">🔁 كرر الحجز</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the
@@ -5838,7 +6035,7 @@
     return `<section class="card">
       <h3>🚖 رحلتي القادمة <span class="badge ${started ? 'ok' : t.status === 'full' ? 'warn' : 'info'}">${started ? 'انطلقت' : statusAr(t.status)}</span></h3>
       <p style="margin:6px 0"><b>${esc(centerName(t.fromId))}</b> ← <b>${esc(centerName(t.toId))}</b> · 🕐 الانطلاق: ${esc(String(t.datetime).replace('T', ' '))}<br>
-      <span class="muted">المقاعد المحجوزة:</span> <b>${t.bookedSeats || 0}/${t.vehicleCapacity}</b></p>
+      <span class="muted">المقاعد المحجوزة:</span> <b>${t.bookedSeats || 0}/${t.vehicleCapacity}</b>${tripWaitlistCount(t.id) ? `<br><span class="muted">🔔 في قائمة الانتظار:</span> <b>${tripWaitlistCount(t.id)}</b> بانتظار توفر مقعد` : ''}</p>
       <div class="twrap"><table><tr><th>الراكب</th><th>نقطة الصعود</th><th>مقاعد</th><th>الحالة</th></tr>${rows}</table></div>
       <p class="row" style="margin:10px 0 0">
         <button class="btn-ghost" onclick="A.openTripDetails('${t.id}')">تفاصيل الرحلة</button>
@@ -6229,6 +6426,7 @@
     <div><label>شرائح التعريف للمستخدم الجديد — JSON: قائمة عناصر {&quot;title&quot;,&quot;text&quot;}</label>
     <textarea name="onboardingSlides" rows="4">${esc(JSON.stringify(s.onboardingSlides||[], null, 1))}</textarea></div>
     <div><label>وقت إغلاق حجز المقاعد قبل انطلاق الرحلة المنشورة (دقيقة) — 0 = لا إغلاق مبكر (v43، ب5)</label><input name="bookingCloseMinutes" type="number" step="1" min="0" value="${s.bookingCloseMinutes!=null?s.bookingCloseMinutes:30}"></div>
+    <div><label>سعر حجز السيارة كاملة لعميل واحد (حجز خاص) (د.أ) — سعر ثابت تضبطه الإدارة، لا يُحتسب بعدد المقاعد (v44)</label><input name="privateBookingPrice" type="number" step="0.25" min="0" value="${s.privateBookingPrice!=null?s.privateBookingPrice:15}"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(cliq.cliq_alias||'')}" placeholder="ALQUMANI"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(cliq.cliq_alias_alt||'')}" placeholder="ALQUMANI1"></div>
     <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(cliq.cliq_account_name||'')}" placeholder="اسم صاحب/حساب المنصة"></div>
