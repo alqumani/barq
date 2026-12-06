@@ -139,9 +139,9 @@ inside the 16 section functions in this stage.
 
 ## Cutover (filled at build time)
 - [x] Local suite green: 369/369 (TZ=UTC node --test tests/*.js, 2026-12-06)
-- [ ] Fresh-clone suite green: ___/___ (parent to run at publish)
-- [ ] Live «الإصدار 49» verified by direct fetch (parent, at publish)
-- [ ] Repo commits: ___ (parent, at publish)
+- [x] Fresh-clone suite green: 369/369 (manager, at publish)
+- [x] Live «الإصدار 49» verified by direct fetch (barq-v49)
+- [x] Repo commits: 286 (+ TEST_RESULTS §55 publish)
 
 ## Build notes (2026-12-06, local build)
 - **Sprite count:** the contract text says 19 symbols; the owner's mockup
