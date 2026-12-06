@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v51) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v52) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -172,12 +172,15 @@ test('D6: shell structure, presentation-only drawer action, untouched navigation
 test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hiding', () => {
   const s17 = css.slice(css.indexOf('/* ===== Stage 17: admin dashboard (owner mockup) ====='));
   assert.ok(s17.length > 1000, 'Stage 17 CSS section present');
-  for (const v of ['--bg:#f2f4fb', '--surface:#ffffff', '--ink:#131a36', '--muted:#5b6586', '--line:#e2e6f2',
-    '--brand:#2a4fd0', '--brand-soft:#e7ecff', '--head:#2a4fd0', '--good:#0e8a5d', '--warn:#a85f00',
+  // v52 (Stage 20): the owner ordered the shell's colours unified with the
+  // approved identity — the variable VALUES below are the identity mapping;
+  // the mockup's structure and the remaining pins are unchanged.
+  for (const v of ['--bg:#F5F5F5', '--surface:#ffffff', '--ink:#111111', '--muted:#5F5F5F', '--line:#E3E3E3',
+    '--brand:#111111', '--brand-soft:#FBF3D3', '--head:#111111', '--good:#0e8a5d', '--warn:#a85f00',
     '--font:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif',
     '--num:"Space Grotesk","IBM Plex Sans Arabic",sans-serif'])
     assert.ok(s17.includes(v), `light variable verbatim: ${v}`);
-  for (const v of ['--bg:#0c1126', '--surface:#141b36', '--ink:#edf0fb', '--brand:#7f9bff', '--head:#1a2a74'])
+  for (const v of ['--bg:#111111', '--surface:#1C1C1C', '--ink:#F5F5F5', '--brand:#F4C430', '--head:#000000'])
     assert.ok(s17.includes(v), `dark variable verbatim: ${v}`);
   assert.ok(s17.includes('@media (prefers-color-scheme:dark)') && s17.includes('.bqdash:not([data-theme="light"])'),
     'dark values under the OS scheme hook');
@@ -196,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 51'), 'footer stamp «الإصدار 51»');
-  assert.ok(sw.includes("const CACHE = 'barq-v51'"), 'service worker cache barq-v51');
+  assert.ok(index.includes('برق — الإصدار 52'), 'footer stamp «الإصدار 52»');
+  assert.ok(sw.includes("const CACHE = 'barq-v52'"), 'service worker cache barq-v52');
 });

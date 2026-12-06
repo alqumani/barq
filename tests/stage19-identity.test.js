@@ -6,8 +6,8 @@
    accent for primary actions and interaction points — never a flood
    colour and never small text on white (guidelines §4), so small
    brand-coloured text uses the accessible dark-amber derivative.
-   The admin shell (.bqdash) keeps the owner's own dashboard design
-   (Stage 17) in this stage — pinned as a deliberate exclusion (I9). */
+   The admin shell (.bqdash) initially kept the owner's dashboard
+   palette; at v52 (Stage 20) the owner ordered it unified too (I9). */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -47,20 +47,25 @@ test('I3: dark identity surfaces — header, hero and auth backdrop are black', 
   assert.ok(mainCss.includes('.logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}'), 'header tagline in yellow on black');
 });
 
-test('I4: the lightning-road symbol assets exist with the approved geometry and colours', () => {
+test('I4: the B+bolt symbol assets exist with the approved geometry and colours', () => {
   const sym = fs.readFileSync(path.join(root, 'assets', 'logo-symbol.svg'), 'utf8');
   const symDark = fs.readFileSync(path.join(root, 'assets', 'logo-symbol-dark.svg'), 'utf8');
   const lockup = fs.readFileSync(path.join(root, 'assets', 'logo-lockup.svg'), 'utf8');
   const icon = fs.readFileSync(path.join(root, 'icon.svg'), 'utf8');
+  // v52 (Stage 20): the owner replaced the road-bolt symbol with his own
+  // supplied design — a geometric "B" monogram whose left stroke is the
+  // bolt. The pins below follow the new geometry.
   for (const [name, svg] of [['symbol', sym], ['symbol-dark', symDark], ['lockup', lockup], ['icon', icon]]) {
-    assert.ok(svg.includes('points="168,14 118,104 146,104 122,196 192,88 160,88"'), `${name}: the bolt polygon`);
+    assert.ok(svg.includes('points="107,25 60,25 24,102 6,132 52,139 6,214 84,139 118,107 76,100"'), `${name}: the bolt polygon`);
     assert.ok(svg.includes('#F4C430'), `${name}: electric yellow present`);
-    assert.ok(svg.includes('stroke-dasharray="17 13"'), `${name}: the road centre line is part of the mark`);
+    assert.ok(svg.includes('points="120,25 202,25 233,53'), `${name}: the B monogram body`);
+    assert.ok(svg.includes('points="63,182 158,182 145,214 31,214"'), `${name}: the B base band`);
   }
-  assert.ok(sym.includes('<path fill="#111111"'), 'light symbol: black road');
-  assert.ok(symDark.includes('<path fill="#F5F5F5"'), 'dark symbol: off-white road');
+  assert.ok(sym.includes('fill="#111111"'), 'light symbol: black B');
+  assert.ok(symDark.includes('fill="#F5F5F5"'), 'dark symbol: off-white B');
   assert.ok(icon.includes('<rect width="240" height="240" rx="52" fill="#111111"/>'), 'app icon: black rounded tile');
   assert.ok(lockup.includes('برق') && lockup.includes('BARQ'), 'lockup carries both wordmarks');
+  assert.ok(lockup.includes("'Cairo'"), 'lockup wordmark in Cairo (the reference wordmark style)');
   for (const png of ['icon-192.png', 'icon-512.png', 'logo-original.png']) {
     assert.ok(fs.statSync(path.join(root, png)).size > 4000, `${png} rendered`);
   }
@@ -86,12 +91,15 @@ test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
 });
 
 test('I8: version stamps at 51', () => {
-  assert.ok(index.includes('الإصدار 51'), 'footer stamp v51');
-  assert.ok(sw.includes('barq-v51'), 'service worker cache v51');
+  assert.ok(index.includes('الإصدار 52'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v52'), 'service worker cache v51');
   assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
 });
 
-test('I9: deliberate exclusion — the admin shell keeps the owner mockup palette this stage', () => {
+test('I9: admin shell unified with the identity (Stage 20, owner order)', () => {
   const dash = css.split(marker)[1];
-  assert.ok(dash.includes('--brand:#2a4fd0'), 'admin palette untouched (owner ruling pending)');
+  assert.ok(dash.includes('--head:#111111'), 'admin header black');
+  assert.ok(dash.includes('--brand-soft:#FBF3D3'), 'admin tint is the identity tint');
+  assert.ok(dash.includes('background:#F4C430'), 'admin logo tile electric yellow');
+  assert.ok(!dash.includes('#2a4fd0') && !dash.includes('#7f9bff'), 'mockup blues retired');
 });
