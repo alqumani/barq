@@ -7,16 +7,20 @@ components and states in the product. Implemented in `css/style.css`
 
 ## 1. The symbol
 
-The lightning bolt and the road are **one mark**: a road sweeping up
-in perspective (dashed centre line following the curve), struck
-through by the electric-yellow bolt on the same diagonal. Never
-separate the bolt from the road idea; never stretch, compress or
-re-proportion the mark.
+The mark is the owner's supplied design (2026-12-06): a bold
+geometric **"B" monogram** whose left stroke is the electric-yellow
+lightning bolt — letter and bolt are **one mark**. Never separate
+the bolt from the letter; never stretch, compress or re-proportion
+the mark. The vector in `assets/` is a faithful redraw from the
+owner's reference image; the designer's original vector files, once
+delivered, replace it 1:1. The Arabic wordmark «برق» is set in
+**Cairo Black** — the heavy geometric style of the reference
+wordmark.
 
 | Asset | Use |
 |---|---|
-| `assets/logo-symbol.svg` | Symbol for light backgrounds (black road) |
-| `assets/logo-symbol-dark.svg` | Symbol for dark backgrounds (off-white road) |
+| `assets/logo-symbol.svg` | Symbol for light backgrounds (black B) |
+| `assets/logo-symbol-dark.svg` | Symbol for dark backgrounds (off-white B) |
 | `assets/logo-lockup.svg` | Horizontal lockup: symbol + برق / BARQ (live text — render in the app/browser so Arabic shaping and IBM Plex Sans Arabic apply) |
 | `icon.svg`, `icon-192.png`, `icon-512.png`, `logo-original.png` | App icon: dark-variant symbol on a black rounded tile |
 

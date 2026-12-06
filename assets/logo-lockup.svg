@@ -1,12 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 240" role="img" aria-label="BARQ برق — horizontal lockup">
-  <!-- Horizontal lockup (light backgrounds): symbol + برق / BARQ wordmarks.
-       Text is live text in IBM Plex Sans Arabic (the product font); render
-       inside the app/browser so Arabic shaping applies. -->
+  <!-- Horizontal lockup (light backgrounds): symbol + برق / BARQ.
+       The Arabic wordmark is live text in Cairo Black — the heavy
+       geometric style of the owner's reference wordmark; render inside
+       the app/browser so shaping and the font apply. -->
   <g>
-    <path fill="#111111" d="M18 190 C50 150, 78 128, 110 100 C144 70, 178 48, 222 32 L234 66 C196 84, 166 106, 142 134 C116 164, 88 190, 52 218 L12 208 Z"/>
-    <path d="M44 200 C74 162, 100 140, 126 116 C152 92, 184 68, 220 48" fill="none" stroke="#F5F5F5" stroke-width="7" stroke-linecap="round" stroke-dasharray="17 13"/>
-    <polygon fill="#F4C430" points="168,14 118,104 146,104 122,196 192,88 160,88"/>
+  <polygon fill="#F4C430" points="107,25 60,25 24,102 6,132 52,139 6,214 84,139 118,107 76,100"/>
+  <polygon fill="#111111" points="120,25 202,25 233,53 227,94 195,132 202,176 164,176 158,132 101,132 120,100 195,100 195,53 113,53"/>
+  <polygon fill="#111111" points="63,182 158,182 145,214 31,214"/>
   </g>
-  <text x="272" y="112" font-family="'IBM Plex Sans Arabic','Segoe UI',Arial,sans-serif" font-size="96" font-weight="700" fill="#111111">برق</text>
-  <text x="276" y="182" font-family="'Space Grotesk','IBM Plex Sans Arabic',Arial,sans-serif" font-size="56" font-weight="700" letter-spacing="8" fill="#111111">BARQ</text>
+  <text x="268" y="118" font-family="'Cairo','IBM Plex Sans Arabic',Arial,sans-serif" font-size="92" font-weight="900" fill="#111111">برق</text>
+  <text x="272" y="184" font-family="'Space Grotesk','IBM Plex Sans Arabic',Arial,sans-serif" font-size="54" font-weight="700" letter-spacing="8" fill="#111111">BARQ</text>
 </svg>

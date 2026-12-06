@@ -1,7 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="BARQ symbol — lightning road (dark backgrounds)">
-  <!-- Dark-background variant: road in off-white #F5F5F5 with black dashes,
-       bolt unchanged #F4C430. -->
-  <path fill="#F5F5F5" d="M18 190 C50 150, 78 128, 110 100 C144 70, 178 48, 222 32 L234 66 C196 84, 166 106, 142 134 C116 164, 88 190, 52 218 L12 208 Z"/>
-  <path d="M44 200 C74 162, 100 140, 126 116 C152 92, 184 68, 220 48" fill="none" stroke="#111111" stroke-width="7" stroke-linecap="round" stroke-dasharray="17 13"/>
-  <polygon fill="#F4C430" points="168,14 118,104 146,104 122,196 192,88 160,88"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="BARQ symbol — B monogram with lightning bolt (dark backgrounds)">
+  <!-- Dark-background variant: B in off-white #F5F5F5, bolt unchanged. -->
+  <polygon fill="#F4C430" points="107,25 60,25 24,102 6,132 52,139 6,214 84,139 118,107 76,100"/>
+  <polygon fill="#F5F5F5" points="120,25 202,25 233,53 227,94 195,132 202,176 164,176 158,132 101,132 120,100 195,100 195,53 113,53"/>
+  <polygon fill="#F5F5F5" points="63,182 158,182 145,214 31,214"/>
 </svg>
