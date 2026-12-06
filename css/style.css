@@ -200,6 +200,8 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
    key no .barq-map element ever reaches the DOM and the app looks unchanged. */
 .map-block{margin:12px 0}
 .barq-map{height:230px;border-radius:var(--radius);border:1px solid var(--line);background:var(--royal-soft);overflow:hidden}
+/* v46 (Stage 14): the shorter pin map inside the location sheet and the admin locality-coords editor. */
+.sheet-map{height:200px;margin-top:8px}
 @media(max-width:640px){ main{padding:var(--sp-4)} .logo{font-size:18px} table{font-size:12px} .captain{flex-wrap:wrap} .req-actions{min-width:120px} .bnav-lb{font-size:10px} .bnav-ic{font-size:18px} }
 footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 /* ----- v25 components: filter chips, departure board, chat booking,
