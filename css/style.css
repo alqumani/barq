@@ -523,3 +523,12 @@ body.bq-admin-mode > main{max-width:none;padding:0}
   .bqdash .bnav{display:none}
 }
 @media (prefers-reduced-motion:reduce){.bqdash *{transition:none!important}}
+
+/* Stage 23: assistant chat */
+.as-msgs{display:flex;flex-direction:column;gap:8px;margin:12px 0;max-height:50vh;overflow:auto}
+.as-row{display:flex}
+.as-row.me{justify-content:flex-end}
+.as-bubble{background:var(--panel2);border:1px solid var(--line);border-radius:14px;padding:9px 12px;max-width:85%;white-space:pre-wrap;line-height:1.6}
+.as-bubble.me{background:var(--yellow);color:#111;border-color:var(--yellow);font-weight:600}
+.as-compose{display:flex;gap:8px}
+.as-compose input{flex:1}
