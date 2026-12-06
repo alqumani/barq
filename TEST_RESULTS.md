@@ -1264,3 +1264,13 @@ users in both accept UPDATEs), applied live and re-verified above.
 Cleanup: all test rows and the 4 throwaway accounts deleted; final
 state query — users 1, auth 1, bookings/trips/parcels/subscriptions/
 drivers 0, booking_mode back to 'instant'. Fresh-clone suite: 85/85.
+
+## §48 — Stage 10 (v42): design-images Bundle 1 (board + details + e-ticket + driver verification) — 2026-12-06
+
+- **Scope:** plan items أ1 (timetable board), أ2 (trip-details card), ب1 (e-ticket with QR), ب2 (driver ticket verification + driver no-show). Package: backend/stage10/ (CONTRACT.md, sections/s1, stage10-bundle1.sql).
+- **SQL cutover (live, verified by state query):** exactly one object — `driver_mark_no_show(text)` (mirrors cancel_booking guards; assigned/accepted → no_show, seat release + full→open reopen, passenger notification, audit, idempotent duplicate). No schema/constraint changes; no_show status already existed (Stage 9 s5).
+- **Client v42:** tripsView rebuilt as a flight-style departure board (day grouping, من/إلى/date/seats filters, seats-left badge, «مقعد واحد متاح» scarcity, full trips stay visible; the old «بانتظار اكتمال الحجز» viability badge dropped per the owner's no-minimum ruling); tripDetailsView (route, driver + ★, vehicle, itemized price display, cancel-anytime policy text); ticketView in IMG_0662 layout (BRK-###### human code, QR payload BARQ1.<bookingId>.<tripId>.<check>); driver verify card (camera scan via vendored jsQR 1.4.0 Apache-2.0, manual-entry fallback verifying the identical payload against the driver's own bookings only) + driver «لم يحضر» two-step action. QR encoder js/qr.js written in-house (byte mode, ECC-M, V1–V10) and verified against the ZXing decoder during development (incl. the real 82-byte payload and Arabic UTF-8).
+- **Owner rulings applied this stage:** acceptance_timeout_minutes set to **15** live (settings row verified: 15 | instant | cap 4).
+- **Tests:** local suite 106/106 (85 carried + 21 new Q1–Q7). First fresh-clone run caught Rumi's publish omission — the 5 re-pinned older suites had not been uploaded (99/7) — fixed with commit a209ee4; second fresh clone: **106/106**.
+- **Publish:** 12 files in 7 commits + 1 re-pin commit = repo **239 commits**; live site verified by direct fetch: footer «الإصدار 42», sw cache barq-v42. (The checking browser's earlier «الإصدار 40» reading was its own stale service-worker cache.)
+- **Production state:** untouched apart from the new RPC + the timeout setting; owner account only, no test data created in this stage.
