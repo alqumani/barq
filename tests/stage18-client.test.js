@@ -10,7 +10,7 @@
        for a private booking and its audit line must not claim one;
    C3) the terms (§٢ الأسعار والدفع) statement of the commission rule
        carries the whole-car carve-out;
-   C4) version stamps — footer «الإصدار 56», cache barq-v56. */
+   C4) version stamps — footer «الإصدار 57», cache barq-v57. */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -51,7 +51,7 @@ test('C3: terms — the commission rule carries the whole-car carve-out', () => 
     'the old carve-out-free statement is gone');
 });
 
-test('C4: version stamps — footer «الإصدار 56», cache barq-v56', () => {
-  assert.ok(index.includes('برق — الإصدار 56'), 'footer reads «الإصدار 56»');
-  assert.ok(sw.includes("const CACHE = 'barq-v56'"), 'service worker cache is barq-v56');
+test('C4: version stamps — footer «الإصدار 57», cache barq-v57', () => {
+  assert.ok(index.includes('برق — الإصدار 57'), 'footer reads «الإصدار 57»');
+  assert.ok(sw.includes("const CACHE = 'barq-v57'"), 'service worker cache is barq-v57');
 });

@@ -2122,8 +2122,8 @@ test('P13: splash (1.9) — a brief overlay rides the first paint', async () => 
 });
 
 test('P14: version pins — v41 everywhere; pre-cutover degradation stays graceful', async () => {
-  assert.ok(idxSrc.includes('الإصدار 56'), 'the footer reads version 41');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(idxSrc.includes('الإصدار 57'), 'the footer reads version 41');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(configSrc.includes('STAGE 9 (v41'), 'config.js documents Stage 9');
   assert.ok(appJsSrc.includes('bookings_pool'), 'the client reads the pool view');
   assert.ok(appJsSrc.includes('run_phase1_maintenance'), 'the client triggers the maintenance pass');

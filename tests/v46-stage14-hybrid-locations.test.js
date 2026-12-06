@@ -1354,6 +1354,8 @@ function makeServer(initialRow, opts){
         'driver_mark_no_show',
         /* v43 (Stage 11): Bundle 2's writers (backend/stage11 s2/s4/s5). */
         'driver_mark_boarded', 'run_booking_reminders', 'driver_start_trip',
+        /* v57 (Stage 22): the server-verified ticket scan (backend/stage22 s1). */
+        'driver_scan_board',
         'driver_report_trip_issue', 'admin_cancel_trip',
         /* v44 (Stage 12): the waitlist writers + pass (s4/s5). */
         'join_waitlist', 'leave_waitlist', 'run_waitlist_notifications'];
@@ -1382,6 +1384,10 @@ function makeServer(initialRow, opts){
         };
         const addMonths = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); };
         const findBooking5 = k => bookings.find(b => b.app_id === k || b.id === k);
+        /* v57 (Stage 22): the mock's FNV-1a twin (mirrors barq_fnv1a). */
+        const fnvMock = s => { let h = 0x811c9dc5; const str = String(s == null ? '' : s); for (let i = 0; i < str.length; i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 0x01000193); } return h >>> 0; };
+        const tagOf = s => (fnvMock(s) % 1296).toString(36).toUpperCase().padStart(2, '0');
+        const codeOf = id => 'BRK-' + String(100000 + (fnvMock(id) % 900000));
         const findParcel5 = k => parcels.find(p => p.app_id === k || p.id === k);
         const findComplaint = k => complaints.find(c => c.app_id === k || c.id === k);
         const byUrgency = (a, b) => ((b.urgent ? 1 : 0) - (a.urgent ? 1 : 0)) || (a.created_at < b.created_at ? 1 : a.created_at > b.created_at ? -1 : 0);
@@ -1646,6 +1652,31 @@ function makeServer(initialRow, opts){
           b.status = 'boarded'; // NO seat release, NO money, NO notification (s2)
           logAudit5('تأكيد صعود راكب', 'booking', body.p_booking, {});
           return resp({ booking_app_id: body.p_booking, status: 'boarded' });
+        }
+        /* ---- Stage 22 RPC (backend/stage22 s1): the ticket scan ---- */
+        if (fn === 'driver_scan_board'){
+          if (opts.stage22 === false) return resp({ message: 'function not found' }, 404);
+          if (isSuspended5()) return fail('suspended');
+          const b = findBooking5(body.p_booking);
+          if (!b) return fail('no booking');
+          if (b.driver_id !== rec.tableUserId) return fail('not your booking'); // strict: no admin bypass on the scan path
+          if (body.p_check != null){
+            const t = trips.find(x => x.id === b.trip_id);
+            const tag = tagOf(b.app_id + '|' + (t ? t.app_id : '') + '|' + (b.passenger_phone || ''));
+            if (String(body.p_check).toUpperCase() !== tag) return fail('bad ticket code');
+          }
+          let duplicate = false;
+          if (b.status === 'boarded') duplicate = true;
+          else if (b.status === 'accepted'){
+            b.status = 'boarded';
+            logAudit5('مسح تذكرة — تأكيد صعود راكب', 'booking', body.p_booking, {});
+          } else return fail('not boardable');
+          const seatNos = bookingSeats.filter(x => x.booking_id === b.id).map(x => x.seat_no).sort((a, c) => a - c).join(',');
+          return resp({ booking_app_id: b.app_id, ticket_code: codeOf(b.app_id), status: 'boarded', duplicate,
+            passenger_name: b.passenger_name, passenger_phone: b.passenger_phone,
+            from_center: b.from_center, to_center: b.to_center, trip_at: b.trip_at,
+            seats: b.seats, seat_numbers: seatNos || null,
+            total: b.price_snapshot ? String(b.price_snapshot.total) : null, payment_method: b.payment_method });
         }
         if (fn === 'run_booking_reminders'){
           if (noStage11) return resp({ message: 'function not found' }, 404);
@@ -2761,8 +2792,8 @@ test('P13: splash (1.9) — a brief overlay rides the first paint', async () => 
 });
 
 test('P14: version pins — v41 everywhere; pre-cutover degradation stays graceful', async () => {
-  assert.ok(idxSrc.includes('الإصدار 56'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(idxSrc.includes('الإصدار 57'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(configSrc.includes('STAGE 9 (v41'), 'config.js documents Stage 9');
   assert.ok(appJsSrc.includes('bookings_pool'), 'the client reads the pool view');
   assert.ok(appJsSrc.includes('run_phase1_maintenance'), 'the client triggers the maintenance pass');
@@ -2799,8 +2830,8 @@ test('Q1: package — stage10 section, root composition, contract, and the load-
     'function findTicketBooking', 'driver_mark_no_show', "BARQ_QR"])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
   assert.ok(indexSrc.includes('js/qr.js') && indexSrc.includes('js/vendor/jsQR.js'), 'index.html loads the QR encoder + the vendored decoder');
-  assert.ok(indexSrc.includes('الإصدار 56'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(indexSrc.includes('الإصدار 57'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(swSrc.includes("'./js/qr.js'") && swSrc.includes("'./js/vendor/jsQR.js'"), 'the SW precaches both QR assets');
   assert.ok(configSrc.includes('STAGE 10 (v42'), 'config.js carries the Stage 10 header');
 });
@@ -2954,7 +2985,8 @@ test('Q5: the e-ticket (ب1) — booking number, QR svg, frozen details', async 
   assert.ok(page.includes('تذكرة رحلة'), 'the ticket renders');
   assert.ok(page.includes(tk.code), 'the booking number renders on the ticket');
   assert.ok(page.includes('<svg'), 'the QR code renders as an svg');
-  assert.ok(page.includes('امسح الرمز عند الصعود'), 'the scan-at-boarding caption renders');
+  assert.ok(page.includes('تذكرتك الرسمية'), 'the official-ticket caption renders (v57, Stage 22)');
+  assert.ok(page.includes('وجّه الرمز لكاميرا السائق عند الصعود'), 'the scan-at-boarding instruction renders (v57)');
   assert.ok(page.includes('نقداً'), 'the payment method renders');
   assert.ok(page.includes('مقاعد 1، 2'), 'the ticket renders the seat NUMBERS (v45, Stage 13 أ3 — auto-assigned 1 and 2), not just the count');
   assert.ok(page.includes('10 د.أ'), 'the frozen price renders (2 seats x 5)');
@@ -2991,27 +3023,39 @@ test('Q6: verification + no-show (ب2) — the driver verifies the real payload,
   assert.ok(html().includes('لم يتم العثور'), 'a ticket of another driver does not verify');
   const byOther = await rpcAs('driver2@barq.jo', 'driver_mark_no_show', { p_booking: bid });
   assert.equal(byOther.status, 400, 'another driver cannot mark no-show at the RPC either');
-  // The manual BRK code path verifies for the owning driver.
+  // The manual BRK code path verifies for the owning driver — and since
+  // v57 (Stage 22) a successful verification of an accepted booking
+  // BOARDS the passenger on the server in the same step.
   h = await bootAs('driver@barq.jo', 'driver123');
   h.A.setTab('mytrips');
   setEl('vf-code', tk.code);
   h.A.verifyTicket();
-  assert.ok(html().includes('تذكرة صالحة'), 'the BRK code verifies for the owning driver');
+  await tick(80);
+  assert.ok(html().includes('تم تأكيد الصعود بالمسح'), 'the BRK verify boards via driver_scan_board (v57)');
   assert.ok(html().includes('ليان العمري'), 'the passenger is shown after verification');
-  // The full QR payload verifies identically.
+  assert.equal(s4.booking(bid).status, 'boarded', 'the server booking is boarded by the scan');
+  // The full QR payload re-scans idempotently (already boarded).
   setEl('vf-code', tk.payload);
   h.A.verifyTicket();
-  assert.ok(html().includes('تذكرة صالحة'), 'the full payload verifies');
-  // Mark no-show from the verification result.
-  h.A.verifyArm(bid);
-  await h.A.markNoShow(bid);
+  await tick(80);
+  assert.ok(html().includes('سبق تأكيد صعود هذا الراكب'), 'a re-scan reports the earlier boarding (v57)');
+  assert.equal(s4.booking(bid).status, 'boarded', 'a re-scan changes nothing');
+  // No-show belongs to a booking that has NOT boarded: a second booking
+  // on the same trip, marked through the same A.markNoShow action the
+  // driver's booking cards use (the post-scan result no longer offers
+  // it — that passenger has boarded).
+  const bk2 = await rpcAs('pass2@barq.jo', 'book_trip_seats', { p_trip: pub.json.trip_app_id, p_seats: 1, p_pay: 'cash', p_key: 'q6-book2' });
+  assert.equal(bk2.status, 200, JSON.stringify(bk2.json));
+  const bid2 = bk2.json.booking_app_id;
+  h = await bootAs('driver@barq.jo', 'driver123');
+  await h.A.markNoShow(bid2);
   await tick(50);
-  assert.equal(s4.booking(bid).status, 'no_show', 'the server booking is no_show');
-  assert.equal(s4.trip(pub.json.trip_app_id).seats_taken, seatsBefore - 1, 'the seat is released back to the trip');
-  assert.ok(notifsTo('u-pass1').some(n => String(n.text).includes('عدم حضورك')), 'the passenger is notified');
+  assert.equal(s4.booking(bid2).status, 'no_show', 'the server booking is no_show');
+  assert.equal(s4.trip(pub.json.trip_app_id).seats_taken, seatsBefore, 'the no-show seat is released; the boarded seat stays taken');
+  assert.ok(notifsTo('u-pass2').some(n => String(n.text).includes('عدم حضورك')), 'the passenger is notified');
   // A repeat call by the owner is an idempotent duplicate; a completed
   // booking can never be marked.
-  const dup = await rpcAs('driver@barq.jo', 'driver_mark_no_show', { p_booking: bid });
+  const dup = await rpcAs('driver@barq.jo', 'driver_mark_no_show', { p_booking: bid2 });
   assert.equal(dup.status, 200); assert.equal(dup.json.duplicate, true, 'a repeat mark is a duplicate');
   const badState = await rpcAs('driver@barq.jo', 'driver_mark_no_show', { p_booking: 'b1' });
   assert.equal(badState.status, 400, 'a completed booking cannot be marked no-show');
@@ -3060,8 +3104,8 @@ test('T1: package — stage11 sections, root composition, contract, version pins
     'function driverNextTripCardHtml', 'function bookingClosedFor', 'run_booking_reminders', 'driver_mark_boarded',
     'driver_start_trip', 'admin_cancel_trip', 'ملخص اليوم', 'رحلتي القادمة'])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
-  assert.ok(indexSrc.includes('الإصدار 56'), 'the footer reads version 43');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(indexSrc.includes('الإصدار 57'), 'the footer reads version 43');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(configSrc.includes('STAGE 11 (v43'), 'config.js carries the Stage 11 header');
 });
 
@@ -3234,7 +3278,8 @@ test('T10: pre-cutover degradation — without the Stage 11 RPCs the new actions
   const pub = await rpcAs('driver@barq.jo', 'publish_trip', { p_from_center: 'mafraq', p_to_center: 'amman', p_trip_at: '2026-12-20T08:00', p_seats: 4, p_accepts_parcels: false, p_client_key: 't10-trip' });
   const bk = await rpcAs('passenger@barq.jo', 'book_trip_seats', { p_trip: pub.json.trip_app_id, p_seats: 1, p_pay: 'cash', p_key: 't10-book' });
   assert.equal(bk.status, 200, JSON.stringify(bk.json));
-  for (const fn of ['driver_mark_boarded', 'run_booking_reminders', 'driver_start_trip', 'driver_report_trip_issue', 'admin_cancel_trip']){
+  for (const fn of ['driver_mark_boarded', 'run_booking_reminders', 'driver_start_trip',
+        'driver_report_trip_issue', 'admin_cancel_trip']){
     const r = await rpcAs('driver@barq.jo', fn, { p_booking: bk.json.booking_app_id, p_trip: pub.json.trip_app_id, p_kind: 'delay', p_note: '', p_reason: 'x' });
     assert.equal(r.status, 404, fn + ' is absent pre-cutover');
   }
@@ -3283,8 +3328,8 @@ test('W1: package — stage12 sections, root composition, contract, version pins
   for (const pin of ['book_trip_private', 'join_waitlist', 'leave_waitlist', 'run_waitlist_notifications',
     'private_booking_price', 'is_private', 'السيارة كاملة', 'قائمة الانتظار', 'function privatePriceOf', 'function waitlistCellHtml'])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
-  assert.ok(indexSrc.includes('الإصدار 56'), 'the footer reads version 44');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(indexSrc.includes('الإصدار 57'), 'the footer reads version 44');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(configSrc.includes('STAGE 12 (v44'), 'config.js carries the Stage 12 header');
 });
 
@@ -3563,8 +3608,8 @@ test('G1: package — stage13 sections, root composition, contract, version pins
   const idx = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
   const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
   const cfg = fs.readFileSync(path.join(root, 'js', 'config.js'), 'utf8');
-  assert.ok(idx.includes('الإصدار 56'), 'the footer reads version 46');
-  assert.ok(sw.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(idx.includes('الإصدار 57'), 'the footer reads version 46');
+  assert.ok(sw.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(cfg.includes('STAGE 13'), 'the config header documents Stage 13');
 });
 
@@ -3834,8 +3879,8 @@ test('H1: package — sections, root composition, contract, pricing untouched, v
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
   const mapsSrc = fs.readFileSync(path.join(root, 'js', 'maps.js'), 'utf8');
   assert.ok(mapsSrc.includes('nominatimSearch'), 'maps.js carries the Nominatim forward search');
-  assert.ok(indexSrc.includes('الإصدار 56'), 'the footer reads version 46');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v56'"), 'the service worker cache is barq-v56');
+  assert.ok(indexSrc.includes('الإصدار 57'), 'the footer reads version 46');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v57'"), 'the service worker cache is barq-v57');
   assert.ok(configSrc.includes('STAGE 14'), 'the config header documents Stage 14');
 });
 
