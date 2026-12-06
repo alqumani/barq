@@ -98,6 +98,26 @@
    has had no reader since Stage 6 retired the blob. Nothing else in
    this file changes.
 
+   STAGE 9 (v41, 2026-12-06 — backend/stage9/stage9-phase1.sql):
+   PRD Phase 1. Server-side: the bookings_pool view + bookings policy
+   fix hide passenger contacts from drivers until acceptance (owner
+   ruling 2026-12-06 #3 / PRD §5.6); book_trip_seats gains the
+   settings.booking_mode ('instant' | 'driver_approval') with the
+   approve/decline RPCs; run_phase1_maintenance raises the ≤3-day
+   subscription and ≤30-day document expiry alerts; sweep_booking_states
+   moves stale bookings to expired/no_show (the acceptance timeout
+   ships disabled, settings.acceptance_timeout_minutes = 0);
+   needs_completion joins the driver-review states; subscriptions
+   gain trial/suspended/cancelled with driver_can_work accepting
+   'trial'; settings gains max_passenger_seats (owner rule: 4,
+   admin-editable, enforced in the trip/booking RPCs and a vehicles
+   guard) plus the FAQ/onboarding JSON content; users.onboarded_at
+   backs the new-user intro. Client-side: the TM.poolBookings channel,
+   masked incoming rows, the maintenance trigger, the onboarding card
+   and splash overlay, and the admin Phase 1 controls. Until that SQL
+   is applied the live project behaves exactly as v40 (every new call
+   is failure-tolerant).
+
    STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
    the remaining-fixes batch of the same audit. Server-side:
    reject_booking computes the no_driver outcome itself (the client
