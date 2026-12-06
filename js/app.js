@@ -51,6 +51,7 @@
              completionFor:null, obSlide:0, splash:true, // v41 (Stage 9): admin completion-request target (session-only); onboarding slide index; splash overlay flag
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
              board:null, tripDetailId:null, ticketId:null, verify:null, verifyArm:null, scanStream:null, // v42 (Stage 10): timetable-board filters; open trip-details / ticket ids; driver ticket-verification result + no-show arm; camera scan stream (session-only)
+             tripIssueFor:null, cancelTripFor:null, // v43 (Stage 11): the driver's open trip-issue form (trip id) / the admin's armed trip-cancel (trip id) — session-only UI state
              warnFor:null, duesMode:null, bootError:false }; // v38: bootError = signed in but the core tables failed to load (honest error state, no stale fallback) // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
 
   /* v38 (Stage 6): the in-memory state starts EMPTY — no localStorage
@@ -391,6 +392,10 @@
          every consumer below falls back to the pricing defaults. */
       maxPassengerSeats: Number(row.max_passenger_seats) || 4,
       bookingMode: row.booking_mode || 'instant',
+      /* v43 (Stage 11, ب5): the booking close time — a pre-cutover
+         public_config has no such key, which reads as 0 = the cutoff
+         is OFF (the pre-Stage-11 behaviour), never as a wrong number. */
+      bookingCloseMinutes: Number(row.booking_close_minutes) || 0,
       bookingExpiryGraceMinutes: Number(row.booking_expiry_grace_minutes) || 0,
       acceptanceTimeoutMinutes: Number(row.acceptance_timeout_minutes) || 0,
       faqItems: Array.isArray(row.faq_items) ? row.faq_items : [],
@@ -778,6 +783,9 @@
       datetime:tzNaive(row.trip_at), vehicleCapacity:row.vehicle_capacity, bookedSeats:row.seats_taken||0,
       availableSeats:Math.max(0,(row.seats_total||0)-(row.seats_taken||0)), status:row.status,
       acceptsParcels:row.accepts_parcels!==false, driverName:row.driver_name||null,
+      /* v43 (Stage 11, ج1): the trip's start stamp (trips.started_at,
+         s1/s5) — absent on a pre-cutover server, reads as null. */
+      startedAt:row.started_at||null,
       /* v42 (Stage 10, أ2): the published_trips view's denormalized
          driver/vehicle facts, when the row carries them (board rows) —
          the details screen shows them even when the driver's full
@@ -1270,11 +1278,12 @@
   /* v41 (Stage 9, PRD Phase 1 items 1.4–1.6): the server maintenance
      pass — subscription/document expiry alerts and the booking-state
      sweep — is triggered from the client on load, throttled to once
-     per 10 minutes per session. Both RPCs are idempotent and dedupe
-     server-side (alert flags keyed by the alerted date; sweep
+     per 10 minutes per session. All the RPCs are idempotent and
+     dedupe server-side (alert flags keyed by the alerted date; sweep
      transitions are one-way), and a missing RPC (pre-cutover server)
      is a silent no-op. When the pass changed anything, the affected
-     stores reload so the new notifications and states show at once. */
+     stores reload so the new notifications and states show at once.
+     v43 (Stage 11, ب4): run_booking_reminders rides the same pass. */
   let lastPhase1MaintAt = 0;
   function runPhase1Maintenance(){
     if (!CFG || !authSession || !tmLoaded()) return;
@@ -1283,10 +1292,15 @@
     lastPhase1MaintAt = now;
     Promise.all([
       sbRpc('run_phase1_maintenance', {}).catch(() => null),
-      sbRpc('sweep_booking_states', {}).catch(() => null)
-    ]).then(([maint, sweep]) => {
+      sbRpc('sweep_booking_states', {}).catch(() => null),
+      /* v43 (Stage 11, ب4): the day/hour trip reminders ride the same
+         throttled pass; a pre-cutover server 404s and this is a
+         silent no-op, exactly like the two calls above. */
+      sbRpc('run_booking_reminders', {}).catch(() => null)
+    ]).then(([maint, sweep, rem]) => {
       const changed = (maint && (Number(maint.subscription_alerts) > 0 || Number(maint.document_alerts) > 0))
-        || (sweep && (Number(sweep.expired) > 0 || Number(sweep.no_show) > 0 || Number(sweep.timed_out) > 0));
+        || (sweep && (Number(sweep.expired) > 0 || Number(sweep.no_show) > 0 || Number(sweep.timed_out) > 0))
+        || (rem && (Number(rem.day_reminders) > 0 || Number(rem.hour_reminders) > 0));
       if (changed){ REF.notifs._promise = null; loadNotifications(); tmRefresh(); }
     }).catch(() => {});
   }
@@ -1535,7 +1549,42 @@
   function notify(userId, text){ if (!userId) return; if (!Array.isArray(state.notifications)) state.notifications = [];
     state.notifications.unshift({ id:uid('notification'), userId, text, at:nowISO(), read:false }); }
   function unreadNotifs(u){ return u ? (state.notifications||[]).filter(n=>n.userId===u.id && !n.read).length : 0; }
-  function statusAr(s){ return ({pending_dispatch:'بانتظار التوزيع',pending_quote:'بانتظار تسعيرة تقديرية',assigned:'بانتظار قبول السائق',awaiting_driver:'بانتظار موافقة السائق',accepted:'مقبول',completed:'مكتمل',cancelled:'ملغي',no_driver:'لا سائق متاح',no_show:'لم يحضر الراكب',open:'مفتوحة',full:'ممتلئة',done:'منتهية',pending:'قيد الانتظار',picked_up:'تم الاستلام',in_transit:'قيد النقل',delivered:'تم التسليم',active:'فعّال',trial:'تجريبي (منحة إدارة)',suspended:'موقوف',expired:'منتهٍ',rejected_suspicious:'مرفوضة — أمانة مشبوهة'}[s]||s); }
+  function statusAr(s){ return ({pending_dispatch:'بانتظار التوزيع',pending_quote:'بانتظار تسعيرة تقديرية',assigned:'بانتظار قبول السائق',awaiting_driver:'بانتظار موافقة السائق',accepted:'مقبول',boarded:'صعد الراكب',completed:'مكتمل',cancelled:'ملغي',no_driver:'لا سائق متاح',no_show:'لم يحضر الراكب',open:'مفتوحة',full:'ممتلئة',done:'منتهية',pending:'قيد الانتظار',picked_up:'تم الاستلام',in_transit:'قيد النقل',delivered:'تم التسليم',active:'فعّال',trial:'تجريبي (منحة إدارة)',suspended:'موقوف',expired:'منتهٍ',rejected_suspicious:'مرفوضة — أمانة مشبوهة'}[s]||s); }
+  /* v43 (Stage 11, ب3 — IMG_0660): booking status and payment status
+     are TWO separate tracks and are labelled as such wherever a
+     booking is shown. bookingStatusAr is the BOOKING track's display
+     vocabulary — the images' table (بانتظار التأكيد / مؤكد / صعد
+     الراكب / مكتمل / ملغي / لم يحضر) mapped onto our internal
+     states; the internal statusAr above keeps its operational
+     wording for tables and timelines. paymentStatusAr is the
+     PAYMENT track, derived from the v23 handshake: settled by the
+     driver's confirmation reads «مدفوع نقدياً» / «مدفوع كليك» by
+     method; anything else with a price snapshot is «غير مدفوع».
+     «مسترد» from the images has NO source in this model — the
+     owner's ruling (plan §8.1) settles refunds through the
+     administration with the captain, with no in-app refund state —
+     so it is never rendered. */
+  function bookingStatusAr(s){ return ({pending_quote:'بانتظار التأكيد',pending_dispatch:'بانتظار التأكيد',assigned:'بانتظار التأكيد',awaiting_driver:'بانتظار التأكيد',accepted:'مؤكد',boarded:'صعد الراكب',completed:'مكتمل',cancelled:'ملغي',no_show:'لم يحضر',no_driver:'ملغي — لا سائق متاح',expired:'ملغي — انتهت المهلة'}[s]||statusAr(s)); }
+  function paymentStatusAr(b){ if (!b) return ''; if (paymentSettled(b)) return b.paymentMethod==='cliq' ? 'مدفوع كليك' : 'مدفوع نقدياً'; return 'غير مدفوع'; }
+  function statusTracksHtml(b){
+    if (!b) return '';
+    const cls = (b.status==='completed' || b.status==='boarded') ? 'ok'
+      : ['cancelled','no_show','no_driver','expired'].includes(b.status) ? 'bad' : 'warn';
+    const pay = b.price_snapshot ? ` <span class="muted">حالة الدفع:</span> <span class="badge ${paymentSettled(b)?'ok':'warn'}">${paymentStatusAr(b)}</span>` : '';
+    return `<span class="muted">حالة الحجز:</span> <span class="badge ${cls}">${bookingStatusAr(b.status)}</span>${pay}`;
+  }
+  /* v43 (Stage 11, ب5): the booking close time, reflected in the UI.
+     The server enforces the same cutoff in book_trip_seats (s3) —
+     this helper only decides what the board/details SHOW. 0 (or a
+     pre-cutover server without the key) = no cutoff. */
+  function bookingCloseMinutes(){ const m = Number(S().bookingCloseMinutes); return (isFinite(m) && m > 0) ? Math.floor(m) : 0; }
+  function bookingClosedFor(t){
+    const m = bookingCloseMinutes(); if (!m || !t || !t.datetime) return false;
+    const dep = new Date(String(t.datetime).replace(' ', 'T')).getTime();
+    if (!isFinite(dep)) return false;
+    const delta = dep - Date.now();
+    return delta > 0 && delta <= m * 60000; // the future window only — a departed trip is not "closed", it is gone
+  }
   /* v41 (Stage 9, PRD §12.2): driver verification states, incl. the new
      needs_completion — an admin request for missing documents, NOT a
      rejection. */
@@ -1657,7 +1706,11 @@
      their badge + explanation already say everything. */
   const BOOKING_STEPS = ['تم إرسال الطلب','تم القبول','الرحلة جارية','اكتملت'];
   const PARCEL_STEPS = ['بانتظار الاستلام','تم الاستلام','في الطريق','تم التسليم'];
-  function bookingStepIndex(s){ return ({ pending_quote:0, pending_dispatch:0, assigned:1, accepted:2, completed:3 }[s]); }
+  /* v43 (Stage 11, ب3): with the real 'boarded' state, the stepper is
+     honest — an accepted booking sits at «تم القبول» and only a
+     boarded one is «الرحلة جارية» (pre-v43 'accepted' borrowed step 2
+     because no boarded state existed). */
+  function bookingStepIndex(s){ return ({ pending_quote:0, pending_dispatch:0, assigned:1, awaiting_driver:1, accepted:1, boarded:2, completed:3 }[s]); }
   function parcelStepIndex(s){ return ({ pending:0, picked_up:1, in_transit:2, delivered:3 }[s]); }
   function stepsHtml(labels, current, allDone, sm){
     if (current===undefined || current===null) return '';
@@ -1717,11 +1770,13 @@
       ? `راكب برق<br><span class="muted">تظهر بيانات التواصل بعد قبول الطلب</span>`
       : `${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span>`;
     return `<tr><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}${b.immediate?'<br><span class="badge warn">⚡ طلب فوري (الآن)</span>':''}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok">⭐ الأفضل تطابقاً لك</span>':''}${b.status==='awaiting_driver'?'<br><span class="badge warn">بانتظار موافقتك على الحجز</span>':''}</td><td>${passengerCell}</td>
-    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span></td>
+    <td>${pickupLabel(b)}</td><td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span><br>${statusTracksHtml(b)}</td>
     <td class="row">${(b.status==='pending_dispatch'||b.status==='assigned')?`<span class="req-actions"><button class="btn-ok" onclick="A.driverAccept('${b.id}')">✔ قبول الطلب</button><button class="btn-bad" onclick="A.driverReject('${b.id}')">✖ رفض</button></span>`:''}
     ${b.status==='awaiting_driver'&&b.driverId===u.id?`<span class="req-actions"><button class="btn-ok" onclick="A.approveTripBooking('${b.id}')">✔ موافقة على الحجز</button><button class="btn-bad" onclick="A.declineTripBooking('${b.id}')">✖ رفض الحجز</button></span>`:''}
-    ${b.status==='accepted'&&b.driverId===u.id?bookingTimeline(b, true):''}
-    ${b.status==='accepted'?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
+    ${['accepted','boarded'].includes(b.status)&&b.driverId===u.id?bookingTimeline(b, true):''}
+    ${b.driverId===u.id&&b.status==='accepted'?`<button class="btn-sm btn-ok" onclick="A.markBoarded('${b.id}')">✔ تأكيد صعود الراكب</button>`:''}
+    ${b.driverId===u.id&&b.status==='boarded'?'<span class="badge ok">صعد الراكب ✔</span>':''}
+    ${['accepted','boarded'].includes(b.status)?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">إكمال الرحلة + عمولة</button>`:''}
     ${b.driverId===u.id&&b.status==='accepted'?(ui.verifyArm===b.id?`<span class="row"><span>تسجيل «لم يحضر»؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')">🚫 لم يحضر</button>`):''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?`<button class="btn-sm" onclick="A.openTrack('${b.id}')">🗺 خريطة الرحلة</button>`:''}
     ${b.driverId===u.id&&(b.status==='accepted'||b.status==='assigned')?contactBtns(b.passengerPhone, `مرحباً ${b.passengerName}، أنا ${u.name} سائقك في برق — رحلتك ${centerName(b.fromId)} ← ${centerName(b.toId)} مؤكدة وأنا في الطريق إليك.`):''}
@@ -2255,6 +2310,102 @@
         tmCall('driver_mark_no_show', { p_booking: b.tableAppId || b.id }, {
           ok: res => finish(res),
           reject: () => alert('تعذّر تسجيل عدم الحضور — تحقق من حالة الحجز وحاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    /* v43 (Stage 11, ب3): «تأكيد صعود الراكب» — the driver's boarding
+       confirmation (IMG_0652's function list), the write Stage 10's
+       verification deliberately deferred to this bundle. Mirrors
+       markNoShow: only the assigned driver, only from 'accepted',
+       and the server (driver_mark_boarded, s2) is the authority. */
+    markBoarded(id){ const u = me(); const b = state.bookings.find(x => x.id === id);
+      if (!b || !u || b.driverId !== u.id) return;
+      if (b.status !== 'accepted') return;
+      const finish = (serverRes) => {
+        b.status = 'boarded';
+        if (ui.verify && ui.verify.booking && ui.verify.booking.id === id) ui.verify.booking = b;
+        audit(u.name, `تأكيد صعود راكب الحجز ${id}`);
+        save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('driver_mark_boarded', { p_booking: b.tableAppId || b.id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر تأكيد الصعود — تحقق من حالة الحجز وحاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    /* v43 (Stage 11, ج1/ج3): the driver's published-trip operations —
+       start the trip (ب4's departure notice rides it, s5), report a
+       problem (breakdown/delay → admins + passengers, s5), and the
+       issue-form arm state. All server-authoritative via tmCall. */
+    startTrip(tripId){ const u = me(); const t = state.trips.find(x => x.id === tripId);
+      if (!t || !u || t.driverId !== u.id) return;
+      if (t.startedAt) return;
+      const finish = (serverRes) => {
+        t.startedAt = new Date().toISOString();
+        audit(u.name, `بدء الرحلة المنشورة ${tripId}`);
+        save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('driver_start_trip', { p_trip: t.tableAppId || t.id }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر بدء الرحلة — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    tripIssueArm(tripId){ ui.tripIssueFor = tripId || null; render(); },
+    reportTripIssue(tripId){ const u = me(); const t = state.trips.find(x => x.id === tripId);
+      if (!t || !u || t.driverId !== u.id) return;
+      const kindEl = document.getElementById('ti-kind-' + tripId);
+      const noteEl = document.getElementById('ti-note-' + tripId);
+      const kind = kindEl ? kindEl.value : 'delay';
+      const note = noteEl ? noteEl.value.trim() : '';
+      const finish = (serverRes) => {
+        ui.tripIssueFor = null;
+        audit(u.name, `بلاغ مشكلة (${kind}) على الرحلة ${tripId}`);
+        save(); render();
+        alert('تم إرسال البلاغ — أُعلمت الإدارة وركاب الرحلة.');
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('driver_report_trip_issue', { p_trip: t.tableAppId || t.id, p_kind: kind, p_note: note }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إرسال البلاغ — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    /* v43 (Stage 11, ج3): admin cancels a whole published trip —
+       the bookings on it are cancelled server-side and every
+       passenger is notified with the reason (admin_cancel_trip, s5).
+       Two-step: the arm reveals the mandatory reason field. */
+    adminCancelTripArm(tripId){ ui.cancelTripFor = tripId || null; render(); },
+    adminCancelTrip(tripId){ const u = me(); if (!u || !isAdmin()) return;
+      const t = state.trips.find(x => x.id === tripId); if (!t) return;
+      const reasonEl = document.getElementById('ct-reason-' + tripId);
+      const reason = reasonEl ? reasonEl.value.trim() : '';
+      if (!reason){ alert('سبب الإلغاء إلزامي — يصل الركاب كما هو'); return; }
+      const finish = (serverRes) => {
+        t.status = 'cancelled';
+        state.bookings.forEach(b => { if (b.tripId === tripId && ['accepted', 'awaiting_driver', 'assigned'].includes(b.status)) b.status = 'cancelled'; });
+        ui.cancelTripFor = null;
+        audit(u.name, `إلغاء الرحلة المنشورة ${tripId}: ${reason}`);
+        save(); render();
+        if (serverRes) tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('admin_cancel_trip', { p_trip: t.tableAppId || t.id, p_reason: reason }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر إلغاء الرحلة — حاول مجدداً'),
           fallback: connFail });
         return;
       }
@@ -3026,7 +3177,7 @@
        a CANCELLED booking could be resurrected into 'completed'. */
     completeBooking(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b || !u) return;
       if (b.status==='completed') return; // idempotent — a second completion must not double the commission or the trip points
-      if (!['accepted','assigned'].includes(b.status)) return; // no resurrection of cancelled/pending bookings
+      if (!['accepted','assigned','boarded'].includes(b.status)) return; // no resurrection of cancelled/pending bookings (v43: 'boarded' completes too — s2)
       if (b.passengerId===u.id) return; // never complete your own passenger trip
       if (!(u.role==='admin' || b.driverId===u.id)) return; // assigned driver or admin only
       /* v36 (Stage 4): complete_booking does it all in ONE server
@@ -3791,8 +3942,11 @@
          >= 0), and the two content JSONs (FAQ / onboarding). Same
          discipline as every field above: ANY invalid value aborts
          the whole save. */
-      let mps=null, bgm=null, atm=null, faqJson=null, obJson=null;
+      let mps=null, bgm=null, atm=null, faqJson=null, obJson=null, bcm=null;
       if (f.maxPassengerSeats){ mps=num('maxPassengerSeats'); if (mps===null || mps<1){ alert('الحد الأقصى لمقاعد الركاب يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return; } }
+      /* v43 (Stage 11, ب5): the booking close time — an integer >= 0;
+         0 disables the cutoff. */
+      if (f.bookingCloseMinutes){ bcm=num('bookingCloseMinutes'); if (bcm===null || bcm<0){ alert('وقت إغلاق الحجز يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.bookingExpiryGraceMinutes){ bgm=num('bookingExpiryGraceMinutes'); if (bgm===null || bgm<0){ alert('مهلة سماح انتهاء الحجز يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.acceptanceTimeoutMinutes){ atm=num('acceptanceTimeoutMinutes'); if (atm===null || atm<0){ alert('مهلة قبول السائق يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       const parseJsonList = (el, keys, label) => {
@@ -3826,6 +3980,7 @@
         if (bgm !== null) payload.booking_expiry_grace_minutes = Math.round(bgm);
         if (atm !== null) payload.acceptance_timeout_minutes = Math.round(atm);
         if (f.bookingMode) payload.booking_mode = f.bookingMode.value === 'driver_approval' ? 'driver_approval' : 'instant';
+        if (bcm !== null) payload.booking_close_minutes = Math.round(bcm);
         if (faqJson !== null) payload.faq_items = faqJson;
         if (obJson !== null) payload.onboarding_slides = obJson;
         if (f.cliqAlias) payload.cliq_alias = f.cliqAlias.value.trim();
@@ -5218,6 +5373,10 @@
     // bookTrip/confirmTripBooking — this is the visible state of that rule).
     const drv = state.users.find(x=>x.id===t.driverId);
     if (drv && drv.status==='suspended') return '<span class="badge bad">غير متاحة حالياً</span>';
+    /* v43 (Stage 11, ب5): inside the booking close window the action
+       cell becomes the honest closed state — the server refuses the
+       booking anyway (book_trip_seats, s3); this is its reflection. */
+    if (bookingClosedFor(t)) return `<span class="badge warn">🔒 أُغلق الحجز — يُغلق الحجز قبل الانطلاق بـ ${bookingCloseMinutes()} دقيقة</span>`;
     /* v28: step 1 only — seat count + «احجز مقعداً». bookTrip validates and
        opens the full-screen «أكّد التفاصيل» confirmation screen; the old
        inline price-confirm branch on the row is gone (the screen replaced
@@ -5305,7 +5464,7 @@
     }
     return { raw: s };
   }
-  function ticketEligible(b){ return !!b && !!b.price_snapshot && ['assigned', 'awaiting_driver', 'accepted', 'completed'].includes(b.status); }
+  function ticketEligible(b){ return !!b && !!b.price_snapshot && ['assigned', 'awaiting_driver', 'accepted', 'boarded', 'completed'].includes(b.status); }
   function ticketView(u){
     const b = state.bookings.find(x => x.id === ui.ticketId);
     if (!b || b.passengerId !== u.id || !ticketEligible(b))
@@ -5313,7 +5472,7 @@
     const dt = String(b.datetime).replace('T', ' ');
     const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 5) : '';
     return `<div class="card ticket-card">${viewHeadHtml('🎫 تذكرة رحلة')}
-    <div class="ticket-head"><span class="ticket-brand">برق</span><span class="badge ${b.status === 'completed' ? 'ok' : b.status === 'accepted' || b.status === 'assigned' ? 'ok' : 'warn'}">${statusAr(b.status)}</span></div>
+    <div class="ticket-head"><span class="ticket-brand">برق</span><span class="badge ${b.status === 'completed' || b.status === 'boarded' ? 'ok' : b.status === 'accepted' || b.status === 'assigned' ? 'ok' : 'warn'}">${bookingStatusAr(b.status)}</span></div>
     <div class="ticket-route"><div><div class="ticket-time">${esc(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow">🚌 ←</div><div><div class="ticket-time">${esc(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
     <table class="price-sum ticket-rows">
     <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
@@ -5361,9 +5520,10 @@
     <div class="bk-card"><div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
     <span class="muted">🕐 ${esc(String(b.datetime).replace('T', ' '))} — ${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'} — الاستلام: ${pickupLabel(b)}</span><br>
     <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
-    <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br><span class="badge ${b.status === 'completed' ? 'ok' : b.status === 'no_show' ? 'bad' : 'warn'}">${statusAr(b.status)}</span></div></div>
+    <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br>${statusTracksHtml(b)}</div></div>
     <p style="margin:8px 0 0">${b.price_snapshot ? (settled ? `<span class="badge ok">الدفع: أكدتَ الاستلام ✔</span>` : `<span class="badge warn">الدفع (${b.paymentMethod === 'cliq' ? 'CliQ' : 'نقداً'}): لم تُسوَّ بعد</span>`) : ''}</p>
-    ${['assigned', 'accepted'].includes(b.status) ? `<p class="row" style="margin:8px 0 0">${ui.verifyArm === b.id
+    ${b.status === 'boarded' ? `<p style="margin:8px 0 0"><span class="badge ok">صعد الراكب ✔</span></p>` : ''}
+    ${['assigned', 'accepted'].includes(b.status) ? `<p class="row" style="margin:8px 0 0">${b.status === 'accepted' ? `<button class="btn-sm btn-ok" onclick="A.markBoarded('${b.id}')">✔ تأكيد صعود الراكب</button>` : ''}${ui.verifyArm === b.id
       ? `<span>تسجيل «لم يحضر» لهذا الراكب؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button>`
       : `<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')">🚫 لم يحضر</button>`}</p>` : ''}
     </div>`;
@@ -5398,7 +5558,7 @@
     <div class="bk-head"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
     <span class="muted">🕐 ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${b.seats} مقعد — الاستلام: ${pickupLabel(b)}</span></div>
     <div>${b.price_snapshot?`<span class="bk-price">${b.price_snapshot.total} د.أ</span>`:`<span class="badge warn">تسعيرة تقديرية</span>`}</div></div>
-    <p style="margin:8px 0 0"><span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span> ${b.immediate?'<span class="badge warn">⚡ طلب فوري</span>':'<span class="badge">📅 حجز مسبق</span>'}</p>
+    <p style="margin:8px 0 0">${statusTracksHtml(b)} ${b.immediate?'<span class="badge warn">⚡ طلب فوري</span>':'<span class="badge">📅 حجز مسبق</span>'}</p>
     ${bookingTimeline(b)}
     ${bookingPayHtml(b)}
     ${!b.price_snapshot?`<p class="muted">${QUOTE_MSG}</p>`:''}
@@ -5558,6 +5718,18 @@
     ${days!==null && days<=5?`<div class="notice warn">⚠️ اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" onclick="A.renewSub()">تجديد الاشتراك (إعلان تحويل CliQ — يُفعَّل بتأكيد الإدارة)</button></div>`:''}
     ${!subActive(d.subscription)?`<div class="notice err">⛔ الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" onclick="A.renewSub()">تفعيل/تجديد الاشتراك (إعلان تحويل CliQ)</button></div>`:''}
     <p class="muted">${d.photo?parcelThumb({photo:d.photo})+' ':''}المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سعة ${d.vehicle.capacity} | المركز: ${esc(centerName(d.baseCenterId))}</p></div>
+    ${(() => { /* v43 (Stage 11, ج2 — IMG_0683): the driver's day summary,
+       every number from real rows: trips completed TODAY (my completed
+       bookings dated today), the requests currently open to me (the
+       pool I can see + bookings awaiting my approval), and what I
+       collected today (the same driverEarningsToday the KPI uses). */
+      const doneToday = state.bookings.filter(b => b.driverId === u.id && b.status === 'completed' && sameLocalDay(b.datetime, new Date())).length;
+      const newReq = state.bookings.filter(b => driverSeesRequest(u, b) || (b.driverId === u.id && b.status === 'awaiting_driver')).length;
+      return `<div class="card"><h2>📊 ملخص اليوم</h2><div class="grid g3">
+      <div class="kpi"><b>${doneToday}</b><span>رحلات مكتملة اليوم</span></div>
+      <div class="kpi"><b>${newReq}</b><span>طلبات جديدة متاحة الآن</span></div>
+      <div class="kpi"><b>${driverEarningsToday(u.id).toFixed(2)} د.أ</b><span>إجمالي التحصيل اليوم</span></div>
+      </div></div>`; })()}
     ${mapsOn() && hasActiveTrip ? `<div class="card"><h2>📡 مشاركة موقعي أثناء الرحلة</h2>
     <p class="muted">عند التفعيل يظهر موقعك الحي لراكب الحجز النشط فقط على خريطته، ويتحدّث تلقائياً كل ~15 ثانية. أوقفه في أي وقت.</p>
     <p class="row"><span class="badge ${d.sharingLocation?'ok':'warn'}">${d.sharingLocation?'المشاركة مفعّلة 🟢':'المشاركة متوقفة 🔴'}</span>
@@ -5643,12 +5815,50 @@
   /* Driver trips (v24): tab 'mytrips', the «رحلاتي» bar tab — the publish
      form + his published trips (verbatim from the old console) plus the
      bookings he took on, rendered with the same incoming-row renderer. */
+  /* v43 (Stage 11, ج1 — IMG_0651/0652): the driver's next-trip card —
+     his nearest upcoming published trip with its status badge,
+     departure, route, the booked-seats fraction, the passenger list
+     with each passenger's pickup point (masked «راكب برق» while a
+     booking still awaits his approval — the Stage 9 rule), and the
+     trip actions: route view, «بدء الرحلة» (the s5 start press) and
+     the problem report (ج3). Seat verification stays in its own
+     section of the trips view, untouched. */
+  function driverNextTripCardHtml(u){
+    const nd = new Date();
+    const todayStr = nd.getFullYear() + '-' + String(nd.getMonth() + 1).padStart(2, '0') + '-' + String(nd.getDate()).padStart(2, '0');
+    const t = state.trips.filter(x => x.driverId === u.id && ['open', 'full'].includes(x.status) && String(x.datetime).slice(0, 10) >= todayStr)
+      .sort((a, b) => String(a.datetime).localeCompare(String(b.datetime)))[0];
+    if (!t) return '';
+    const live = state.bookings.filter(b => b.tripId === t.id && ['accepted', 'boarded', 'awaiting_driver'].includes(b.status));
+    const started = !!t.startedAt;
+    const rows = live.length ? live.map(b => `<tr><td>${b.status === 'awaiting_driver' ? 'راكب برق' : esc(b.passengerName || userName(b.passengerId))}</td><td>${pickupLabel(b)}</td><td>${b.seats}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')
+      : '<tr><td colspan="4" class="muted">لا حجوزات بعد — الرحلة منشورة وبانتظار الركاب.</td></tr>';
+    const firstLive = live.find(b => b.status === 'accepted' || b.status === 'boarded');
+    const issueOpen = ui.tripIssueFor === t.id;
+    return `<section class="card">
+      <h3>🚖 رحلتي القادمة <span class="badge ${started ? 'ok' : t.status === 'full' ? 'warn' : 'info'}">${started ? 'انطلقت' : statusAr(t.status)}</span></h3>
+      <p style="margin:6px 0"><b>${esc(centerName(t.fromId))}</b> ← <b>${esc(centerName(t.toId))}</b> · 🕐 الانطلاق: ${esc(String(t.datetime).replace('T', ' '))}<br>
+      <span class="muted">المقاعد المحجوزة:</span> <b>${t.bookedSeats || 0}/${t.vehicleCapacity}</b></p>
+      <div class="twrap"><table><tr><th>الراكب</th><th>نقطة الصعود</th><th>مقاعد</th><th>الحالة</th></tr>${rows}</table></div>
+      <p class="row" style="margin:10px 0 0">
+        <button class="btn-ghost" onclick="A.openTripDetails('${t.id}')">تفاصيل الرحلة</button>
+        ${firstLive ? `<button class="btn-ghost" onclick="A.openTrack('${firstLive.id}')">🧭 عرض مسار الرحلة</button>` : ''}
+        ${started ? '<span class="badge ok">بدأت الرحلة ✔</span>' : `<button class="btn-ok" onclick="A.startTrip('${t.id}')">▶ بدء الرحلة</button>`}
+        ${issueOpen ? '' : `<button class="btn-ghost" onclick="A.tripIssueArm('${t.id}')">⚠ الإبلاغ عن مشكلة</button>`}
+      </p>
+      ${issueOpen ? `<div class="card" style="margin-top:10px"><b>الإبلاغ عن مشكلة في هذه الرحلة</b>
+        <label>نوع المشكلة<select id="ti-kind-${t.id}"><option value="delay">تأخر الرحلة</option><option value="breakdown">تعطل المركبة</option></select></label>
+        <label>تفاصيل (اختياري — تصل الإدارة وركاب الرحلة)<input id="ti-note-${t.id}" maxlength="500" placeholder="مثال: تأخير متوقع ٢٠ دقيقة"></label>
+        <p class="row"><button class="btn-bad" onclick="A.reportTripIssue('${t.id}')">إرسال البلاغ</button><button class="btn-ghost" onclick="A.tripIssueArm(null)">إلغاء</button></p></div>` : ''}
+    </section>`;
+  }
   function driverTripsView(u){
     const d=u.driver;
     const myTrips = state.trips.filter(t=>t.driverId===u.id);
     const myBookings = state.bookings.filter(b=>b.driverId===u.id && ['assigned','accepted','completed'].includes(b.status))
       .sort((a,b)=>String(b.datetime).localeCompare(String(a.datetime)));
-    return `    <div class="card">${viewHeadHtml('نشر رحلة جديدة')}<form onsubmit="A.publishTrip(event)"><div class="grid g2">
+    return `${driverNextTripCardHtml(u)}
+    <div class="card">${viewHeadHtml('نشر رحلة جديدة')}<form onsubmit="A.publishTrip(event)"><div class="grid g2">
     <div><label>من</label><select name="fromId">${centerOptions(d.baseCenterId)}</select></div>
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
@@ -5906,11 +6116,11 @@
     ${list.map(b=>`<tr><td>${b.id}${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
     <td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${b.pickupPath?endpointText(b,'pickup'):(b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId)))}</span></td>
     <td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td>${b.driverId?esc(userName(b.driverId)):'—'}</td>
-    <td><span class="badge warn">${statusAr(b.status)}</span></td><td class="row">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" onclick="A.cancelBookingQuote()">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`;
+    <td>${statusTracksHtml(b)}</td><td class="row">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" onclick="A.cancelBookingQuote()">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`;
   }
   function adminBookings(){ return `<div class="card"><h2>إدارة الحجوزات</h2>${bookingRows(state.bookings)}</div>`; }
-  function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><table><tr><th>رقم</th><th>السائق</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>
-    ${state.trips.map(t=>`<tr><td>${t.id}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${statusAr(t.status)}</td></tr>`).join('')}</table></div>`; }
+  function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><table><tr><th>رقم</th><th>السائق</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th><th>إجراء</th></tr>
+    ${state.trips.map(t=>`<tr><td>${t.id}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${statusAr(t.status)}</td><td>${/* v43 (Stage 11, ج3): cancel an open/full trip — the server cancels its live bookings and notifies every passenger with the (mandatory) reason: admin_cancel_trip, s5 */['open','full'].includes(t.status)?(ui.cancelTripFor===t.id?`<span class="row"><input id="ct-reason-${t.id}" maxlength="500" placeholder="سبب الإلغاء — يصل الركاب كما هو"><button class="btn-sm btn-bad" onclick="A.adminCancelTrip('${t.id}')">تأكيد الإلغاء</button><button class="btn-sm btn-ghost" onclick="A.adminCancelTripArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.adminCancelTripArm('${t.id}')">إلغاء الرحلة</button>`):''}</td></tr>`).join('')}</table></div>`; }
   function adminParcels(){ return `<div class="card"><h2>إدارة الأمانات</h2><table><tr><th>رقم</th><th>المرسل ← المستلم</th><th>المسار</th><th>الوصف</th><th>السعر</th><th>الحالة</th><th>إثباتات</th><th>إجراء</th></tr>
     ${state.parcels.map(p=>`<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
     <td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${esc(PARCEL_SIZE_AR[p.size]||p.size)} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted">📷 '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
@@ -6018,6 +6228,7 @@
     <textarea name="faqItems" rows="4">${esc(JSON.stringify(s.faqItems||[], null, 1))}</textarea></div>
     <div><label>شرائح التعريف للمستخدم الجديد — JSON: قائمة عناصر {&quot;title&quot;,&quot;text&quot;}</label>
     <textarea name="onboardingSlides" rows="4">${esc(JSON.stringify(s.onboardingSlides||[], null, 1))}</textarea></div>
+    <div><label>وقت إغلاق حجز المقاعد قبل انطلاق الرحلة المنشورة (دقيقة) — 0 = لا إغلاق مبكر (v43، ب5)</label><input name="bookingCloseMinutes" type="number" step="1" min="0" value="${s.bookingCloseMinutes!=null?s.bookingCloseMinutes:30}"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(cliq.cliq_alias||'')}" placeholder="ALQUMANI"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(cliq.cliq_alias_alt||'')}" placeholder="ALQUMANI1"></div>
     <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(cliq.cliq_account_name||'')}" placeholder="اسم صاحب/حساب المنصة"></div>

@@ -133,6 +133,23 @@
    client degrades honestly until it is applied. No pricing, money,
    masking or seat-cap behaviour changes.
 
+   STAGE 11 (v43, 2026-12-06 — backend/stage11/stage11-bundle2.sql):
+   design-images Bundle 2 (items ب3/ب4/ب5/ج1/ج2/ج3). Client-first
+   again: booking and payment status render as two labelled tracks;
+   the driver gets a next-trip card (start trip + problem report)
+   and a day summary; the admin gets a trip-cancel action and the
+   booking-close setting. The server package adds: the real
+   'boarded' booking state + driver_mark_boarded; booking
+   confirmation notices in book_trip_seats; run_booking_reminders
+   (day/hour trip reminders, Stage 9 maintenance pattern);
+   driver_start_trip (the departure press that notifies the trip's
+   passengers — no GPS theatre); driver_report_trip_issue and
+   admin_cancel_trip (exception handling with notifications); and
+   settings.booking_close_minutes enforced in book_trip_seats. Every
+   new call degrades honestly (404 → connection notice) until the
+   SQL is applied. No pricing, money-model, masking or seat-cap
+   behaviour changes.
+
    STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
    the remaining-fixes batch of the same audit. Server-side:
    reject_booking computes the no_driver outcome itself (the client
