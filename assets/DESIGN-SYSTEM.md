@@ -93,3 +93,5 @@ without approval · distorting the mark's proportions · more than one
 icon style or font family in the product · placing the mark on
 low-contrast backgrounds · making every button yellow (yellow is for
 priority and interaction only).
+
+> **v55 (2026-12-06):** the symbol is a literal contour trace of the owner's supplied concept sheet (bolt overlapping the slanted B, separate base band; 240×226.3 viewBox). It supersedes the v52 hand redraw. If the designer delivers original vector files, they replace the trace 1:1.
