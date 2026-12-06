@@ -47,6 +47,7 @@
              revDriver:'', revPeriod:'all', revFrom:'', revTo:'', // revenue report filters (v23; v28 adds week/custom range)
              sheet:null, chat:null, profileEdit:null,
              resetOpen:false, resetMsg:null, // v33: «نسيت كلمة المرور؟» inline recovery form on the login card (session-only)
+             authTab:'login', // v48 (Stage 16): auth card tab — 'login' | 'register' (session-only)
              confirm:null, // v28: booking-confirmation screen draft (session-only) — {kind:'trip'|'request', ...}
              completionFor:null, obSlide:0, splash:true, // v41 (Stage 9): admin completion-request target (session-only); onboarding slide index; splash overlay flag
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
@@ -2347,6 +2348,16 @@
       const e = document.getElementById('login-error');
       if (e){ e.textContent=''; e.style.display='none'; }
     },
+    /* v48 (Stage 16): auth-card presentation helpers — tab switching and
+       password visibility. They touch ONLY ui/DOM state; the four auth
+       actions (login / register / forgotPassword / resetPassword) are
+       byte-identical to v47. */
+    setAuthTab(t){ ui.authTab = (t === 'register') ? 'register' : 'login'; render(); },
+    togglePw(btn){ const wrap = btn && btn.closest ? btn.closest('.pw-wrap') : null;
+      const inp = wrap ? wrap.querySelector('input') : null; if (!inp) return;
+      const show = inp.type === 'password'; inp.type = show ? 'text' : 'password';
+      btn.textContent = show ? 'إخفاء' : 'إظهار';
+      btn.setAttribute('aria-label', show ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'); },
     /* v33 (Stage 1): «نسيت كلمة المرور؟» — asks Supabase Auth to email a
        recovery link (POST /auth/v1/recover). The reset itself lands on
        Supabase's hosted recovery flow (the email link opens the project's
@@ -5320,27 +5331,34 @@
     </div>`;
   }
 
-  function loginView(){ return `<div class="login-wrap"><div class="card">
-    <div class="brand-hero" style="text-align:center;margin-bottom:10px">
-      <img src="logo-original.png" alt="بَرق | BARQ" style="width:110px;height:110px;border-radius:24px">
-      <div style="font-size:27px;font-weight:800;margin-top:8px">بَرق | BARQ</div>
-      <p style="color:var(--muted);font-size:15px;margin:4px 0 0">من مكانك إلى وجهتك بسرعة وسهولة.</p>
-    </div>
-    <h2>تسجيل الدخول</h2>
+  /* v48 (Stage 16): the owner's 8-point auth UX review — the card opens
+     with «تسجيل الدخول | حساب جديد» tabs (ui.authTab, default login) and
+     each tab shows only its own form; the duplicated in-card brand hero
+     is gone (the top bar already carries logo + tagline); «نسيت كلمة
+     المرور؟» sits directly under the login password field; every
+     password field has a show/hide toggle (A.togglePw); every input has
+     a placeholder and the right type/inputmode/autocomplete. The reset
+     form renders NO password input (it emails a recovery link — the new
+     password is set on Supabase's hosted page), so it needs no toggle.
+     Field names and the four A.* handlers are unchanged. */
+  function loginView(){ return `<div class="login-wrap"><div class="card auth-card">
+    <div class="tabs auth-tabs" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب جديد"><button type="button" role="tab" aria-selected="${ui.authTab!=='register'}" class="auth-tab${ui.authTab!=='register'?' active':''}" onclick="A.setAuthTab('login')">تسجيل الدخول</button><button type="button" role="tab" aria-selected="${ui.authTab==='register'}" class="auth-tab${ui.authTab==='register'?' active':''}" onclick="A.setAuthTab('register')">حساب جديد</button></div>
+    ${ui.authTab==='register' ? `<h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
+    <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" placeholder="الاسم الكامل" autocomplete="name" required>
+    <label>الهاتف</label><input name="phone" type="tel" inputmode="tel" placeholder="رقم الهاتف" autocomplete="tel" required><label>البريد</label><input name="email" type="email" placeholder="البريد الإلكتروني" autocomplete="email" required>
+    <label>كلمة المرور</label><div class="pw-wrap"><input name="password" type="password" placeholder="كلمة المرور" autocomplete="new-password" required><button type="button" class="pw-eye" onclick="A.togglePw(this)" aria-label="إظهار كلمة المرور">إظهار</button></div>
+    <p><button class="btn-cyan" style="width:100%">إنشاء حساب</button></p></form>`
+    : `<h2>تسجيل الدخول</h2>
     <form onsubmit="A.login(event)"><label>البريد الإلكتروني أو رقم الهاتف</label><input name="identifier" type="text" placeholder="البريد الإلكتروني أو رقم الهاتف" autocomplete="username" required oninput="A.loginFieldEdit()">
-    <label>كلمة المرور</label><input name="password" type="password" required oninput="A.loginFieldEdit()">
+    <label>كلمة المرور</label><div class="pw-wrap"><input name="password" type="password" placeholder="كلمة المرور" autocomplete="current-password" required oninput="A.loginFieldEdit()"><button type="button" class="pw-eye" onclick="A.togglePw(this)" aria-label="إظهار كلمة المرور">إظهار</button></div>
+    <p class="forgot-row"><a href="#" class="forgot-link" onclick="A.forgotPassword(event)">نسيت كلمة المرور؟</a></p>
     <div id="login-error" class="notice err" role="alert" style="${ui.loginError?'':'display:none'}">${ui.loginError?esc(ui.loginError):''}</div>
     <p><button class="btn" style="width:100%">دخول</button></p></form>
-    <p style="margin:2px 0 0"><a href="#" onclick="A.forgotPassword(event)">نسيت كلمة المرور؟</a></p>
-    ${ui.resetOpen?`<form onsubmit="A.resetPassword(event)"><label>البريد الإلكتروني</label><input name="email" type="email" required>
+    ${ui.resetOpen?`<form onsubmit="A.resetPassword(event)"><label>البريد الإلكتروني</label><input name="email" type="email" placeholder="البريد الإلكتروني" autocomplete="email" required>
     ${ui.resetMsg?`<div class="notice ok" role="status">${esc(ui.resetMsg)}</div>`:''}
     <p><button class="btn-sm btn" style="width:100%">إرسال رابط إعادة التعيين</button></p>
-    <p style="margin:0"><a href="#" onclick="A.closeReset();return false">إلغاء</a></p></form>`:''}
-    <h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
-    <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" required>
-    <label>الهاتف</label><input name="phone" required><label>البريد</label><input name="email" type="email" required>
-    <label>كلمة المرور</label><input name="password" type="password" required>
-    <p><button class="btn-cyan" style="width:100%">إنشاء حساب</button></p></form></div></div>`;
+    <p style="margin:0"><a href="#" onclick="A.closeReset();return false">إلغاء</a></p></form>`:''}`}
+    </div></div>`;
   }
 
   /* ---------- Inline SVG icons (v25 design package) ----------

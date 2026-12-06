@@ -170,6 +170,25 @@
    Auth screens, identity, other prices, the seat cap and masking:
    untouched.
 
+   STAGE 16 (v48, 2026-12-06 — CLIENT ONLY, no SQL; backend/stage16/
+   CONTRACT.md): the owner's 8-point auth-screen UX review, executed
+   LAST by his order. The auth card is split into «تسجيل الدخول |
+   حساب جديد» tabs (ui.authTab, default login — each tab shows only
+   its own form); the duplicated in-card brand hero is gone (the top
+   bar already carries logo + tagline — a layout de-duplication, NOT
+   identity work: logo, colours and tagline text are untouched); the
+   login wrap reserves bottom room incl. env(safe-area-inset-bottom)
+   so neither tab's submit button can be cut off; every password
+   field gains a show/hide toggle (A.togglePw — presentation only;
+   the reset form renders no password input, it emails a link); every
+   auth input gains an Arabic placeholder; the phone field is
+   type/inputmode tel; autocomplete is set (username /
+   current-password / new-password / name / tel / email); and «نسيت
+   كلمة المرور؟» sits directly under the login password field with a
+   44px touch target. The four auth ACTIONS (A.login / A.register /
+   A.forgotPassword / A.resetPassword) are byte-identical to v47 —
+   structure and attributes only. Nothing else in this file changes.
+
    STAGE 15 (v47, 2026-12-06 — backend/stage15/stage15-direct-car.sql):
    «اطلب سيارة» — the direct vehicle request as a first-class
    SECONDARY flow (PRD Phase 4, item 4.1 + the lifecycle surfacing
