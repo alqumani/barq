@@ -26,6 +26,16 @@
     // below it the board honestly shows «بانتظار اكتمال الحجز». Admin-editable in
     // «إعدادات التسعير والنقاط» (validated >= 1).
     viabilityMinSeats: 2,        // booked seats at/above which a published trip counts as confirmed to run
+    // PRD Phase 1 (v41, Stage 9 — backend/stage9): platform behaviour
+    // switches, all admin-editable in «إعدادات التسعير والنقاط» and all
+    // enforced SERVER-side (these client copies only drive display +
+    // form limits; the settings row is authoritative).
+    maxPassengerSeats: 4,        // owner rule 2026-12-06: a BARQ vehicle carries at most this many PASSENGERS — a setting, never a hard-coded cap
+    bookingMode: 'instant',      // 'instant' | 'driver_approval' — PRD §6.6: how a published-trip seat booking confirms
+    bookingExpiryGraceMinutes: 60, // grace after trip time before the sweep expires a pool booking / marks no_show
+    acceptanceTimeoutMinutes: 0, // PRD §28.8 hook: 0 = disabled (owner's value still open)
+    faqItems: [],                // PRD §11.8: help FAQ content (settings JSON)
+    onboardingSlides: [],        // PRD §11.1: the 3 intro slides for a brand-new user (settings JSON)
     // PLATFORM DUES CliQ (owner model, corrected 2026-12-04): these are the ADMIN/PLATFORM aliases.
     // Drivers transfer their DUES (commissions + subscriptions) TO the platform here.
     // They appear ONLY on the driver's dues screen and in admin — NEVER on any passenger screen.
