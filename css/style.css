@@ -320,3 +320,22 @@ tr.warn-limit td{background:var(--warn-bg)}
    stays as the outer guard. All data and row actions are unchanged. */
 .tbl-wrap{overflow-x:auto;max-width:100%;-webkit-overflow-scrolling:touch}
 .tbl-wrap>table{min-width:540px}
+
+/* ---------- v42 (Stage 10, Bundle 1): timetable board + e-ticket ----------
+   The board card keeps the .bk-card surface; the additions are the big
+   departure time, the per-day group heading, the full-trip dimming, and
+   the ticket layout (IMG_0662: brand + status on top, route/time band,
+   detail rows, centred QR). Current palette only — the brand identity
+   is ON HOLD and nothing here anticipates it. */
+.board-time{font-size:21px;font-weight:800;color:var(--royal-deep)}
+.board-day{margin:18px 0 10px;font-size:15px;color:var(--royal-deep)}
+.board-full{opacity:.75}
+.board-filters{margin-bottom:4px}
+.ticket-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
+.ticket-brand{font-size:20px;font-weight:800;color:var(--royal-deep)}
+.ticket-route{display:flex;justify-content:space-between;align-items:center;text-align:center;border-top:1px dashed var(--line);border-bottom:1px dashed var(--line);padding:12px 4px;margin-bottom:12px}
+.ticket-time{font-size:19px;font-weight:800;color:var(--royal)}
+.ticket-arrow{font-size:20px;color:var(--muted)}
+.ticket-rows{width:100%}
+.ticket-qr{text-align:center;margin:14px 0}
+.ticket-qr svg{max-width:220px;height:auto}
