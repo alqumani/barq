@@ -63,7 +63,7 @@
   function emptyState(){
     return { v:1, settings: JSON.parse(JSON.stringify(P.DEFAULT_SETTINGS)), centers:[], zones:[],
       users:[], trips:[], bookings:[], parcels:[], commissions:[], payments:[], complaints:[],
-      notifications:[], audit:[], pointsLog:[], geoDistances:{}, seq:{} };
+      notifications:[], audit:[], pointsLog:[], seq:{} };
   }
   function load() { state = emptyState(); }
   /* Governorate-center coordinates (Google Maps integration, 2026-12-04) — used ONLY
@@ -346,7 +346,7 @@
        itself: on ANY failure tripsMoney stays unloaded and the app behaves
        exactly as v35 (blob trips/money). byUuid maps the table PKs to rows
        so the overlay can resolve server-side references. */
-    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, parcelCodes:[], codesByParcel:{}, _promise:null },
+    tripsMoney:{ loaded:false, trips:[], bookings:[], parcels:[], poolParcels:[], commissions:[], payments:[], board:[], byUuid:{trips:{},bookings:{},parcels:{}}, parcelCodes:[], codesByParcel:{}, _promise:null },
     /* v37 (Stage 5): complaints / notifications / audit rows. Same
        load-or-fallback contract as tripsMoney: on ANY failure the store
        stays unloaded and the app behaves exactly as v36 (blob-only
@@ -792,7 +792,13 @@
       pickupPath:row.pickup_path||null, deliveryPath:row.delivery_path||null,
       pickupLocality:row.pickup_locality||null, deliveryLocality:row.delivery_locality||null,
       size:row.size, weightKg:row.weight_kg, description:row.description, category:row.category||'طرد عام',
-      recipientName:row.recipient_name, recipientPhone:row.recipient_phone, status:row.status,
+      /* v40 (Stage 8, audit L4): pool rows arrive via the parcels_pool
+         view, which has NO recipient columns at all — the fields are
+         absent (undefined), and the converter normalises them to
+         null so a pool parcel object never carries recipient contact
+         data. Table rows (sender / assigned driver / admin) carry
+         the real values, as before. */
+      recipientName:row.recipient_name||null, recipientPhone:row.recipient_phone||null, status:row.status,
       deliveryCode: codes ? (codes.delivery_code||null) : null, proofCode: codes ? (codes.pickup_code||null) : null,
       pickupProof:row.pickup_proof||null, deliveryProof:row.delivery_proof||null,
       price_snapshot:row.price_snapshot||null, senderName:row.sender_name||null,
@@ -825,6 +831,43 @@
   /* Merge the loaded table rows over the blob records, in memory only.
      Order matters: trips -> bookings -> parcels -> commissions -> payments,
      so the ledger converters can resolve their references to blob ids. */
+  /* v40 (Stage 8, audit L4): one parcel-row merge, two sources.
+     Table rows merge WITH recipient contacts (the caller is a party:
+     sender, assigned driver, admin/staff). Pool-view rows merge
+     WITHOUT them: the view carries no recipient columns, and the
+     merge must never let a pool row write contacts — nor erase
+     contacts a party read already supplied for the same parcel. */
+  function applyParcelRow(row, withContacts){
+    const conv = tmRowToParcel(row);
+    let p = state.parcels.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
+    if (!p){ state.parcels.unshift(conv); return; }
+    p.tableId = row.id; p.tableAppId = row.app_id; hideClientKey(p, row.client_key);
+    if (conv.senderId) p.senderId = conv.senderId;
+    if (conv.driverId) p.driverId = conv.driverId;
+    p.fromId = conv.fromId; p.toId = conv.toId; p.pickupZoneId = conv.pickupZoneId; p.deliveryZoneId = conv.deliveryZoneId;
+    p.pickupPath = conv.pickupPath; p.deliveryPath = conv.deliveryPath; p.pickupLocality = conv.pickupLocality; p.deliveryLocality = conv.deliveryLocality;
+    p.size = conv.size; p.weightKg = conv.weightKg; p.description = conv.description; p.category = conv.category;
+    if (withContacts){ p.recipientName = conv.recipientName; p.recipientPhone = conv.recipientPhone; }
+    /* v37 (Stage 5): reject_parcel_suspicious exists now, so the table
+       IS authoritative for suspicious rejections — the Stage 4 guard
+       that kept a blob 'rejected_suspicious' parcel from being
+       overwritten is REMOVED and the table status wins (same
+       offline/partial-cutover edge as the cancel guard above). */
+    p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt;
+    /* v39 (Stage 7, audit H1): both codes are copied from the
+       converted row, which took them from parcel_codes — the codes
+       table is authoritative (an admin reissue replaces both on the
+       next load), and a caller with no codes row for this parcel
+       (the assigned driver) converts with null codes, so the merge
+       can never hand him one. */
+    if (conv.deliveryCode) p.deliveryCode = conv.deliveryCode;
+    if (conv.proofCode) p.proofCode = conv.proofCode;
+    if (conv.pickupProof) p.pickupProof = conv.pickupProof;
+    if (conv.deliveryProof) p.deliveryProof = conv.deliveryProof;
+    if (conv.price_snapshot) p.price_snapshot = conv.price_snapshot;
+    if (conv.senderName) p.senderName = conv.senderName;
+    p.photoName = conv.photoName;
+  }
   function applyTripsMoneyOverlay(){
     if (!tmLoaded()) return;
     const TM = REF.tripsMoney;
@@ -866,37 +909,8 @@
       b.immediate = conv.immediate; b.requiresQuote = conv.requiresQuote;
       b.paymentPassengerMarkedAt = conv.paymentPassengerMarkedAt; b.paymentDriverConfirmedAt = conv.paymentDriverConfirmedAt;
     });
-    (TM.parcels||[]).forEach(row => {
-      const conv = tmRowToParcel(row);
-      let p = state.parcels.find(x=>x.id===row.app_id || (row.client_key && x.clientKey===row.client_key) || x.tableAppId===row.app_id);
-      if (!p){ state.parcels.unshift(conv); return; }
-      p.tableId = row.id; p.tableAppId = row.app_id; hideClientKey(p, row.client_key);
-      if (conv.senderId) p.senderId = conv.senderId;
-      if (conv.driverId) p.driverId = conv.driverId;
-      p.fromId = conv.fromId; p.toId = conv.toId; p.pickupZoneId = conv.pickupZoneId; p.deliveryZoneId = conv.deliveryZoneId;
-      p.pickupPath = conv.pickupPath; p.deliveryPath = conv.deliveryPath; p.pickupLocality = conv.pickupLocality; p.deliveryLocality = conv.deliveryLocality;
-      p.size = conv.size; p.weightKg = conv.weightKg; p.description = conv.description; p.category = conv.category;
-      p.recipientName = conv.recipientName; p.recipientPhone = conv.recipientPhone;
-      /* v37 (Stage 5): reject_parcel_suspicious exists now, so the table
-         IS authoritative for suspicious rejections — the Stage 4 guard
-         that kept a blob 'rejected_suspicious' parcel from being
-         overwritten is REMOVED and the table status wins (same
-         offline/partial-cutover edge as the cancel guard above). */
-      p.status = conv.status; p.rejectReason = conv.rejectReason; p.rejectedBy = conv.rejectedBy; p.rejectedAt = conv.rejectedAt;
-      /* v39 (Stage 7, audit H1): both codes are copied from the
-         converted row, which took them from parcel_codes — the codes
-         table is authoritative (an admin reissue replaces both on the
-         next load), and a caller with no codes row for this parcel
-         (the assigned driver) converts with null codes, so the merge
-         can never hand him one. */
-      if (conv.deliveryCode) p.deliveryCode = conv.deliveryCode;
-      if (conv.proofCode) p.proofCode = conv.proofCode;
-      if (conv.pickupProof) p.pickupProof = conv.pickupProof;
-      if (conv.deliveryProof) p.deliveryProof = conv.deliveryProof;
-      if (conv.price_snapshot) p.price_snapshot = conv.price_snapshot;
-      if (conv.senderName) p.senderName = conv.senderName;
-      p.photoName = conv.photoName;
-    });
+    (TM.parcels||[]).forEach(row => applyParcelRow(row, true));
+    (TM.poolParcels||[]).forEach(row => applyParcelRow(row, false));
     (TM.commissions||[]).forEach(row => {
       const conv = tmRowToCommission(row);
       let c = state.commissions.find(x=>x.id===row.app_id || (x.kind===row.kind && conv.refId && x.refId===conv.refId));
@@ -929,12 +943,19 @@
       sbRest('GET', 'commissions?select=*'),
       sbRest('GET', 'payments?select=*'),
       sbRest('GET', 'published_trips?select=*'),
-      sbRest('GET', 'parcel_codes?select=*').catch(() => null)
-    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes]) => {
+      sbRest('GET', 'parcel_codes?select=*').catch(() => null),
+      /* v40 (Stage 8, audit L4): the pool view — unassigned pending
+         parcels WITHOUT recipient columns, for the driver claim list.
+         Failure-tolerant like parcel_codes: a missing view (pre-
+         cutover server) degrades to "no pool rows", never a failed
+         load. */
+      sbRest('GET', 'parcels_pool?select=*').catch(() => null)
+    ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels]) => {
       if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
         throw new Error('trips-money empty');
       REF.tripsMoney.trips = trips || []; REF.tripsMoney.bookings = bookings || [];
-      REF.tripsMoney.parcels = parcels || []; REF.tripsMoney.commissions = commissions || [];
+      REF.tripsMoney.parcels = parcels || []; REF.tripsMoney.poolParcels = Array.isArray(poolParcels) ? poolParcels : [];
+      REF.tripsMoney.commissions = commissions || [];
       REF.tripsMoney.payments = payments || []; REF.tripsMoney.board = board || [];
       /* v39 (Stage 7): the codes rows the caller may read (sender +
          admin per RLS), indexed by parcel uuid for tmRowToParcel. A
@@ -1352,18 +1373,25 @@
       const f = (REF.geo.flat || []).find(x => x.key === key);
       return f && f.km != null ? Number(f.km) : null;
     }
-    const ov = state.geoDistances ? state.geoDistances[key] : null;
-    if (ov!=null && ov!=='' && !isNaN(Number(ov))) return Number(ov);
+    /* v40 (Stage 8, owner-directed cleanup): the blob-era
+       state.geoDistances override branch is GONE — the map was
+       initialised empty and never written by any code path since
+       v34 (admin distance edits write the geo_localities table), so
+       the branch could only ever fall through to geoDefaultKm,
+       which is what the not-loaded path still does, unchanged. */
     return geoDefaultKm(key);
   }
-  /* v34: «معدّلة من الإدارة» now means the table row is NOT an estimate
-     (distance_estimated = false); pre-cutover it means a blob override. */
+  /* v34: «معدّلة من الإدارة» means the table row is NOT an estimate
+     (distance_estimated = false). v40 (Stage 8): the pre-cutover
+     blob-override branch is gone with state.geoDistances itself —
+     with the map always empty it always answered false, which is
+     what the not-loaded path still answers. */
   function geoIsOverridden(key){
     if (REF.loaded){
       const f = (REF.geo.flat || []).find(x => x.key === key);
       return !!(f && f.estimated === false);
     }
-    return !!(key && state.geoDistances && state.geoDistances[key]!=null);
+    return false;
   }
   /* A pricing "zone" built from a locality path: distance only, no explicit
      surcharge — the EXISTING distance-tier engine (pricing.js zoneCharge)
@@ -3009,7 +3037,11 @@
         state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
           notify(d.id, `📦 طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
         audit(u.name, 'طلب أمانة جديد'); save(); ui.tab='parcels'; render();
-        alert('تم إنشاء طلب الأمانة. رمز الاستلام: '+serverRes.pickup_code+' — سلّمه للسائق عند الاستلام؛ ورمز التسليم: '+serverRes.delivery_code+' — سلّمه للمستلم عند التسليم.');
+        /* v40 (Stage 8): the codes alert reads serverRes — it is only
+           reachable with a real server response (the tables-not-loaded
+           tail below is connFail now), and it stays guarded so a null
+           response can never throw mid-finish again. */
+        if (serverRes) alert('تم إنشاء طلب الأمانة. رمز الاستلام: '+serverRes.pickup_code+' — سلّمه للسائق عند الاستلام؛ ورمز التسليم: '+serverRes.delivery_code+' — سلّمه للمستلم عند التسليم.');
       };
       if (tmLoaded()){
         tmCall('submit_parcel', { p_from:created.fromId, p_to:created.toId, p_pz:created.pickupZoneId, p_dz:created.deliveryZoneId, p_pk: pickPath ? pickPath.key : null, p_dk: delPath ? delPath.key : null, p_size:created.size, p_weight:created.weightKg, p_desc:created.description, p_cat:created.category, p_rname:created.recipientName, p_rphone:created.recipientPhone, p_key:created.clientKey }, {
@@ -3018,7 +3050,11 @@
           fallback: connFail });
         return;
       }
-      finish(null);
+      /* v40 (Stage 8): was finish(null) — a blob-era local-only write
+         (and its codes alert then threw on the null response, AFTER
+         the parcel had been added locally). Tables-not-loaded now
+         fails honestly via connFail(), like every other handler. */
+      connFail();
     },
     /* INLINE proof-code entry (bugfix: the old flow used native prompt(), which
        never appears in the live PWA/webview environment — the buttons looked dead).
@@ -3327,7 +3363,9 @@
           fallback: connFail });
         return;
       }
-      finish(null);
+      /* v40 (Stage 8): was finish(null) — a blob-era local-only tail
+         that silently did nothing. connFail(), like every handler. */
+      connFail();
     },
     /* v38 (Stage 6): centers/zones live in their TABLES (backend/stage6
        s3) — admin edits write them via REST (admin-only RLS) and the
@@ -3537,7 +3575,9 @@
           fallback: connFail });
         return;
       }
-      finish(null);
+      /* v40 (Stage 8): was finish(null) — a blob-era tail that wrote a
+         lying audit line with no server change behind it. connFail(). */
+      connFail();
     },
     /* Admin confirms a DRIVER's dues CliQ transfer to the platform (driver -> platform flow only).
        Passenger->driver CliQ fares are confirmed by the driver himself, never here.
@@ -3664,7 +3704,7 @@
         tmCall('admin_suspend_user', { p_app_user_id: id, p_suspend: !!suspend, p_reason: (x.suspended&&x.suspended.reason)||'' }, {
           ok: () => finish(true),
           reject: () => alert('تعذّر تغيير حالة الحساب — لا يمكن إيقاف نفسك أو مديراً آخر'),
-          fallback: () => { finish(false); patchUsersRow(); } });
+          fallback: connFail });
         return;
       }
       connFail(); },
@@ -3807,8 +3847,17 @@
   window.BARQ_NAV = { stack: () => navStack.slice(), pop: () => onPopState(), isReset: () => navReset };
   /* v29 test hook (same spirit as BARQ_NAV): inspect/drive the sync bridge —
      flush() forces the pending debounced push NOW (still revision-guarded),
-     pollNow() runs one poll/recovery cycle. */
-  window.BARQ_SYNC = {
+     pollNow() runs one poll/recovery cycle.
+     v40 (Stage 8, audit L5): the BARQ_SYNC / BARQ_EXPORT seams are
+     TEST-ONLY and are no longer installed in the shipped app — they
+     exist only when the host page has explicitly opted in by setting
+     window.__BARQ_TEST_SEAMS__ === true BEFORE this file loads (the
+     test harnesses do; production never does). The seams hand out a
+     full copy of the loaded state — in an admin session that includes
+     platform settings — so they must not ride along in production,
+     where any injected script could read them. */
+  const BARQ_TEST_SEAMS = (() => { try { return typeof window !== 'undefined' && window.__BARQ_TEST_SEAMS__ === true; } catch(e){ return false; } })();
+  if (BARQ_TEST_SEAMS) window.BARQ_SYNC = {
     /* v38 (Stage 6): the blob bridge is GONE — no mode/rev/flush/poll.
        The seam now exposes a full table refresh, the boot state, the
        Auth session, and the per-store loaders. */
@@ -3856,7 +3905,7 @@
     tripsMoney: () => ({
       loaded: REF.tripsMoney.loaded,
       counts: { trips: REF.tripsMoney.trips.length, bookings: REF.tripsMoney.bookings.length,
-        parcels: REF.tripsMoney.parcels.length, commissions: REF.tripsMoney.commissions.length,
+        parcels: REF.tripsMoney.parcels.length, poolParcels: REF.tripsMoney.poolParcels.length, commissions: REF.tripsMoney.commissions.length,
         payments: REF.tripsMoney.payments.length, board: REF.tripsMoney.board.length },
       board: JSON.parse(JSON.stringify(REF.tripsMoney.board))
     }),
@@ -3885,7 +3934,7 @@
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
      can be verified without a browser. */
-  window.BARQ_EXPORT = { model: () => reportModel(), csv: buildReportCsv, pdf: buildReportPdfBlob, drawPages: drawReportPages, range: () => revRange() };
+  if (BARQ_TEST_SEAMS) window.BARQ_EXPORT = { model: () => reportModel(), csv: buildReportCsv, pdf: buildReportPdfBlob, drawPages: drawReportPages, range: () => revRange() };
 
   /* ================= RENDER ================= */
   function centerOptions(sel){ return state.centers.filter(c=>c.active).map(c=>`<option value="${c.id}" ${c.id===sel?'selected':''}>${esc(c.name)}</option>`).join(''); }
@@ -5114,7 +5163,7 @@
     const mine=state.complaints.filter(c=>c.userId===u.id);
     return `<div class="card"><h2>الدعم والشكاوى</h2><form onsubmit="A.submitComplaint(event)"><label>نص الشكوى / طلب الدعم</label>
     <textarea name="text" required rows="3"></textarea><p><button class="btn">إرسال</button></p></form>
-    ${mine.map(c=>`<p><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'قيد المعالجة'}</span> ${esc(c.text)} <span class="muted">${esc(c.at)}</span></p>`).join('')}</div>`;
+    ${mine.map(c=>`<p><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'مفتوحة'}</span> ${esc(c.text)} <span class="muted">${esc(c.at)}</span></p>`).join('')}</div>`;
   }
 
   /* ---------- Privacy + Terms (v37, Stage 5 — DRAFTS for the owner) ----------
