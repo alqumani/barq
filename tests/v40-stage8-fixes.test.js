@@ -1857,8 +1857,8 @@ test('R8: dead code is gone — seed fixture moved, legacy schema + API plan del
   assert.ok(!configSrc.includes('appStateId'), 'js/config.js no longer carries appStateId');
   assert.ok(!appSrc.includes('appStateId'), 'js/app.js carries no appStateId reference');
   assert.ok(!appSrc.includes('backend/schema.sql'), 'no stale comment points at the deleted legacy schema');
-  assert.ok(idxSrc.includes('الإصدار 41'), 'the footer reads version 40');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v41'"), 'the service worker cache is barq-v41');
+  assert.ok(idxSrc.includes('الإصدار 42'), 'the footer reads version 40');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v42'"), 'the service worker cache is barq-v42');
   assert.ok(configSrc.includes('STAGE 7'), 'the config header records the Stage 7 change');
   assert.ok(contractSrc.includes('Rollback'), 'the contract spells out the rollback');
 });
@@ -2152,8 +2152,8 @@ test('S12: geo cleanup + repo self-containment (M5/T1) + version 40 pins', () =>
   assert.ok(fs.existsSync(path.join(root, 'tests', 'fixtures', 'app_state_snapshot_2026-12-05.json')), 'the snapshot fixture lives in tests/fixtures (T1)');
   const walk = d => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : [path.join(d, e.name)]);
   assert.ok(!walk(root).some(f => path.basename(f) === 'seed.js'), 'no seed.js exists anywhere in the working copy (owner-directed deletion, completed)');
-  assert.ok(idxSrc.includes('الإصدار 41'), 'the footer reads version 40');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v41'"), 'the service worker cache is barq-v41');
+  assert.ok(idxSrc.includes('الإصدار 42'), 'the footer reads version 40');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v42'"), 'the service worker cache is barq-v42');
   assert.ok(configSrc.includes('STAGE 8'), 'the config header records the Stage 8 change');
   assert.ok(s8contract.includes('Rollback'), 'the contract spells out the rollback');
 });
