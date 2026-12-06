@@ -96,7 +96,25 @@
    forced server-side. The blob-era state-row id is REMOVED from
    this config — it
    has had no reader since Stage 6 retired the blob. Nothing else in
-   this file changes. */
+   this file changes.
+
+   STAGE 8 (v40, 2026-12-06 — backend/stage8-audit-fixes-batch.sql):
+   the remaining-fixes batch of the same audit. Server-side:
+   reject_booking computes the no_driver outcome itself (the client
+   flag is ignored, M1); the privileged-column guards extend to
+   driver_profiles/documents and to users.warnings, re-issued as
+   SECURITY INVOKER with an executor gate so definer RPC writes pass
+   by construction (M2/M3/M8); points_log loses its direct INSERT
+   path (L3); the identity bucket gains size/MIME limits (L8); pool
+   parcels move to a recipient-free parcels_pool view (L4); and
+   submit_parcel screens the description against the admin-editable
+   settings.prohibited_terms list (L7). Client-side: the undefined
+   patchUsersRow() call is gone (L1), the BARQ_SYNC/BARQ_EXPORT test
+   seams install only behind an explicit test opt-in (L5), the
+   passenger complaint badge matches the admin label (L10), the
+   last blob-era handler tails end in connFail(), and the inert
+   geoDistances override map is removed. Nothing else in this file
+   changes. */
 window.BARQ_CONFIG = {
   // Google Maps API key — مفتاح المالك، وُصل في الإصدار 18 (2026-12-04).
   // Created in the owner's Google Cloud project (barq-516718) and restricted
