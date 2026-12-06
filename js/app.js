@@ -5141,10 +5141,11 @@
     /* v41 (Stage 9, PRD §11.1): the splash is a brief overlay ON TOP of
        the normal first paint (never a replacement view) — the content
        renders underneath exactly as before and the overlay fades via
-       the timer in bootSync(). Identity-neutral on purpose: the brand
-       identity is ON HOLD by the owner's order, so the splash carries
-       only the app name in the CURRENT colours. */
-    if (ui.splash) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;background:#1d4ed8;color:#fff;font-size:34px;font-weight:800">برق ⚡</div>`;
+       the timer in bootSync(). v51 (Stage 19): the splash now carries
+       the approved identity (owner guidelines 2026-12-06 §7): the
+       lightning-road symbol, the name برق and the approved tagline
+       «وجهتك أقرب» on the black identity surface. */
+    if (ui.splash) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#111111;color:#fff"><img src="logo-original.png" alt="برق" style="width:104px;height:104px;border-radius:26px"><div style="font-size:32px;font-weight:800;line-height:1.2">برق</div><div style="font-size:16px;font-weight:700;color:#F4C430">وجهتك أقرب</div></div>`;
     initMapSlots();
     navPush(); // v25 history: one entry per distinct view (deduped inside)
   }
@@ -6963,7 +6964,7 @@
     ${BQ_SPRITE}
     <header class="top"><div class="wrap">
       <button class="iconbtn bq-menu-btn" onclick="A.dashMenu(true)" aria-label="فتح القائمة" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg></button>
-      <div class="brand"><div class="logo"><svg><use href="#i-bolt"/></svg></div><b>BARQ</b><span>برق</span><span class="tag">من مكانك إلى وجهتك بسرعة وسهولة.</span></div>
+      <div class="brand"><div class="logo"><svg><use href="#i-bolt"/></svg></div><b>BARQ</b><span>برق</span><span class="tag">وجهتك أقرب</span></div>
       <div class="spacer"></div>
       <div class="user"><span class="uname">${esc(u.name)}</span><div class="avatar" aria-hidden="true">${initial}</div></div>
     </div></header>
@@ -7484,16 +7485,16 @@
     const W = 1240, H = 1754, M = 70, TW = W - 2 * M;
     const pages = []; let cv = null, ctx = null, y = 0;
     const header = (first) => {
-      ctx.fillStyle = '#1d4ed8'; ctx.textAlign = 'center'; ctx.direction = 'rtl';
+      ctx.fillStyle = '#111111'; ctx.textAlign = 'center'; ctx.direction = 'rtl';
       ctx.font = 'bold ' + (first ? 46 : 28) + 'px ' + PDF_FONT;
       ctx.fillText('بَرق | BARQ', W / 2, first ? 110 : 62);
-      ctx.fillStyle = '#10275e'; ctx.font = (first ? '30px ' : '22px ') + PDF_FONT;
+      ctx.fillStyle = '#111111'; ctx.font = (first ? '30px ' : '22px ') + PDF_FONT;
       ctx.fillText(model.title, W / 2, first ? 162 : 98);
       ctx.fillStyle = '#555'; ctx.font = '23px ' + PDF_FONT;
       ctx.fillText('الفترة: ' + model.periodLabel + ' — الكابتن: ' + model.driverLabel, W / 2, first ? 202 : 130);
       ctx.fillStyle = '#777'; ctx.font = '21px ' + PDF_FONT;
       ctx.fillText('أُنشئ بتاريخ: ' + model.generatedText, W / 2, first ? 238 : 160);
-      ctx.strokeStyle = '#1d4ed8'; ctx.lineWidth = first ? 3 : 2;
+      ctx.strokeStyle = '#F4C430'; ctx.lineWidth = first ? 3 : 2;
       ctx.beginPath(); ctx.moveTo(M, first ? 268 : 182); ctx.lineTo(W - M, first ? 268 : 182); ctx.stroke();
       y = first ? 322 : 226;
     };
@@ -7507,19 +7508,19 @@
       header(first); pages.push(cv); return true;
     };
     const headerRow = (sec) => {
-      ctx.fillStyle = '#1d4ed8'; ctx.fillRect(M, y, TW, 52);
+      ctx.fillStyle = '#111111'; ctx.fillRect(M, y, TW, 52);
       let re = W - M; ctx.fillStyle = '#ffffff'; ctx.textAlign = 'right';
       sec.head.forEach((hd, i) => { const cw = TW * sec.colW[i];
         ctx.fillText(pdfFitFont(ctx, String(hd), cw - 22, 24, true), re - 12, y + 35); re -= cw; });
       y += 52;
     };
     const drawRow = (cells, sec, opts) => { opts = opts || {};
-      if (opts.zebra){ ctx.fillStyle = '#f4f7fe'; ctx.fillRect(M, y, TW, 46); }
-      if (opts.foot){ ctx.fillStyle = '#e9effd'; ctx.fillRect(M, y, TW, 46); }
-      let re = W - M; ctx.fillStyle = '#182540'; ctx.textAlign = 'right';
+      if (opts.zebra){ ctx.fillStyle = '#F5F5F5'; ctx.fillRect(M, y, TW, 46); }
+      if (opts.foot){ ctx.fillStyle = '#FBF3D3'; ctx.fillRect(M, y, TW, 46); }
+      let re = W - M; ctx.fillStyle = '#111111'; ctx.textAlign = 'right';
       cells.forEach((c, i) => { const cw = TW * sec.colW[i];
         ctx.fillText(pdfFitFont(ctx, String(c), cw - 22, 23, !!opts.bold), re - 12, y + 31); re -= cw; });
-      ctx.strokeStyle = opts.foot ? '#1d4ed8' : '#e3eaf5'; ctx.lineWidth = opts.foot ? 3 : 1;
+      ctx.strokeStyle = opts.foot ? '#F4C430' : '#E3E3E3'; ctx.lineWidth = opts.foot ? 3 : 1;
       ctx.beginPath(); ctx.moveTo(M, y + 46); ctx.lineTo(W - M, y + 46); ctx.stroke(); y += 46;
     };
     const sections = [];
@@ -7545,7 +7546,7 @@
     if (!newPage(true)) return [];
     sections.forEach(sec => {
       if (y + 170 > H - 110){ footer(); if (!newPage(false)) return; }
-      ctx.fillStyle = '#10275e'; ctx.font = 'bold 30px ' + PDF_FONT; ctx.textAlign = 'right';
+      ctx.fillStyle = '#111111'; ctx.font = 'bold 30px ' + PDF_FONT; ctx.textAlign = 'right';
       ctx.fillText(sec.heading, W - M, y + 10); y += 34;
       headerRow(sec);
       sec.rows.forEach((r, ri) => { if (y + 46 > H - 110){ footer(); newPage(false); headerRow(sec); } drawRow(r, sec, { zebra: ri % 2 === 1 }); });
