@@ -43,7 +43,7 @@ body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-se
 a{color:var(--brand-text)}
 header.top{background:var(--ink);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(17,17,17,.25)}
 header.top .logo img{box-shadow:0 0 0 2px rgba(244,196,48,.55)}
-.logo{font-size:22px;font-weight:800;letter-spacing:.5px}
+.logo{font-size:22px;font-weight:900;letter-spacing:.5px;font-family:"Cairo","IBM Plex Sans Arabic",sans-serif} /* v52: wordmark in Cairo Black — the heavy geometric style of the owner's reference wordmark */
 .logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}
 header.top .spacer{flex:1}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
@@ -383,10 +383,10 @@ tr.warn-limit td{background:var(--warn-bg)}
    the app-global header.top padding/shadow and the app-global button
    padding would otherwise distort the mockup's header/buttons. */
 .bqdash{
-  --bg:#f2f4fb; --surface:#ffffff; --ink:#131a36; --muted:#5b6586; --line:#e2e6f2;
-  --brand:#2a4fd0; --brand-soft:#e7ecff; --head:#2a4fd0; --head-ink:#ffffff;
+  --bg:#F5F5F5; --surface:#ffffff; --ink:#111111; --muted:#5F5F5F; --line:#E3E3E3;
+  --brand:#111111; --brand-soft:#FBF3D3; --head:#111111; --head-ink:#ffffff;
   --good:#0e8a5d; --good-soft:#dff5ec; --warn:#a85f00; --warn-soft:#fff0d6;
-  --shadow:0 1px 2px rgba(19,26,54,.05),0 6px 18px rgba(19,26,54,.05);
+  --shadow:0 1px 2px rgba(17,17,17,.05),0 6px 18px rgba(17,17,17,.05);
   --font:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif;
   --num:"Space Grotesk","IBM Plex Sans Arabic",sans-serif;
   color-scheme:light;
@@ -397,16 +397,16 @@ tr.warn-limit td{background:var(--warn-bg)}
 }
 @media (prefers-color-scheme:dark){
   .bqdash:not([data-theme="light"]){
-    --bg:#0c1126; --surface:#141b36; --ink:#edf0fb; --muted:#9ba6c9; --line:#252f56;
-    --brand:#7f9bff; --brand-soft:#1d2a5c; --head:#1a2a74; --head-ink:#ffffff;
+    --bg:#111111; --surface:#1C1C1C; --ink:#F5F5F5; --muted:#A8A8A8; --line:#333333;
+    --brand:#F4C430; --brand-soft:#3A3312; --head:#000000; --head-ink:#ffffff;
     --good:#4fd1a0; --good-soft:#123a30; --warn:#f0b65a; --warn-soft:#3a2c10;
     --shadow:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
     color-scheme:dark;
   }
 }
 .bqdash[data-theme="dark"]{
-  --bg:#0c1126; --surface:#141b36; --ink:#edf0fb; --muted:#9ba6c9; --line:#252f56;
-  --brand:#7f9bff; --brand-soft:#1d2a5c; --head:#1a2a74; --head-ink:#ffffff;
+  --bg:#111111; --surface:#1C1C1C; --ink:#F5F5F5; --muted:#A8A8A8; --line:#333333;
+  --brand:#F4C430; --brand-soft:#3A3312; --head:#000000; --head-ink:#ffffff;
   --good:#4fd1a0; --good-soft:#123a30; --warn:#f0b65a; --warn-soft:#3a2c10;
   --shadow:0 1px 2px rgba(0,0,0,.3),0 6px 18px rgba(0,0,0,.25);
   color-scheme:dark;
@@ -430,7 +430,7 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .iconbtn:hover{background:rgba(255,255,255,.24)}
 .bqdash .top :focus-visible{outline-color:#fff}
 .bqdash .brand{display:flex;align-items:center;gap:10px;min-width:0}
-.bqdash .logo{width:38px;height:38px;border-radius:11px;background:#121846;display:grid;place-items:center;color:#9bb6ff;border:1px solid rgba(255,255,255,.28)}
+.bqdash .logo{width:38px;height:38px;border-radius:11px;background:#F4C430;display:grid;place-items:center;color:#111111;border:1px solid rgba(255,255,255,.28)}
 .bqdash .logo svg{width:20px;height:20px;fill:currentColor;stroke:none}
 .bqdash .brand b{font-family:var(--num);font-size:20px;letter-spacing:.04em;line-height:1}
 .bqdash .brand span{font-size:20px;font-weight:700;line-height:1}
@@ -477,8 +477,8 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .bnav button[aria-current="page"]{color:var(--brand);background:var(--brand-soft);font-weight:600}
 
 /* drawer */
-.bqdash .scrim{position:fixed;inset:0;background:rgba(8,12,32,.5);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s}
-.bqdash .drawer{position:fixed;top:0;bottom:0;right:0;width:min(340px,88vw);z-index:60;background:var(--surface);transform:translateX(105%);transition:transform .25s ease;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);padding-right:env(safe-area-inset-right,0px);box-shadow:-12px 0 40px rgba(8,12,32,.25)}
+.bqdash .scrim{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s}
+.bqdash .drawer{position:fixed;top:0;bottom:0;right:0;width:min(340px,88vw);z-index:60;background:var(--surface);transform:translateX(105%);transition:transform .25s ease;display:flex;flex-direction:column;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);padding-right:env(safe-area-inset-right,0px);box-shadow:-12px 0 40px rgba(0,0,0,.25)}
 .bqdash.menu-open .scrim{opacity:1;pointer-events:auto}
 .bqdash.menu-open .drawer{transform:none}
 .bqdash .dhead{display:flex;align-items:center;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}
