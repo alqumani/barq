@@ -170,6 +170,34 @@
    Auth screens, identity, other prices, the seat cap and masking:
    untouched.
 
+   STAGE 14 (v46, 2026-12-06 — backend/stage14/stage14-hybrid-locations.sql):
+   hybrid locations (PRD Phase 3; owner ruling 2026-12-06 #5 —
+   GPS/map-first, manual cascade as fallback/correction). The
+   seven centres' coordinates move into the centers table (lat/lng
+   columns; the client constants stay as the offline fallback);
+   geo_localities gains coordinate columns that start EMPTY —
+   every point lands one by one through the guarded admin RPC
+   admin_set_locality_coords (a Nominatim suggestion the admin
+   inspected and accepted/corrected, or a manual entry; never a
+   bulk write). classifyPoint (app.js) returns the nearest centre
+   always, and a locality only when the point falls within the
+   settings radius (classify_locality_radius_km, default 5) of an
+   admin-confirmed locality point — labelled «تقريبي» either way;
+   coverage starts at zero and classification says so. The pool
+   flow's «حدد موقعي» fills the cascade from the classification
+   and request_booking gains four defaulted coordinate parameters
+   stored inside the path jsonb — never read by pricing (the
+   barq_price_trip call is the Stage 9 line verbatim). Locality
+   STOPS on published trips land under the owner's fare rule
+   (2026-12-06 18:16, «يكون سعر اقرب مركز اله»): a stop displays
+   the locality's name while its pricing point is the locality's
+   effective (nearest) centre, snapshotted by publish_trip into
+   trip_stops.center_id — the Stage 13 segment machinery and the
+   centre-pair fare function are untouched. Every new call
+   degrades honestly (404 → notice, no local write) until the SQL
+   is applied. Money model, the seat cap, masking, the auth
+   screens and identity: untouched.
+
    STAGE 13 (v45, 2026-12-06 — backend/stage13/stage13-bundle3.sql):
    design-images Bundle 3 — أ3 the seat map + per-seat inventory
    (booking_seats + the trip_seat_map occupancy view: numbered

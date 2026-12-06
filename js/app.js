@@ -401,6 +401,11 @@
          the SQL default 15 (display only; book_trip_private does
          not exist pre-cutover and the action fails honestly). */
       privateBookingPrice: row.private_booking_price == null ? 15 : Number(row.private_booking_price),
+      /* v46 (Stage 14, s5): the GPS classification radius (km) — a
+         pre-cutover public_config has no such key, which reads as
+         the SQL default 5 (classification is new in v46 anyway; the
+         value steers classification only, never pricing). */
+      classifyLocalityRadiusKm: Number(row.classify_locality_radius_km) > 0 ? Number(row.classify_locality_radius_km) : 5,
       bookingExpiryGraceMinutes: Number(row.booking_expiry_grace_minutes) || 0,
       acceptanceTimeoutMinutes: Number(row.acceptance_timeout_minutes) || 0,
       faqItems: Array.isArray(row.faq_items) ? row.faq_items : [],
@@ -443,7 +448,14 @@
       const km = Number(x.distance_km);
       flat.push({ key, gov: g.name, liwa: l.name, area: a.name, locality: x.name,
                   km, ref: x.ref_centre_name, refId: x.ref_centre_id,
-                  id: x.id, seedKm: Number(x.seed_km), estimated: !!x.distance_estimated });
+                  id: x.id, seedKm: Number(x.seed_km), estimated: !!x.distance_estimated,
+                  /* v46 (Stage 14, s2): the admin-confirmed point, when
+                     one exists — NULL/absent pre-cutover and for every
+                     not-yet-located locality. Classification (below)
+                     reads ONLY these; it never invents a point. */
+                  lat: x.lat != null ? Number(x.lat) : null,
+                  lng: x.lng != null ? Number(x.lng) : null,
+                  coordsSource: x.coords_source || null });
       localityKm[key] = km;
       const areaKey = [g.name, l.name, a.name].join('|');
       if (areaKm[areaKey] == null) areaKm[areaKey] = km;
@@ -801,7 +813,13 @@
          (published_trips.stops on board rows; the trip_stops table
          read merges onto table rows in the overlay). null = the row
          carries no stops information (pre-cutover server). */
-      stops: Array.isArray(row.stops) ? row.stops.filter(x=>typeof x==='string') : null }; hideClientKey(o, row.client_key); return o;
+      stops: Array.isArray(row.stops) ? row.stops.filter(x=>typeof x==='string') : null,
+      /* v46 (Stage 14, s6): the display name per stop, parallel to
+         stops — a locality stop shows the LOCALITY's name while its
+         stops entry stays the effective (pricing) centre id.
+         Absent pre-cutover (null) → labels fall back to centre
+         names, exactly the Stage 13 rendering. */
+      stopLabels: Array.isArray(row.stop_labels) ? row.stop_labels.filter(x=>typeof x==='string') : null }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToBooking(row){
     const o = { id:row.app_id, tableId:row.id, tableAppId:row.app_id,
@@ -811,6 +829,14 @@
       pickupPath:row.pickup_path||null, deliveryPath:row.delivery_path||null,
       pickupLocality:row.pickup_locality||null, deliveryLocality:row.delivery_locality||null,
       pickupAddress:row.pickup_address||'', pickupType:row.pickup_type||'center',
+      /* v46 (Stage 14, s4): the GPS point stored inside the path
+         object — absent on every pre-Stage-14 row and on manual
+         bookings. Record/display only (the tracking slot already
+         reads pickupLat/pickupLng); never a pricing input. */
+      pickupLat: row.pickup_path && row.pickup_path.lat != null ? Number(row.pickup_path.lat) : null,
+      pickupLng: row.pickup_path && row.pickup_path.lng != null ? Number(row.pickup_path.lng) : null,
+      deliveryLat: row.delivery_path && row.delivery_path.lat != null ? Number(row.delivery_path.lat) : null,
+      deliveryLng: row.delivery_path && row.delivery_path.lng != null ? Number(row.delivery_path.lng) : null,
       datetime:tzNaive(row.trip_at), seats:row.seats, status:row.status,
       paymentMethod:row.payment_method, paymentStatus:row.payment_status||null,
       price_snapshot:row.price_snapshot||null,
@@ -988,7 +1014,12 @@
     (TM.tripStops||[]).forEach(r => { if (r && r.trip_id) (stopsByTripUuid[r.trip_id] = stopsByTripUuid[r.trip_id] || []).push(r); });
     Object.keys(stopsByTripUuid).forEach(uuid => {
       const t = state.trips.find(x=>x.tableId===uuid || x.id===tmTripAppId(uuid));
-      if (t) t.stops = stopsByTripUuid[uuid].slice().sort((a,b)=>a.seq-b.seq).map(r=>r.center_id);
+      if (t){ const rows = stopsByTripUuid[uuid].slice().sort((a,b)=>a.seq-b.seq);
+        t.stops = rows.map(r=>r.center_id);
+        /* v46 (Stage 14, s6): a locality stop displays its locality
+           name (snapshotted on the row); its center_id remains the
+           pricing point everywhere. */
+        t.stopLabels = rows.map(r=>r.locality_name || centerName(r.center_id)); }
     });
     /* v42 (Stage 10, أ2): merge the published_trips (board) rows'
        denormalized driver facts onto their trips — name, rating and
@@ -1002,6 +1033,7 @@
       if (row.driver_rating != null) t.driverRating = Number(row.driver_rating);
       if (row.vehicle_make){ t.vehicleMake = row.vehicle_make; t.vehiclePlate = row.vehicle_plate || ''; t.vehicleYear = row.vehicle_year || null; }
       if (Array.isArray(row.stops)) t.stops = row.stops.slice(); // v45 (Stage 13, أ5): published_trips.stops
+      if (Array.isArray(row.stop_labels)) t.stopLabels = row.stop_labels.slice(); // v46 (Stage 14, s6): published_trips.stop_labels
     });
     (TM.bookings||[]).forEach(row => applyBookingRow(row, true));
     (TM.poolBookings||[]).forEach(row => applyBookingRow(row, false));
@@ -1132,7 +1164,21 @@
      comes from the trip_seat_map view (REF.tripsMoney.seatMap):
      seat numbers + spans for LIVE bookings, no identities. */
   function tripPoints(t){ if (!t) return []; return [t.fromId].concat(t.stops || [], [t.toId]); }
-  function tripStopsLabel(t){ const st = (t && t.stops) || []; return st.length ? st.map(id => centerName(id)).join(' ← ') : ''; }
+  function tripStopsLabel(t){ const st = (t && t.stops) || []; if (!st.length) return ''; const lb = (t && t.stopLabels) || []; return st.map((id, i) => lb[i] || centerName(id)).join(' ← '); }
+  /* v46 (Stage 14, s6): the label of point idx on a trip's point
+     list — endpoints are centres; a stop shows its locality name
+     when it is one, with its pricing centre named beside it so the
+     passenger sees BOTH where he boards and what he pays by (the
+     owner's rule: the locality is priced as its nearest centre). */
+  function tripPointLabel(t, idx){
+    const pts = tripPoints(t);
+    if (idx <= 0) return centerName(t.fromId);
+    if (idx >= pts.length - 1) return centerName(t.toId);
+    const lb = ((t && t.stopLabels) || [])[idx - 1];
+    const cid = pts[idx];
+    if (lb && lb !== centerName(cid)) return `${lb} (يُسعَّر كمركز ${centerName(cid)})`;
+    return centerName(cid);
+  }
   function seatMapRows(tripId){ return (REF.tripsMoney.seatMap || []).filter(r => r.trip_app_id === tripId); }
   function seatTakenOn(rows, seatNo, bi, ai){ return rows.some(r => r.seat_no === seatNo && r.board_idx < ai && r.alight_idx > bi); }
   /* The seat numbers free over the span [bi, ai) of trip t — the
@@ -1368,9 +1414,15 @@
       sbRest('GET', 'zones?select=*&order=id')
     ]).then(([centers, zones]) => {
       if (!Array.isArray(centers) || !centers.length || !Array.isArray(zones)) throw new Error('centers/zones empty');
+      /* v46 (Stage 14, s1): the centre coordinates' source of truth is
+         now the centers TABLE (lat/lng columns, seeded from the client
+         constants). Resolution order: (1) the table columns, (2) the
+         legacy GeoJSON `location`, (3) the bundled CENTER_COORDS —
+         the constants remain the offline/pre-cutover fallback, so a
+         centre's point never changes across the cutover. */
       state.centers = centers.map(c => ({ id: c.id, name: c.name, active: c.active !== false,
-        lat: (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[1] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][0] : null),
-        lng: (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[0] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][1] : null) }));
+        lat: c.lat != null ? Number(c.lat) : (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[1] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][0] : null),
+        lng: c.lng != null ? Number(c.lng) : (c.location && Array.isArray(c.location.coordinates)) ? c.location.coordinates[0] : (CENTER_COORDS[c.id] ? CENTER_COORDS[c.id][1] : null) }));
       state.zones = zones.map(z => ({ id: z.id, centerId: z.center_id, name: z.name, type: z.type,
         surcharge: z.surcharge == null ? null : Number(z.surcharge),
         distanceKm: z.distance_km == null ? null : Number(z.distance_km), active: z.active !== false }));
@@ -1616,6 +1668,105 @@
      surcharge — the EXISTING distance-tier engine (pricing.js zoneCharge)
      derives +0/+1/+2/custom from it, exactly like a stored zone distance. */
   function localityZone(key){ return key ? { distanceKm: geoDistanceKm(key), surcharge: null } : null; }
+  /* ---------- Hybrid locations (v46, Stage 14 — PRD Phase 3) ----------
+     Owner ruling 2026-12-06 #5: GPS/map FIRST — the system detects
+     the point and classifies it against the official divisions; the
+     manual cascade stays as fallback/correction. classifyPoint is
+     the whole engine, and it is deliberately honest about its
+     limits:
+       * the CENTRES' coordinates always exist (the Stage 14 table
+         columns, else the bundled constants), so a nearest-centre
+         answer always exists;
+       * a LOCALITY answer exists only when an admin has confirmed
+         that locality's point (geo_localities.lat/lng, Stage 14
+         s2/s3) AND the point falls within the settings radius of
+         it. Coverage starts at ZERO — until the admin confirms
+         points, every classification lands at centre level and
+         SAYS so (level 'centre', approximate true);
+       * a locality's point is ONE point standing for a whole
+         neighbourhood, so even a locality hit is labelled
+         approximate («تقريبي») — the user reviews and corrects in
+         the cascade, which is exactly the owner's hybrid model;
+       * classification NEVER prices: the classified path key is
+         fed to the same barq_locality_km / tier path a manual
+         choice feeds (server-side), so a GPS booking costs exactly
+         what the same hand-picked locality costs. */
+  function haversineKm(lat1, lng1, lat2, lng2){
+    const R = 6371, rad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+    const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+    return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(a))) * 10) / 10;
+  }
+  /* The seven centres with usable coordinates: the loaded table
+     rows first (their lat/lng already resolved DB → GeoJSON →
+     constants in loadCentersZones), else the raw constants. */
+  function centerCoordsList(){
+    const fromState = (state.centers || []).filter(c => c.lat != null && c.lng != null)
+      .map(c => ({ id: c.id, name: c.name, lat: Number(c.lat), lng: Number(c.lng) }));
+    if (fromState.length) return fromState;
+    return Object.keys(CENTER_COORDS).map(id => ({ id, name: centerName(id), lat: CENTER_COORDS[id][0], lng: CENTER_COORDS[id][1] }));
+  }
+  function classifyRadiusKm(){ const r = Number(S().classifyLocalityRadiusKm); return (isFinite(r) && r > 0) ? r : 5; }
+  /* classifyPoint(lat, lng) -> {
+       lat, lng,
+       centerId, centerName, centerKm,          // nearest centre, always
+       level: 'locality' | 'centre',
+       approximate: true,                        // GPS classification is never exact
+       path: { gov, liwa, area, locality, key } | null,  // full path at locality level
+       localityKm: number | null,                // distance to the matched locality point
+       label: string                             // the honest Arabic summary shown to the user
+     } — or null for non-numeric input. */
+  function classifyPoint(lat, lng){
+    lat = Number(lat); lng = Number(lng);
+    if (!isFinite(lat) || !isFinite(lng)) return null;
+    let centre = null;
+    centerCoordsList().forEach(c => {
+      const km = haversineKm(lat, lng, c.lat, c.lng);
+      if (!centre || km < centre.km) centre = { id: c.id, name: c.name, km };
+    });
+    if (!centre) return null;
+    let best = null;
+    if (geoOn()){
+      (window.BARQ_GEO.flat || []).forEach(it => {
+        if (it.lat == null || it.lng == null) return; // unlocated — classification cannot use it
+        const km = haversineKm(lat, lng, it.lat, it.lng);
+        if (!best || km < best.km) best = { item: it, km };
+      });
+    }
+    const radius = classifyRadiusKm();
+    if (best && best.km <= radius){
+      const it = best.item;
+      return { lat, lng, centerId: centre.id, centerName: centre.name, centerKm: centre.km,
+        level: 'locality', approximate: true, localityKm: best.km,
+        path: { gov: it.gov, liwa: it.liwa, area: it.area, locality: it.locality, key: it.key },
+        label: `أنت في: ${it.locality} — ${it.area} — ${it.liwa} — ${it.gov} (تصنيف تقريبي من موقعك — راجعه وصححه إن لزم)` };
+    }
+    return { lat, lng, centerId: centre.id, centerName: centre.name, centerKm: centre.km,
+      level: 'centre', approximate: true, localityKm: best ? best.km : null, path: null,
+      label: `أقرب مركز إليك: ${centre.name} (على بُعد ${centre.km} كم تقريباً) — أكمل اختيار الحي يدوياً من القائمة` };
+  }
+  /* The EFFECTIVE CENTRE of a locality (owner ruling 2026-12-06
+     18:16: «يكون سعر اقرب مركز اله»): for any centre-pair purpose
+     a locality point is priced as its NEAREST CENTRE — the centre
+     classification assigns it. With admin-confirmed coordinates
+     that is the Haversine-nearest centre (the same answer
+     classifyPoint gives for the locality's own point); without
+     coordinates it is the locality's reference centre from the
+     official divisions dataset (refId — the centre its stored
+     distance is measured from). publish_trip (Stage 14 s6)
+     computes the identical value server-side and snapshots it
+     into the stop's pricing point; this client twin drives the
+     publish form's pre-check and the local mirror. Returns a
+     centre id or null. */
+  function localityEffectiveCentre(item){
+    if (!item) return null;
+    if (item.lat != null && item.lng != null){
+      const r = classifyPoint(item.lat, item.lng);
+      if (r) return r.centerId;
+    }
+    return item.refId || null;
+  }
   /* Read a complete cascade path for one endpoint ('pickup'|'delivery') from a
      submitted form's fields (pickupGov/pickupLiwa/pickupArea/pickupLocality),
      falling back to the preserved form state. Returns null when incomplete —
@@ -2014,7 +2165,12 @@
              // v17 cascade state (محافظة/لواء/منطقة/حي لكل طرف) + resolved path keys
              pickupGov:'', pickupLiwa:'', pickupArea:'', pickupLocality:'',
              deliveryGov:'', deliveryLiwa:'', deliveryArea:'', deliveryLocality:'',
-             pickupPathKey:null, deliveryPathKey:null }; // v26: no map pin in booking — pricing is the pickup locality's division distance
+             pickupPathKey:null, deliveryPathKey:null,
+             // v46 (Stage 14): the GPS-classified point per endpoint —
+             // set ONLY by an untouched GPS classification confirmed
+             // in the location sheet; any manual cascade change
+             // clears them (the point must describe the FINAL path).
+             pickupLat:null, pickupLng:null, deliveryLat:null, deliveryLng:null }; // v26: no map pin in booking — pricing is the pickup locality's division distance
     if (geoOn()){ cascadePreselect(v, 'pickup', v.fromId); cascadePreselect(v, 'delivery', v.toId); }
     return v;
   }
@@ -2594,6 +2750,10 @@
         else cascadePreselect(cur, 'delivery', cur.toId);
         cur.pickupPathKey=null; cur.deliveryPathKey=null;
       }
+      // v46 (Stage 14): a manual route change voids any GPS point —
+      // coordinates are stored only for the path they classified.
+      if (which==='from'){ cur.pickupLat=null; cur.pickupLng=null; }
+      else { cur.deliveryLat=null; cur.deliveryLng=null; }
       ui.bookPrice=null;
       render(); },
     /* v17 cascade: choosing a level captures the form, clears the deeper
@@ -2603,6 +2763,10 @@
       cascadeResetBelow(cur, which, level);
       const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
       cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
+      // v46 (Stage 14): a manual cascade edit voids that endpoint's
+      // GPS point (see defaultBookForm).
+      if (which==='pickup'){ cur.pickupLat=null; cur.pickupLng=null; }
+      else { cur.deliveryLat=null; cur.deliveryLng=null; }
       ui.bookPrice=null; render(); },
     /* NOW / LATER toggle (spec scenario 1, step 4): «الآن» hides the datetime
        field and stamps the request as immediate at submit time; «موعد لاحقاً»
@@ -2675,7 +2839,13 @@
     openSheet(which){ const v = bookFormValues();
       ui.sheet = { which: which === 'delivery' ? 'delivery' : 'pickup',
         gov: v[which + 'Gov'] || '', liwa: v[which + 'Liwa'] || '', area: v[which + 'Area'] || '', locality: v[which + 'Locality'] || '',
-        level: 'Gov', search: '' };
+        level: 'Gov', search: '',
+        /* v46 (Stage 14): the GPS classification draft — gps holds
+           the classifyPoint result while it still describes the
+           draft's path; ANY manual pick clears it (sheetPickName /
+           sheetCrumb), so coordinates reach a booking only for an
+           untouched classification. */
+        gps: null, gpsBusy: false, gpsNote: '' };
       const d = ui.sheet;
       d.level = !d.gov ? 'Gov' : !d.liwa ? 'Liwa' : !d.area ? 'Area' : 'Locality';
       render(); },
@@ -2690,15 +2860,46 @@
     sheetPickName(name){ const d = ui.sheet; if (!d || !name) return;
       const kids = sheetChildren(d, d.level);
       if (!kids.includes(name)) return;
+      d.gps = null; // v46: a manual pick voids the GPS classification
       d[d.level.toLowerCase()] = name;
       sheetResetBelow(d, d.level);
       d.level = d.level === 'Gov' ? 'Liwa' : d.level === 'Liwa' ? 'Area' : 'Locality';
       d.search = ''; render(); },
     /* Breadcrumb chip: jump back to a level, clearing it and everything below. */
     sheetCrumb(level){ const d = ui.sheet; if (!d) return;
+      d.gps = null; // v46: a manual jump voids the GPS classification
       d[level.toLowerCase()] = '';
       sheetResetBelow(d, level);
       d.level = level; d.search = ''; render(); },
+    /* v46 (Stage 14): «📍 حدد موقعي» — GPS first, cascade as the
+       correction. Geolocation success classifies the point and fills
+       the draft (full path at locality level; governorate + centre
+       hint at centre level); the pin on the sheet map can then be
+       dragged to correct the point (onSheetPinMoved re-classifies).
+       ANY failure — no API, denial, timeout, unclassifiable —
+       leaves the cascade fully usable with an honest Arabic note:
+       never a dead end. */
+    sheetLocate(){ const d = ui.sheet; if (!d || d.gpsBusy) return;
+      if (typeof navigator === 'undefined' || !navigator.geolocation || !navigator.geolocation.getCurrentPosition){
+        d.gpsNote = 'تحديد الموقع غير متاح على هذا الجهاز/المتصفح — أكمل الاختيار يدوياً من القائمة.';
+        render(); return; }
+      d.gpsBusy = true; d.gpsNote = ''; render();
+      const fail = () => { const dd = ui.sheet; if (!dd) return;
+        dd.gpsBusy = false;
+        dd.gpsNote = 'تعذّر تحديد موقعك (رفض الإذن أو لا إشارة) — أكمل الاختيار يدوياً من القائمة، أو حاول مجدداً.';
+        render(); };
+      try {
+        navigator.geolocation.getCurrentPosition(pos => {
+          const dd = ui.sheet; if (!dd) return;
+          dd.gpsBusy = false;
+          const lat = pos && pos.coords ? Number(pos.coords.latitude) : NaN;
+          const lng = pos && pos.coords ? Number(pos.coords.longitude) : NaN;
+          const res = classifyPoint(lat, lng);
+          if (!res){ dd.gpsNote = 'وصلت إحداثيات غير صالحة من الجهاز — أكمل الاختيار يدوياً من القائمة.'; render(); return; }
+          applyClassificationToSheet(dd, res);
+          render();
+        }, fail, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
+      } catch(e){ fail(); } },
     /* Search filters the CURRENT level's list in place (no full re-render, so
        the input keeps focus while typing). */
     sheetSearch(val){ const d = ui.sheet; if (!d) return;
@@ -2721,6 +2922,7 @@
       const item = geoOn() ? (window.BARQ_GEO.flat || []).find(x => x.key === key) : null;
       if (!item) return;
       d.gov = item.gov; d.liwa = item.liwa; d.area = item.area; d.locality = item.locality; d.level = 'Locality';
+      d.gps = null; // v46: a manual shortcut voids the GPS classification
       A.sheetConfirm(); },
     /* Confirm writes the draft into the booking form state. Pickup REQUIRES
        the full path down to the locality; the destination may stop at ANY
@@ -2731,6 +2933,12 @@
       const full = !!(d.gov && d.liwa && d.area && d.locality);
       if (which === 'pickup' && !full) return; // pickup needs the locality
       if (!d.gov) return;
+      /* v46 (Stage 14): the GPS point reaches the form state ONLY
+         when an untouched classification is confirmed with a FULL
+         path (the server stores it inside that path's object);
+         every other confirm clears the endpoint's point. */
+      if (d.gps && full){ v[which + 'Lat'] = d.gps.lat; v[which + 'Lng'] = d.gps.lng; }
+      else { v[which + 'Lat'] = null; v[which + 'Lng'] = null; }
       v[which + 'Gov'] = d.gov || ''; v[which + 'Liwa'] = d.liwa || '';
       v[which + 'Area'] = d.area || ''; v[which + 'Locality'] = d.locality || '';
       const centerId = centerIdForPath(d);
@@ -2881,7 +3089,14 @@
         fromId:from, toId:to, pickupZoneId:pz?pz.id:null, dropoffZoneId:dz?dz.id:null,
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
         pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
-        pickupAddress:f.pickupAddress.value.trim(), pickupLat:null, pickupLng:null, datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
+        pickupAddress:f.pickupAddress.value.trim(),
+        /* v46 (Stage 14): the GPS-classified points from the form
+           state (null unless an untouched classification was
+           confirmed in the sheet) — stored with the booking for
+           the driver/support record; NEVER a pricing input. */
+        pickupLat:bv.pickupLat!=null?bv.pickupLat:null, pickupLng:bv.pickupLng!=null?bv.pickupLng:null,
+        deliveryLat:bv.deliveryLat!=null?bv.deliveryLat:null, deliveryLng:bv.deliveryLng!=null?bv.deliveryLng:null,
+        datetime: isNow ? nowISO() : f.datetime.value, immediate: isNow, seats:parseInt(f.seats.value,10),
         status:'pending_dispatch', paymentMethod:f.paymentMethod.value, paymentStatus:null, triedDriverIds:[],
         price_snapshot:P.createPriceSnapshot(price) };
       hideClientKey(b, b.clientKey);
@@ -2909,7 +3124,16 @@
         if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
       };
       if (tmLoaded()){
-        tmCall('request_booking', { p_from:from, p_to:to, p_pz:pz?pz.id:null, p_dz:dz?dz.id:null, p_pk:bv.pickupPathKey, p_dk:bv.deliveryPathKey, p_addr:b.pickupAddress, p_seats:b.seats, p_pay:b.paymentMethod, p_dt:b.datetime, p_now:isNow, p_key:b.clientKey }, {
+        const reqBody = { p_from:from, p_to:to, p_pz:pz?pz.id:null, p_dz:dz?dz.id:null, p_pk:bv.pickupPathKey, p_dk:bv.deliveryPathKey, p_addr:b.pickupAddress, p_seats:b.seats, p_pay:b.paymentMethod, p_dt:b.datetime, p_now:isNow, p_key:b.clientKey };
+        /* v46 (Stage 14, s4): the GPS coordinates are added ONLY
+           when a classification actually produced them — a
+           coord-less call stays byte-identical to the pre-Stage-14
+           contract (and keeps working against a pre-cutover
+           server); a call WITH coordinates against one 404s and
+           fails honestly through the handlers below. */
+        if (bv.pickupLat != null && bv.pickupLng != null){ reqBody.p_plat = bv.pickupLat; reqBody.p_plng = bv.pickupLng; }
+        if (bv.deliveryLat != null && bv.deliveryLng != null){ reqBody.p_dlat = bv.deliveryLat; reqBody.p_dlng = bv.deliveryLng; }
+        tmCall('request_booking', reqBody, {
           ok: res => { if (res && res.status==='pending_quote') finishQuote(); else finishNormal(res); tmRefresh(); },
           reject: () => alert('تعذّر إرسال الطلب — تحقق من البيانات (المسار/المقاعد/الدفع) وحاول مجدداً'),
           fallback: connFail });
@@ -3386,17 +3610,39 @@
          them in the same transaction as the trip. */
       const stops = [f.stop1, f.stop2, f.stop3].map(x => (x && x.value) ? x.value : '').filter(Boolean)
         .filter((s, i, a) => a.indexOf(s) === i && s !== f.fromId.value && s !== f.toId.value);
+      /* v46 (Stage 14, s6): the optional LOCALITY stop. The form
+         sends {"locality_id": n}; publish_trip resolves the
+         locality's effective centre server-side (the owner's
+         nearest-centre fare rule) and snapshots it as the stop's
+         pricing point — the local mirror computes the same value
+         here for its point list, and pre-checks the collision the
+         server would reject (effective centre = an endpoint or a
+         chosen centre stop) with a plain explanation. */
+      let locStop = null, locEff = null, locName = null;
+      if (f.stopLoc && f.stopLoc.value !== '' && geoOn()){
+        const it = (window.BARQ_GEO.flat || [])[parseInt(f.stopLoc.value, 10)];
+        if (it){
+          locEff = localityEffectiveCentre(it); locName = it.locality;
+          if (!locEff){ alert('تعذّر تحديد أقرب مركز لهذا الحي — لا يمكن إضافته محطةً الآن'); return; }
+          if (locEff === f.fromId.value || locEff === f.toId.value || stops.includes(locEff)){
+            alert(`لا يمكن إضافة «${locName}» محطةً على هذه الرحلة: أقرب مركز إليها (${centerName(locEff)}) هو نفسه نقطة على المسار — الصعود منها يكون من نقطة ذلك المركز نفسها`); return; }
+          locStop = { locality_id: it.id };
+        }
+      }
+      const rpcStops = locStop ? stops.concat([locStop]) : stops;
       /* v36 (Stage 4): clientKey is the publish_trip idempotency key — a
          retried submit returns the existing trip instead of publishing
          twice. The table row is created first (RPC); the blob trip is the
          mirror and keeps the server app id for the overlay. */
       const trip = { id:uid('trip'), clientKey:'ck-trip-'+Date.now()+'-'+Math.floor(Math.random()*1e6), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
-        vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open', stops,
+        vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
+        stops: locEff ? stops.concat([locEff]) : stops,
+        stopLabels: stops.map(id => centerName(id)).concat(locName ? [locName] : []),
         acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
       hideClientKey(trip, trip.clientKey);
       const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render(); };
       if (tmLoaded()){
-        tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey, p_stops: stops.length ? stops : null }, {
+        tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey, p_stops: rpcStops.length ? rpcStops : null }, {
           ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
           reject: () => alert('تعذّر نشر الرحلة — تحقق من البيانات (المسار/المقاعد/الاشتراك) وحاول مجدداً'),
           fallback: connFail });
@@ -4117,6 +4363,15 @@
         const row = { id, name: f.cname.value, active: f.cid.value ? f.cactive.checked : true };
         if (clat!=null && clng!=null) row.location = 'POINT(' + clng + ' ' + clat + ')';
         else if (f.cid.value) row.location = null;
+        /* v46 (Stage 14, s1): the numeric lat/lng columns are the
+           source of truth the client classifies from — dual-write
+           them with the legacy geography point under the same
+           condition (both given → set; edit with both cleared →
+           clear). Pre-cutover (columns absent) a save WITH
+           coordinates fails honestly at REST; a coordinate-less
+           save is unaffected. */
+        if (clat!=null && clng!=null){ row.lat = clat; row.lng = clng; }
+        else if (f.cid.value){ row.lat = null; row.lng = null; }
         const done = () => { REF.centersZones._promise = null; loadCentersZones(); audit(me().name,'حفظ مركز: '+f.cname.value+(clat!=null&&clng!=null?` — الإحداثيات: ${clat}، ${clng}`:'')); render(); };
         const fail = () => alert('تعذّر حفظ المركز في قاعدة البيانات — تحقق من الاتصال');
         if (f.cid.value) sbRest('PATCH', 'centers?id=eq.' + encodeURIComponent(id), row).then(done).catch(fail);
@@ -4145,6 +4400,52 @@
     },
     geoEditZone(id){ if (me().role!=='admin') return; ui.editZone=id; render(); },
     geoEditCenter(id){ if (me().role!=='admin') return; ui.editCenter=id; render(); },
+    /* v46 (Stage 14): the locality-coordinates workbench actions.
+       Every write goes through admin_set_locality_coords (s3) —
+       admin-only server-side, validated, audited. A pre-cutover
+       server (RPC absent → 404) fails honestly and the local flat
+       item is left untouched. */
+    geoCoordSearch(el){ ui.geoCoordQuery = el ? el.value : ''; render(); },
+    geoCoordSuggest(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إحداثيات الأحياء للمدير فقط'); return; }
+      const it = geoOn() ? (window.BARQ_GEO.flat || [])[idx] : null; if (!it) return;
+      const M = window.BARQ_MAPS;
+      if (!M || !M.nominatimSearch){ alert('خدمة الاقتراح غير متاحة حالياً — استخدم الإدخال اليدوي'); return; }
+      const clean = s => String(s || '').replace(/^(محافظة|لواء|منطقة)\s+/, '');
+      const query = `${it.locality}، ${clean(it.area)}، ${clean(it.liwa)}، ${clean(it.gov)}، الأردن`;
+      M.nominatimSearch(query).then(hit => {
+        if (!hit){ alert('لم يعثر Nominatim على نقطة لهذا الحي — جرّب الإدخال اليدوي أو اسحب الدبوس على الخريطة من نقطة معروفة قريبة'); return; }
+        ui.geoCoordEdit = { idx, lat: Math.round(Number(hit.lat) * 1e6) / 1e6, lng: Math.round(Number(hit.lng) * 1e6) / 1e6, source: 'nominatim' };
+        render();
+      }).catch(() => alert('تعذّر جلب الاقتراح — تحقق من الاتصال أو استخدم الإدخال اليدوي'));
+    },
+    geoCoordManual(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إحداثيات الأحياء للمدير فقط'); return; }
+      const it = geoOn() ? (window.BARQ_GEO.flat || [])[idx] : null; if (!it) return;
+      ui.geoCoordEdit = { idx, lat: it.lat != null ? Number(it.lat) : null, lng: it.lng != null ? Number(it.lng) : null, source: it.coordsSource === 'nominatim' ? 'nominatim' : 'manual' };
+      render();
+    },
+    geoCoordSave(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إحداثيات الأحياء للمدير فقط'); return; }
+      const it = geoOn() ? (window.BARQ_GEO.flat || [])[idx] : null; const ed = ui.geoCoordEdit;
+      if (!it || !ed || ed.idx !== idx) return;
+      const latEl = document.getElementById('gc-lat'), lngEl = document.getElementById('gc-lng');
+      const lat = latEl && latEl.value !== '' ? parseFloat(latEl.value) : ed.lat;
+      const lng = lngEl && lngEl.value !== '' ? parseFloat(lngEl.value) : ed.lng;
+      if (lat == null || lng == null || isNaN(lat) || isNaN(lng) || lat < 29.0 || lat > 33.6 || lng < 34.9 || lng > 39.4){
+        alert('أدخل إحداثيات صحيحة داخل الأردن (خط عرض 29–33.6 وخط طول 34.9–39.4) — لم يُحفظ شيء'); return; }
+      sbRpc('admin_set_locality_coords', { p_locality_id: it.id, p_lat: lat, p_lng: lng, p_source: ed.source === 'nominatim' ? 'nominatim' : 'manual' })
+        .then(() => { it.lat = lat; it.lng = lng; it.coordsSource = ed.source === 'nominatim' ? 'nominatim' : 'manual'; ui.geoCoordEdit = null; render(); })
+        .catch(err => { const m = String((err && err.message) || '');
+          alert(m.includes('404') ? 'تعذّر الحفظ: طبّق حزمة المرحلة 14 (Stage 14) على قاعدة البيانات أولاً — لم يتغيّر شيء' : 'تعذّر حفظ الإحداثيات في قاعدة البيانات — لم يتغيّر شيء'); });
+    },
+    geoCoordClear(idx){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إحداثيات الأحياء للمدير فقط'); return; }
+      const it = geoOn() ? (window.BARQ_GEO.flat || [])[idx] : null; if (!it) return;
+      const armKey = 'geocoord:' + idx;
+      if (!ui.armed[armKey]){ ui.armed[armKey] = true; render(); return; }
+      delete ui.armed[armKey];
+      sbRpc('admin_set_locality_coords', { p_locality_id: it.id, p_lat: null, p_lng: null, p_source: 'manual' })
+        .then(() => { it.lat = null; it.lng = null; it.coordsSource = null; if (ui.geoCoordEdit && ui.geoCoordEdit.idx === idx) ui.geoCoordEdit = null; render(); })
+        .catch(() => alert('تعذّر حذف الإحداثيات من قاعدة البيانات — لم يتغيّر شيء'));
+    },
+    geoCoordCancel(){ ui.geoCoordEdit = null; render(); },
     /* v17 hierarchy distances: admin overrides ONE locality's distance (km from
        its reference centre). v34 (Stage 2): the override writes the
        geo_localities TABLE (distance_km + distance_estimated=false) and the
@@ -4264,6 +4565,11 @@
          the whole save. */
       let pbp=null;
       if (f.privateBookingPrice){ pbp=num('privateBookingPrice'); if (pbp===null || pbp<0){ alert('سعر حجز السيارة كاملة يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      /* v46 (Stage 14, s5): the classification radius — a positive
+         number of kilometres; it steers classification ONLY, never
+         pricing (the owner's fixed-pricing ruling). */
+      let crk=null;
+      if (f.classifyRadiusKm){ crk=num('classifyRadiusKm'); if (crk===null || crk<=0){ alert('نصف قطر تصنيف الحي يجب أن يكون رقماً أكبر من صفر — لم يُحفظ أي تعديل'); return; } }
       if (f.bookingExpiryGraceMinutes){ bgm=num('bookingExpiryGraceMinutes'); if (bgm===null || bgm<0){ alert('مهلة سماح انتهاء الحجز يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       if (f.acceptanceTimeoutMinutes){ atm=num('acceptanceTimeoutMinutes'); if (atm===null || atm<0){ alert('مهلة قبول السائق يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
       const parseJsonList = (el, keys, label) => {
@@ -4299,6 +4605,7 @@
         if (f.bookingMode) payload.booking_mode = f.bookingMode.value === 'driver_approval' ? 'driver_approval' : 'instant';
         if (bcm !== null) payload.booking_close_minutes = Math.round(bcm);
         if (pbp !== null) payload.private_booking_price = pbp;
+        if (crk !== null) payload.classify_locality_radius_km = crk;
         if (faqJson !== null) payload.faq_items = faqJson;
         if (obJson !== null) payload.onboarding_slides = obJson;
         if (f.cliqAlias) payload.cliq_alias = f.cliqAlias.value.trim();
@@ -4724,6 +5031,14 @@
       rows: JSON.parse(JSON.stringify(REF.auditRows.rows))
     }),
     loadAudit: (limit, offset, entity) => loadAuditRows(limit, offset, entity),
+    /* v46 (Stage 14): the hybrid-location engine for tests — the
+       classifier itself, the centre coordinates it resolved
+       (DB rows or the constants fallback), and a locality's
+       effective (pricing) centre under the owner's nearest-centre
+       fare rule. */
+    classify: (lat, lng) => classifyPoint(lat, lng),
+    centerCoords: () => centerCoordsList(),
+    effectiveCentre: (item) => localityEffectiveCentre(item),
   };
   /* v28 test/inspection handle for the report builders (same spirit as
      BARQ_NAV): the model + the two export builders, so the PDF/Excel outputs
@@ -4899,6 +5214,22 @@
       if (!ctl){ routeSlotFallback(el); return; }
       if (M.osrmRoute) M.osrmRoute(from, to).then(r => { if (r && r.geometry && ctl.setPath) ctl.setPath(r.geometry); }).catch(() => {});
       scheduleRouteMapRefresh(ctl);
+      return;
+    }
+    if (kind==='pin'){
+      /* v46 (Stage 14): the location-picker pins — the booking
+         sheet's correction pin and the admin locality-coords pin.
+         Created at the slot's data-lat/lng; drag-end routes by
+         data-pin-for. When Maps is unavailable the slot hides and
+         the surrounding flow (the cascade / the typed inputs)
+         carries on — the map is an aid, never a gate. */
+      const M = window.BARQ_MAPS;
+      const lat = parseFloat(el.getAttribute('data-lat')), lng = parseFloat(el.getAttribute('data-lng'));
+      if (!M || !M.createPinPicker || !isFinite(lat) || !isFinite(lng)){ el.style.display = 'none'; return; }
+      const target = el.getAttribute('data-pin-for');
+      const ctl = M.createPinPicker(el, { center: { lat, lng }, zoom: 14,
+        onChange: (la, ln) => { if (target === 'sheet') onSheetPinMoved(la, ln); else if (target === 'geocoord') onGeoCoordPinMoved(la, ln); } });
+      if (!ctl) el.style.display = 'none';
       return;
     }
     if (kind==='track'){
@@ -5378,6 +5709,46 @@
     if (level === 'Area') return ((geoLiwa(d.gov, d.liwa) || {}).areas || []).map(a => a.name);
     return ((geoArea(d.gov, d.liwa, d.area) || {}).localities || []);
   }
+  /* v46 (Stage 14): write a classifyPoint result into the sheet
+     draft. Locality level fills the WHOLE path (the sheet lands on
+     the confirm step); centre level pre-fills only the governorate
+     (plus لواء الرمثا for Ramtha, the cascadePreselect rule) and
+     leaves the deeper levels to the user — the classification says
+     what it knows and no more. */
+  function applyClassificationToSheet(d, res){
+    d.gps = res; d.gpsNote = '';
+    if (res.path){
+      d.gov = res.path.gov; d.liwa = res.path.liwa; d.area = res.path.area; d.locality = res.path.locality;
+      d.level = 'Locality';
+    } else {
+      d.gov = govNameForCenter(res.centerId);
+      d.liwa = res.centerId === 'ramtha' ? 'لواء الرمثا' : '';
+      d.area = ''; d.locality = '';
+      d.level = d.liwa ? 'Area' : 'Liwa';
+    }
+    d.search = '';
+  }
+  /* v46 (Stage 14): a pin drag on the sheet map re-classifies the
+     corrected point. Fires on drag-end / map click only (maps.js),
+     so the re-render below never fights an active drag; the slot
+     system re-creates the picker at the dropped position. */
+  function onSheetPinMoved(lat, lng){
+    const d = ui.sheet; if (!d) return;
+    const res = classifyPoint(lat, lng);
+    if (!res) return;
+    applyClassificationToSheet(d, res);
+    render();
+  }
+  /* v46 (Stage 14): a pin drag in the admin locality-coords editor
+     moves the PROPOSED point — the inputs re-render with the pin's
+     values; nothing is saved until the admin presses «اعتماد
+     وحفظ» (the s3 RPC is the only writer). */
+  function onGeoCoordPinMoved(lat, lng){
+    const ed = ui.geoCoordEdit; if (!ed) return;
+    ed.lat = Math.round(Number(lat) * 1e6) / 1e6;
+    ed.lng = Math.round(Number(lng) * 1e6) / 1e6;
+    render();
+  }
   function sheetListHtml(d){
     const q = String(d.search || '').trim();
     const names = sheetChildren(d, d.level).filter(n => !q || n.includes(q));
@@ -5415,6 +5786,13 @@
     <div class="sheet" role="dialog" aria-label="اختيار الموقع">
     <div class="sheet-head"><span class="row">${backBtnHtml()}<b>${d.which === 'pickup' ? '📍 نقطة الاستلام' : '🎯 الوجهة'}</b></span><button type="button" class="btn-sm btn-ghost" onclick="A.sheetClose()">✕ إغلاق</button></div>
     ${shortcuts}
+    <div class="sheet-gps">
+    <button type="button" class="btn" onclick="A.sheetLocate()" ${d.gpsBusy ? 'disabled' : ''}>📍 ${d.gpsBusy ? 'جارٍ تحديد موقعك…' : 'حدد موقعي'}</button>
+    ${d.gpsNote ? `<div class="notice warn" style="margin:6px 0 0">${esc(d.gpsNote)}</div>` : ''}
+    ${d.gps ? `<div class="notice info" id="sheet-gps-label" style="margin:6px 0 0">${esc(d.gps.label)}</div>
+    <div class="barq-map-slot barq-map sheet-map" data-kind="pin" data-pin-for="sheet" data-lat="${d.gps.lat}" data-lng="${d.gps.lng}"></div>
+    <p class="muted" style="margin:4px 0 0">يمكنك سحب الدبوس على الخريطة لتصحيح الموقع، أو تصحيح الاختيار يدوياً من القائمة بالأسفل.</p>` : ''}
+    </div>
     <div class="chiprow sheet-crumbs">${crumbs}</div>
     <p class="muted" style="margin:4px 0">اختر ${levelAr}:</p>
     <input id="sheet-search" type="search" placeholder="ابحث بالاسم…" value="${esc(d.search || '')}" oninput="A.sheetSearch(this.value)">
@@ -5533,7 +5911,7 @@
     const pts = tripPoints(t);
     if (pts.length <= 2) return '';
     const board = c.board || t.fromId, alight = c.alight || t.toId;
-    const opts = sel => pts.map(p => `<option value="${p}" ${p === sel ? 'selected' : ''}>${esc(centerName(p))}</option>`).join('');
+    const opts = sel => pts.map((p, i) => `<option value="${p}" ${p === sel ? 'selected' : ''}>${esc(tripPointLabel(t, i))}</option>`).join('');
     return `<div class="grid g2">
     <div><label>الصعود من</label><select id="cf-board" onchange="A.confirmSeg('board', this.value)">${opts(board)}</select></div>
     <div><label>النزول في</label><select id="cf-alight" onchange="A.confirmSeg('alight', this.value)">${opts(alight)}</select></div></div>
@@ -6302,7 +6680,8 @@
     <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div>
     <div><label>محطة توقف ١ (اختياري)</label><select name="stop1"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
     <div><label>محطة توقف ٢ (اختياري)</label><select name="stop2"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
-    <div><label>محطة توقف ٣ (اختياري)</label><select name="stop3"><option value="">— بدون توقف —</option>${centerOptions('')}</select><span class="muted">محطات تمر بها الرحلة بالترتيب بين الانطلاق والوجهة — يستطيع الراكب الصعود/النزول عندها، ويُحجز مقعده على مقطعه فقط.</span></div></div>
+    <div><label>محطة توقف ٣ (اختياري)</label><select name="stop3"><option value="">— بدون توقف —</option>${centerOptions('')}</select><span class="muted">محطات تمر بها الرحلة بالترتيب بين الانطلاق والوجهة — يستطيع الراكب الصعود/النزول عندها، ويُحجز مقعده على مقطعه فقط.</span></div>
+    <div><label>محطة حي/تجمع سكني (اختياري — v46)</label><select name="stopLoc"><option value="">— بدون محطة حي —</option>${geoOn() ? (window.BARQ_GEO.flat || []).map((it, i) => `<option value="${i}">${esc(it.locality)} — ${esc(it.area)} (${esc(it.gov)})</option>`).join('') : ''}</select><span class="muted">محطة عند حي بعينه: تظهر للراكب باسم الحي، وتُسعَّر بأجرة أقرب مركز إليه (قرار المالك) — تُضاف بعد محطات المراكز في ترتيب المسار. لا يمكن أن يكون أقرب مركز للحي هو نقطة الانطلاق أو الوجهة نفسها.</span></div></div>
     <p><button class="btn">نشر الرحلة</button></p></form>
     <h3>رحلاتي</h3>${myTrips.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok">📦 يقبل أمانات</span>':''}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا رحلات بعد</p>'}</div>
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
@@ -6591,11 +6970,57 @@
     if (curGov) h += '</details></details></details>';
     return h + '</div>';
   }
+  /* v46 (Stage 14, item 3.2): the locality-coordinates workbench.
+     Coverage starts at ZERO: a locality has a point only after the
+     admin confirms one here — a Nominatim suggestion he inspected
+     (and may drag-correct on the pin) or his own manual entry —
+     and the s3 RPC (admin_set_locality_coords) is the only writer.
+     NOTHING is geocoded or saved unattended: the suggestion button
+     only PROPOSES; «اعتماد وحفظ» is the save. Until a locality is
+     confirmed, classification degrades to its centre and says so. */
+  function geoCoordsCardHtml(canEdit){
+    const flat = (window.BARQ_GEO && window.BARQ_GEO.flat) || [];
+    if (!flat.length) return '';
+    const located = flat.filter(it => it.lat != null && it.lng != null).length;
+    const q = String(ui.geoCoordQuery || '').trim();
+    const match = it => !q || it.locality.includes(q) || it.area.includes(q) || it.liwa.includes(q) || it.gov.includes(q);
+    const all = flat.map((it, i) => ({ it, i })).filter(x => match(x.it));
+    const ordered = all.filter(x => x.it.lat == null).concat(all.filter(x => x.it.lat != null));
+    const shown = ordered.slice(0, 60);
+    const ed = ui.geoCoordEdit;
+    const rowHtml = ({ it, i }) => {
+      const has = it.lat != null && it.lng != null;
+      let h = `<div class="row" style="justify-content:space-between;border-bottom:1px solid #eef;padding:4px 0"><span>${esc(it.locality)} <span class="muted">— ${esc(it.area)} ← ${esc(it.liwa)} ← ${esc(it.gov)}</span></span><span>`;
+      if (has) h += `<span class="badge ok">📍 ${it.lat}، ${it.lng} — ${it.coordsSource === 'nominatim' ? 'اقتراح Nominatim معتمد' : 'إدخال يدوي'}</span>`;
+      else h += `<span class="badge demo">بلا إحداثيات</span>`;
+      if (canEdit){
+        if (!has) h += ` <button class="btn-sm btn" onclick="A.geoCoordSuggest(${i})">🔎 اقتراح من Nominatim</button> <button class="btn-sm btn-ghost" onclick="A.geoCoordManual(${i})">✏ إدخال يدوي</button>`;
+        else h += ` <button class="btn-sm btn-ghost" onclick="A.geoCoordManual(${i})">تعديل</button> <button class="btn-sm btn-bad" onclick="A.geoCoordClear(${i})">${ui.armed['geocoord:' + i] ? 'متأكد؟ تأكيد الحذف' : 'حذف'}</button>`;
+      }
+      h += `</span></div>`;
+      if (canEdit && ed && ed.idx === i){
+        h += `<div style="border:1px dashed #cbd5e1;border-radius:8px;padding:8px;margin:6px 0">
+        <div class="grid g2">
+        <div><label>خط العرض (Latitude)</label><input id="gc-lat" type="number" step="0.000001" value="${ed.lat != null ? ed.lat : ''}" placeholder="مثال: 32.0258"></div>
+        <div><label>خط الطول (Longitude)</label><input id="gc-lng" type="number" step="0.000001" value="${ed.lng != null ? ed.lng : ''}" placeholder="مثال: 35.8425"></div></div>
+        <p class="muted" style="margin:4px 0">المصدر: ${ed.source === 'nominatim' ? 'اقتراح Nominatim — راجعه وصحّحه بسحب الدبوس أو بتعديل الأرقام قبل الاعتماد' : 'إدخال يدوي'} — لا يُحفظ شيء قبل «اعتماد وحفظ».</p>
+        ${(ed.lat != null && ed.lng != null) ? `<div class="barq-map-slot barq-map sheet-map" data-kind="pin" data-pin-for="geocoord" data-lat="${ed.lat}" data-lng="${ed.lng}"></div>` : ''}
+        <p><button class="btn-sm btn-ok" onclick="A.geoCoordSave(${i})">✔ اعتماد وحفظ</button> <button class="btn-sm btn-ghost" onclick="A.geoCoordCancel()">إلغاء</button></p></div>`;
+      }
+      return h;
+    };
+    return `<div class="card"><h2>📍 إحداثيات الأحياء والتجمعات (التصنيف من الموقع — v46)</h2>
+    <p class="muted">${located} من ${flat.length} حياً/تجمعاً له إحداثيات مؤكدة من الإدارة. التصنيف التلقائي من موقع المستخدم ينسب النقطة لحيّ فقط عندما تكون له إحداثيات مؤكدة هنا — وما عداه يبقى التصنيف عند مستوى المركز ويُصرّح بذلك للمستخدم. كل نقطة تُعتمد يدوياً منك: الاقتراح من Nominatim لا يُحفظ تلقائياً أبداً.</p>
+    <p><input type="text" placeholder="ابحث باسم الحي أو المنطقة أو اللواء أو المحافظة…" value="${esc(ui.geoCoordQuery || '')}" onchange="A.geoCoordSearch(this)"></p>
+    ${shown.map(rowHtml).join('')}
+    ${ordered.length > shown.length ? `<p class="muted">تظهر أول ${shown.length} نتيجة من ${ordered.length} — ضيّق البحث للوصول إلى حي بعينه.</p>` : ''}
+    </div>`;
+  }
   function adminGeo(u){
     const canEdit = !!u && u.role==='admin';
     const ec = ui.editCenter ? state.centers.find(c=>c.id===ui.editCenter) : null;
     const ez = ui.editZone ? state.zones.find(z=>z.id===ui.editZone) : null;
-    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها. (التقسيم الإداري الرسمي أدناه مدمج الآن في نماذج الحجز والأمانات — v17.)</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}${geoOn()?geoTreeHtml(canEdit):''}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
+    return `<div class="notice warn">المناطق الفرعية الحالية بيانات تجريبية مؤقتة — بانتظار القائمة الرسمية والتسعيرة من مالك المنصة، وستُستبدل فور وصولها. (التقسيم الإداري الرسمي أدناه مدمج الآن في نماذج الحجز والأمانات — v17.)</div>${canEdit?'':'<div class="notice err">⛔ وضع الاطلاع فقط: تعديل الجغرافيا (مراكز ومناطق) متاح لمدير النظام فقط — الإجراءات محظورة أيضاً على مستوى التنفيذ.</div>'}${geoOn()?geoTreeHtml(canEdit):''}${geoOn()?geoCoordsCardHtml(canEdit):''}<div class="grid g2"><div class="card"><h2>المراكز الأساسية</h2>
     <table><tr><th>الاسم</th><th>الإحداثيات (خرائط)</th><th>فعّال</th><th></th></tr>${state.centers.map(c=>`<tr><td>${esc(c.name)}</td><td class="muted">${c.lat!=null&&c.lng!=null?`${c.lat}، ${c.lng}`:'—'}</td><td>${c.active?'✔':'✖'}</td>
     ${canEdit?`<td class="row"><button class="btn-sm btn-ghost" onclick="A.geoEditCenter('${c.id}')">تعديل</button><button class="btn-sm btn-ghost" onclick="A.geoToggleActive('center','${c.id}')">${c.active?'تعطيل':'تفعيل'}</button><button class="btn-sm btn-bad" onclick="A.geoDelete('center','${c.id}')">${ui.armed['geo:center:'+c.id]?'متأكد؟ تأكيد الحذف':'حذف'}</button></td>`:'<td></td>'}</tr>`).join('')}</table>
     ${canEdit?`<h3>${ec?'تعديل مركز':'إضافة مركز'}</h3><form onsubmit="A.geoSave(event,'center')"><input type="hidden" name="cid" value="${ec?ec.id:''}">
@@ -6669,6 +7094,7 @@
     <textarea name="onboardingSlides" rows="4">${esc(JSON.stringify(s.onboardingSlides||[], null, 1))}</textarea></div>
     <div><label>وقت إغلاق حجز المقاعد قبل انطلاق الرحلة المنشورة (دقيقة) — 0 = لا إغلاق مبكر (v43، ب5)</label><input name="bookingCloseMinutes" type="number" step="1" min="0" value="${s.bookingCloseMinutes!=null?s.bookingCloseMinutes:30}"></div>
     <div><label>سعر حجز السيارة كاملة لعميل واحد (حجز خاص) (د.أ) — سعر ثابت تضبطه الإدارة، لا يُحتسب بعدد المقاعد (v44)</label><input name="privateBookingPrice" type="number" step="0.25" min="0" value="${s.privateBookingPrice!=null?s.privateBookingPrice:15}"></div>
+    <div><label>نصف قطر مطابقة الحي عند التصنيف من الموقع GPS (كم) — نقطة المستخدم تُنسب لحيّ فقط إذا كانت ضمن هذه المسافة من نقطته المعتمدة من الإدارة؛ يوجّه التصنيف فقط ولا يدخل في السعر أبداً (v46)</label><input name="classifyRadiusKm" type="number" step="0.5" min="0.5" value="${s.classifyLocalityRadiusKm!=null?s.classifyLocalityRadiusKm:5}"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (الأساسي) — يظهر للسائقين والإدارة فقط، أبداً للركاب</label><input name="cliqAlias" value="${esc(cliq.cliq_alias||'')}" placeholder="ALQUMANI"></div>
     <div><label>CliQ الإدارة / المنصة — لتحويل مستحقات السائقين (البديل)</label><input name="cliqAliasAlt" value="${esc(cliq.cliq_alias_alt||'')}" placeholder="ALQUMANI1"></div>
     <div><label>اسم حساب CliQ الإدارة/المنصة (كما يظهر للسائق المحوّل)</label><input name="cliqAccountName" value="${esc(cliq.cliq_account_name||'')}" placeholder="اسم صاحب/حساب المنصة"></div>

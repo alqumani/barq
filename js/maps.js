@@ -158,6 +158,27 @@
       (data && data.display_name) ? String(data.display_name) : null);
   }
 
+  /* Nominatim FORWARD search (Stage 14, v46): a free-text place query
+     -> the best single candidate { lat, lng, displayName }, or null.
+     Used ONLY by the admin locality-coordinates tool, to PROPOSE a
+     point the admin then inspects on the map and accepts/corrects —
+     a search result is never saved unattended (the save goes through
+     the guarded admin_set_locality_coords RPC). countrycodes=jo
+     keeps hits inside Jordan; limit=1 takes the top candidate. */
+  function nominatimSearch(query) {
+    const q = String(query || '').trim();
+    if (!q) return Promise.resolve(null);
+    const url = 'https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=jo&q=' +
+      encodeURIComponent(q) + '&accept-language=ar';
+    return fetchJson(url).then(data => {
+      const hit = Array.isArray(data) && data[0];
+      if (!hit) return null;
+      const lat = Number(hit.lat), lng = Number(hit.lon);
+      if (!isFinite(lat) || !isFinite(lng)) return null;
+      return { lat, lng, displayName: hit.display_name ? String(hit.display_name) : '' };
+    });
+  }
+
   /* Google reverse geocoding (JS Geocoder): address string or null.
      Records api.lastGeocodeStatus per the §27 scheme. */
   function googleReverseGeocode(lat, lng) {
@@ -338,7 +359,7 @@
     return function stop() { try { navigator.geolocation.clearWatch(id); } catch (e) {} };
   }
 
-  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, createRouteMap, refreshRouteMap, osrmRoute, reverseGeocode, distanceKm, watchLocation,
+  const api = { hasKey, enabled: hasKey, load, createPinPicker, createViewerMap, createRouteMap, refreshRouteMap, osrmRoute, reverseGeocode, nominatimSearch, distanceKm, watchLocation,
     /* §27: last statuses returned by the Google services (null = no call yet).
        Read by js/app.js to surface a failed map measurement to the passenger.
        §28: lastDistanceSource / lastGeocodeSource name the provider that
