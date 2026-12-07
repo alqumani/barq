@@ -25,7 +25,7 @@ test('S23-1: the Edge Function keeps the key server-side and the provider layer 
   assert.ok(FN_SRC.includes("Deno.env.get('OPENAI_API_KEY')"), 'an OpenAI key slot exists for the fallback provider');
   assert.ok(FN_SRC.includes('ASSISTANT_PROVIDER'), 'the provider is chosen by configuration');
   assert.ok(FN_SRC.includes('callGemini') && FN_SRC.includes('callOpenAI'), 'both provider implementations exist behind the layer');
-  assert.ok(FN_SRC.includes('gemini-2.5-flash'), 'the Gemini model is pinned by full name, never a floating alias');
+  assert.ok(FN_SRC.includes('gemini-3.5-flash-lite'), 'the Gemini model is pinned by full name, never a floating alias (2.5-flash was retired by Google on 2026-12-01; 3.5-flash-lite is its listed replacement)');
   assert.ok(!/AIza[0-9A-Za-z_-]{20,}/.test(FN_SRC), 'no literal Google API key in the function source');
   assert.ok(!/sk-[0-9A-Za-z]{20,}/.test(FN_SRC), 'no literal OpenAI key in the function source');
 });
