@@ -731,6 +731,141 @@ body.bq-admin-mode > main{max-width:none;padding:0}
   .bqdash th,.bqdash td{padding:9px 7px}
 }
 
+/* ============================================================
+   v68 (Stage 31) — the REAL screen rebuild: composition layer.
+   The owner caught (2026-12-07 22:30) that the v66 stage was a
+   token layer only — the screens' STRUCTURE never moved. This
+   stage rebuilds the markup composition of every screen to the
+   prototype's standard: a hero route card on the home, flight-
+   style trip cards (route + time pill, a meta-chip row, a dashed
+   footer with price + actions), item cards for lists (route +
+   short ref tag + status, then meta, then actions), a dark
+   points strip, a profile head on the menu, request tables that
+   become cards on phones (the established resp-cards pattern),
+   and one section-head treatment for the admin cards. Identity
+   is literal and unchanged: electric yellow #F4C430, black
+   #111111, off-white #F5F5F5 — the prototype's own colours never
+   enter. This block sits after the responsive block and before
+   the later item blocks, so the phone rules there keep their
+   say on the filter bar and the seat icon; nothing in this
+   block touches the filter bar, the admin action buttons (the
+   v61 fix stands) or any behaviour — markup classes only.
+   ============================================================ */
+/* --- Home hero route card: black route band over the booking
+   card — the prototype's map-card head, drawn as an honest
+   route line in identity colours (no fake map tiles). --- */
+.cmp-route-card{padding:0;overflow:hidden}
+.cmp-route-band{background:var(--ink);color:#fff;padding:12px 16px;display:flex;align-items:center;gap:12px}
+.cmp-route-svg{flex:none;width:104px;height:24px}
+.cmp-route-tx b{font-size:16.5px;font-weight:800;line-height:1.4}
+.cmp-route-body{padding:14px 16px 16px}
+/* --- Location rows: the prototype's loc-row — a dot tile, a
+   small label over a strong value, one border, one radius. --- */
+.loc-row{background:#fff;border:1.5px solid var(--line);border-radius:13px;padding:10px 12px}
+.loc-dot{width:34px;height:34px;border-radius:10px;flex:none;display:flex;align-items:center;justify-content:center;background:var(--brand-tint);border:1px solid var(--brand-tint-line)}
+.loc-dot::after{content:'';width:10px;height:10px;border-radius:50%;background:var(--ink)}
+.loc-dot.delivery{background:var(--ink);border-color:var(--ink)}
+.loc-dot.delivery::after{background:var(--brand)}
+.loc-tx{flex:1;display:flex;flex-direction:column;min-width:0}
+.loc-tx .loc-lb{font-size:11px;color:var(--muted);font-weight:700;min-width:0}
+.loc-tx .loc-val{font-size:15px;font-weight:800;color:var(--ink)}
+/* --- Services grid: the home/driver tiles read as the
+   prototype's service cards — centred, one icon tile on top. --- */
+.tiles.cmp-svcs{gap:10px}
+.tile.cmp-svc{align-items:center;text-align:center;border-radius:18px;padding:16px 10px 13px}
+@media (min-width:900px){.tiles.cmp-svcs:has(> :nth-child(4)){grid-template-columns:repeat(4,1fr)}}
+/* --- Flight-style trip card (board + search results): route
+   and time pill on top, one chip row for the meta, a dashed
+   footer carrying price + actions. --- */
+.cmp-trip{padding:0;overflow:hidden}
+.cmp-trip-top{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;padding:14px 16px 0}
+.cmp-time-pill{background:var(--ink);border-radius:999px;padding:4px 12px;white-space:nowrap;line-height:1.5}
+.cmp-time-pill .board-time{color:var(--brand);font-size:15px}
+.cmp-chips{display:flex;flex-wrap:wrap;gap:6px;padding:10px 16px 0;align-items:center}
+.cmp-trip-foot{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:12px 16px 0;padding:12px 0 14px;border-top:1px dashed var(--line)}
+.cmp-price{line-height:1.15;white-space:nowrap}
+.cmp-price .bk-price{font-size:21px}
+.cmp-price .muted{display:block;margin-top:2px}
+.cmp-trip-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:flex-end}
+/* Day / group headings on the board and results: a title with
+   a hairline running to the edge — one section rhythm. */
+.board-day{display:flex;align-items:center;gap:10px}
+.board-day::after{content:'';flex:1;height:1px;background:var(--line)}
+/* --- Item cards (bookings, parcels, favourites): the head
+   splits into route + a side stack (price over the short
+   human ref tag, the prototype's ref-tag in identity). --- */
+.cmp-item-top{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;align-items:flex-start}
+.cmp-item-side{display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+.cmp-ref{direction:ltr;display:inline-block;background:var(--ink);color:var(--brand);font-weight:800;font-size:11.5px;border-radius:7px;padding:3px 8px;letter-spacing:.5px;white-space:nowrap}
+/* --- Points: the prototype's dark points box — the balance
+   strip is black, the number brand yellow, history as rows. --- */
+.cmp-points-strip{background:var(--ink);color:#fff;border-radius:14px;padding:14px 16px;margin:10px 0 4px}
+.cmp-points-strip p{margin:0}
+.cmp-points-strip p+p{margin-top:2px}
+.cmp-points-strip .muted{color:#CFCFCF}
+.cmp-points-strip b{color:var(--brand)}
+.cmp-hist-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0;padding:8px 0;border-bottom:1px solid var(--line)}
+.cmp-hist-row:last-of-type{border-bottom:0}
+/* --- Notifications: list items with an unread dot, the text,
+   then the time and the mark-read action. --- */
+.cmp-notif{display:flex;gap:10px;align-items:flex-start;padding:11px 0;border-bottom:1px solid var(--line)}
+.cmp-notif:last-child{border-bottom:0}
+.cmp-notif-dot{width:9px;height:9px;border-radius:50%;background:var(--bad);flex:none;margin-top:7px}
+.cmp-notif-tx{flex:1;min-width:0}
+/* --- Menu profile head: avatar initial + name over the
+   sectioned rows (the prototype's account head). --- */
+.cmp-profile{display:flex;align-items:center;gap:12px;padding-bottom:12px;margin-bottom:6px;border-bottom:1px solid var(--line)}
+.cmp-profile .pf-avatar{width:56px;height:56px;font-size:22px}
+.cmp-profile .pf-name{font-size:17px}
+/* --- Ticket: the QR sits in a framed box (the prototype's
+   qr-box) above the perforation. --- */
+.cmp-qrbox{width:min(320px,100%);margin:0 auto;background:#fff;border:2px solid var(--ink);border-radius:16px;padding:12px}
+.cmp-qrbox svg{width:100%;height:auto;display:block}
+/* --- Confirmation sheet: route lines with the same dot
+   tiles as the location rows. --- */
+.cmp-route-lines{display:flex;flex-direction:column;gap:8px;margin:6px 0}
+.cmp-rl{display:flex;gap:10px;align-items:flex-start}
+.cmp-rl .confirm-route{margin:0}
+/* --- Results head: the searched route as one summary line
+   in the pale identity surface. --- */
+.cmp-route-line{background:var(--brand-pale);border:1px solid var(--info-line);border-radius:12px;padding:10px 12px;margin-bottom:6px}
+/* --- Auth card: the tabs become the prototype's segmented
+   control (a tint track, the active tab the brand pill) and
+   the submit takes the full CTA height. --- */
+.auth-tabs{display:flex;background:var(--brand-tint);border:1px solid var(--brand-tint-line);border-radius:999px;padding:4px;gap:4px}
+.auth-tabs button{background:transparent;border:0;border-radius:999px}
+.auth-tabs button.active{background:var(--brand);color:var(--ink)}
+.auth-card form .btn,.auth-card form .btn-cyan{min-height:50px;font-size:15.5px}
+/* --- Bottom sheet: a grab handle over the sheet head. --- */
+.cmp-grab{width:44px;height:5px;border-radius:99px;background:var(--line);margin:0 auto 10px}
+/* --- Driver KPI stat grid: the prototype's stat cards —
+   one radius, the value first (markup already value-first). --- */
+.cmp-kpis .kpi{border-radius:18px}
+.cmp-kpis .kpi b{font-size:22px}
+/* --- Driver request tables become cards on phones (the
+   established card pattern: header row hides, each cell
+   carries its column name, actions stack full-width). --- */
+@media (max-width:640px){
+  .tbl-wrap>table.req-cards{min-width:0}
+  table.req-cards{background:transparent;border:0}
+  table.req-cards tr:first-child{display:none}
+  table.req-cards tr{display:block;background:#fff;border:1px solid var(--line);border-radius:16px;padding:4px 14px;margin-bottom:12px;box-shadow:var(--shadow-sm)}
+  table.req-cards td{display:block;border-bottom:1px solid var(--line);padding:9px 0;text-align:right}
+  table.req-cards td:last-child{border-bottom:0}
+  table.req-cards td::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:2px}
+  table.req-cards td.row{display:flex;flex-direction:column;align-items:stretch;gap:8px}
+  table.req-cards td.row .btn-sm,table.req-cards td.row .btn-ok,table.req-cards td.row .btn-bad{width:100%}
+}
+/* --- Driver dues: the money paragraphs sit in one summary
+   surface (the price-box treatment) over the declare row. --- */
+.cmp-dues-summary{background:var(--brand-pale);border:1px solid var(--info-line);border-radius:var(--radius);padding:6px 16px;margin:10px 0}
+/* --- Admin composition: every section screen is one card
+   whose heading reads as a section head (title row over a
+   hairline); the dashboard KPI grid and panels already carry
+   the shared tokens and keep their own rhythm. --- */
+.bqdash .card>h2{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px solid var(--line);margin-bottom:12px}
+.bqdash .grid.cmp-adm-kpis{margin-bottom:2px}
+
 /* ===== Stage 27 (v64) — owner queue item 6: header/logo + emoji diet =====
    Presentation only: the header wordmark is Arabic-only (see index.html),
    the tagline is white, the logo ring is gone; the seat-map driver's seat
