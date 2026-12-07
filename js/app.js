@@ -45,6 +45,7 @@
   let ui = { tab:'home', adminTab:'dashboard', mode:'passenger', parcelPrice:null, bookPrice:null,
              bookForm:null, parcelForm:null, tripConfirm:{}, quoteEdit:null, armed:{}, loginError:null, rejectParcelId:null,
              revDriver:'', revPeriod:'all', revFrom:'', revTo:'', // revenue report filters (v23; v28 adds week/custom range)
+             repDrill:null, acctPeriod:'month', acctFrom:'', acctTo:'', directFilter:'all', // v61 (Stage 24 Part B): reports drill-down target; per-driver accounting period (shared with the expenses screen); direct-requests bucket filter (session-only)
              sheet:null, chat:null, profileEdit:null,
              resetOpen:false, resetMsg:null, // v33: «نسيت كلمة المرور؟» inline recovery form on the login card (session-only)
              authTab:'login', // v48 (Stage 16): auth card tab — 'login' | 'register' (session-only)
@@ -359,6 +360,11 @@
     complaints:{ loaded:false, rows:[], _promise:null },
     notifs:{ loaded:false, rows:[], _promise:null },
     auditRows:{ loaded:false, rows:[], _promise:null },
+    /* v61 (Stage 24 Part B): the expense ledger (backend/stage24 s2) —
+       an admin-only table read like the audit rows: lazy, gated on
+       isAdmin(), rows are the raw table rows. Writes go ONLY through
+       the admin_add_expense / admin_delete_expense RPCs (tmCall). */
+    expenses:{ loaded:false, rows:[], _promise:null },
     /* v38 (Stage 6): centers/zones — the last lists that lived only in
        the blob; loaded from their tables (backend/stage6 s3). */
     centersZones:{ loaded:false, _promise:null } };
@@ -1222,6 +1228,7 @@
   function complaintsLoaded(){ return !!(REF.complaints && REF.complaints.loaded); }
   function notifsLoaded(){ return !!(REF.notifs && REF.notifs.loaded); }
   function auditRowsLoaded(){ return !!(REF.auditRows && REF.auditRows.loaded); }
+  function expensesLoaded(){ return !!(REF.expenses && REF.expenses.loaded); }
   /* Table row -> blob record (converters; overlay + creation share them).
      The blob complaint keeps its blob id; the durable link to the table
      row is tableAppId (set from the submit_complaint return). */
@@ -1327,6 +1334,30 @@
       }).catch(() => { REF.auditRows._promise = null; return false; });
     return REF.auditRows._promise;
   }
+  /* v61 (Stage 24 Part B): the expense ledger read — a plain table read
+     (RLS: admin-only select), lazy like loadAuditRows and gated on
+     isAdmin() here too, so staff never even issue the request. Rows are
+     the raw expenses rows, newest spend first. A failed load leaves the
+     store unloaded and the screens show their honest loading state. */
+  function loadExpenses(){
+    if (!CFG || !authSession || !isAdmin()) return Promise.resolve(false);
+    if (REF.expenses._promise) return REF.expenses._promise;
+    REF.expenses.failed = false;
+    REF.expenses._promise = sbRest('GET', 'expenses?select=*&order=spent_on.desc&order=created_at.desc')
+      .then(rows => {
+        if (!Array.isArray(rows)) throw new Error('expenses empty');
+        REF.expenses.rows = rows;
+        REF.expenses.loaded = true;
+        REF.expenses._promise = null;
+        try { render(); } catch(e){}
+        return true;
+      }).catch(() => { REF.expenses._promise = null; REF.expenses.failed = true; return false; });
+    return REF.expenses._promise;
+  }
+  /* After a successful expense write the ledger is re-read from the
+     server (never patched locally), so the screens and the reports can
+     never disagree with the table. */
+  function reloadExpenses(){ REF.expenses._promise = null; REF.expenses.loaded = false; REF.expenses.failed = false; REF.expenses.rows = []; loadExpenses(); }
   /* Mirror a server-side subscription end into the in-memory record
      WITHOUT a client table write: the Stage 5 subscription RPCs already
      wrote the subscriptions table (and their ledger row) atomically —
@@ -1881,6 +1912,12 @@
   const QUOTE_MSG = 'هذه المنطقة أبعد من 30 كم — التسعيرة تقديرية، ستتواصل معك الإدارة بسعر معتمد قبل التأكيد';
   /* ---------- Final spec batch (owner «section 6» details + advance booking, 2026-12-04) ---------- */
   const PARCEL_CATEGORIES = ['وثائق','طرد عام','إلكترونيات','مواد غذائية','أخرى'];
+  /* v61 (Stage 24 Part B): the expense ledger's fixed category list —
+     stored as Arabic text in expenses.category, exactly like the parcel
+     categories above; admin_add_expense validates against the SAME
+     list server-side (backend/stage24 s2), so the two can never drift
+     apart silently — a category the server refuses is rejected there. */
+  const EXPENSE_CATEGORIES = ['تسويق وإعلانات','اشتراكات وخدمات تقنية','تصميم وهوية','اتصالات وانترنت','مواصلات وتنقل','قرطاسية ومستلزمات','رواتب ومكافآت','أخرى'];
   const PARCEL_SIZE_AR = { small:'صغير', medium:'متوسط', large:'كبير' };
   const PARCEL_SIZE_ORDER = ['small','medium','large'];
   const PROHIBITED_ITEMS = ['أسلحة وذخائر','مواد مخدرة','مواد قابلة للاشتعال أو متفجرة','مواد كيميائية خطرة','أموال ومجوهرات ثمينة','كائنات حية'];
@@ -4489,6 +4526,54 @@
     /* ---------- Stage 24 (v60) — BRK reference search ---------- */
     refSearch(){ const el=document.getElementById('ref-q'); ui.refQuery = el ? el.value : ''; ui.refSearched = true; render(); },
     refClear(){ ui.refQuery = ''; ui.refSearched = false; render(); },
+    /* ---------- Stage 24 Part B (v61) — reports / accounting / direct /
+       expenses actions ----------
+       repDrill: tapping a «التقارير» KPI card opens its detail view
+       (tapping the same card again closes it).
+       acctFilter: the shared period filter of «حسابات السائقين» and
+       «المصروفات» — picking a date switches the preset to «مخصصة»,
+       exactly like the revenue filter (v28).
+       addExpense / deleteExpense: the ledger's ONLY client writes, via
+       the s2 admin RPCs through tmCall; on success the ledger is
+       re-read from the server (reloadExpenses) — never patched
+       locally. Deleting is two-step armed, like حذف الحساب. */
+    repDrill(kind){ ui.repDrill = (ui.repDrill === kind) ? null : kind; render(); },
+    acctFilter(kind, value){ if (kind==='period') ui.acctPeriod = value || 'month';
+      else if (kind==='from'){ ui.acctFrom = value || ''; ui.acctPeriod = 'custom'; }
+      else if (kind==='to'){ ui.acctTo = value || ''; ui.acctPeriod = 'custom'; }
+      render(); },
+    directFilter(bucket){ ui.directFilter = bucket || 'all'; render(); },
+    addExpense(ev){ if (ev) ev.preventDefault();
+      if (me().role!=='admin'){ alert('صلاحية غير كافية: سجل المصروفات للمدير فقط'); return; }
+      const amtEl = document.getElementById('exp-amount'), catEl = document.getElementById('exp-category'),
+        dateEl = document.getElementById('exp-date'), noteEl = document.getElementById('exp-note');
+      const amount = amtEl ? parseFloat(amtEl.value) : NaN;
+      const category = catEl ? catEl.value : '';
+      const spentOn = dateEl && dateEl.value ? dateEl.value : chatDateStr(new Date());
+      const note = noteEl ? noteEl.value.trim() : '';
+      if (!(amount > 0)){ alert('أدخل مبلغاً صحيحاً أكبر من صفر'); return; }
+      if (!EXPENSE_CATEGORIES.includes(category)){ alert('اختر فئة مصروف صحيحة'); return; }
+      if (tmLoaded()){
+        tmCall('admin_add_expense', { p_amount: P.round2(amount), p_category: category, p_spent_on: spentOn, p_note: note || null }, {
+          ok: () => { audit(me().name, `🧾 مصروف جديد: ${P.round2(amount)} د.أ — ${category} — ${spentOn}`); reloadExpenses(); },
+          reject: () => alert('تعذّر حفظ المصروف — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    deleteExpense(appId){ if (me().role!=='admin'){ alert('صلاحية غير كافية: سجل المصروفات للمدير فقط'); return; }
+      if (!ui.armed['delexp:' + appId]){ ui.armed['delexp:' + appId] = true; render(); return; }
+      ui.armed['delexp:' + appId] = false;
+      if (tmLoaded()){
+        tmCall('admin_delete_expense', { p_app_id: appId }, {
+          ok: () => { audit(me().name, `🧾 حذف مصروف ${appId}`); reloadExpenses(); },
+          reject: () => alert('تعذّر حذف المصروف — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
     /* v38 (Stage 6): centers/zones live in their TABLES (backend/stage6
        s3) — admin edits write them via REST (admin-only RLS) and the
        in-memory lists refresh from the server on success; a failed
@@ -7073,8 +7158,8 @@
   const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n    <symbol id=\"i-search\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"m16 16 5 5\"/></symbol>\n  </defs>\n</svg>";
   const ADMIN_GROUPS = [
     ['التحليل', [['dashboard','المؤشرات','i-chart'],['reports','التقارير','i-trend'],['ai','تحليلات ذكية','i-spark'],['audit','سجل العمليات','i-list']]],
-    ['العمليات', [['bookings','الحجوزات','i-ticket'],['trips','الرحلات','i-bus'],['parcels','الأمانات','i-box'],['refsearch','بحث برقم مرجعي','i-search'],['geo','المناطق','i-map']]],
-    ['المالية', [['pricing','الأسعار والعمولات','i-tag'],['commissions','سجل العمولات','i-receipt'],['subscriptions','الاشتراكات','i-cal'],['payments','المدفوعات','i-card'],['revenue','تقرير الرحلات والإيرادات','i-wallet']]],
+    ['العمليات', [['bookings','الحجوزات','i-ticket'],['direct','طلبات مباشرة','i-bolt'],['trips','الرحلات','i-bus'],['livestatus','حالة السائقين','i-users'],['parcels','الأمانات','i-box'],['refsearch','بحث برقم مرجعي','i-search'],['geo','المناطق','i-map']]],
+    ['المالية', [['pricing','الأسعار والعمولات','i-tag'],['commissions','سجل العمولات','i-receipt'],['subscriptions','الاشتراكات','i-cal'],['payments','المدفوعات','i-card'],['revenue','تقرير الرحلات والإيرادات','i-wallet'],['accounting','حسابات السائقين','i-wallet'],['expenses','المصروفات','i-receipt']]],
     ['الإدارة', [['users','المستخدمون','i-users'],['drivers','لوحة السائق','i-users'],['approvals','اعتماد السائقين','i-check'],['complaints','الشكاوى','i-buoy']]],
   ];
   const ADMIN_TITLES = {};
@@ -7089,7 +7174,9 @@
     else if (t==='approvals') body=adminApprovals();
     else if (t==='users') body=adminUsers();
     else if (t==='bookings') body=adminBookings();
+    else if (t==='direct') body=adminDirectRequests();
     else if (t==='trips') body=adminTrips();
+    else if (t==='livestatus') body=adminLiveStatus();
     else if (t==='parcels') body=adminParcels();
     else if (t==='refsearch') body=adminRefSearch();
     else if (t==='drivers') body=adminDriverBoard();
@@ -7101,6 +7188,8 @@
     else if (t==='complaints') body=adminComplaints();
     else if (t==='reports') body=adminReports();
     else if (t==='revenue') body=adminRevenue();
+    else if (t==='accounting') body=adminAccounting();
+    else if (t==='expenses') body=adminExpenses();
     else if (t==='ai') body=adminAI();
     else if (t==='audit') body=adminAudit();
     const title = ADMIN_TITLES[t] || 'المؤشرات';
@@ -7227,21 +7316,50 @@
     <div class="card"><h2>العملاء (حسابات الركاب والسائقين)</h2><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
     ${customers.map(x=>adminUserRow(x, viewer, 'clients')).join('')}</table></div>`;
   }
+  /* v61 (Stage 24 Part B): operational detail helpers — the driver's
+     vehicle as one line (make — plate), and the names of the passengers
+     riding with a driver on one published trip (live bookings only:
+     accepted / boarded / completed — a cancelled seat carries nobody). */
+  function driverVehicleText(driverId){
+    const u = state.users.find(x=>x.id===driverId);
+    const v = u && u.driver && u.driver.vehicle;
+    if (!v) return '';
+    return `${esc(v.make || '—')}${v.year ? ' — ' + esc(String(v.year)) : ''}<br><span class="muted">لوحة ${esc(v.plate || '—')}</span>`;
+  }
+  function tripPassengerNames(tripId){
+    if (!tripId) return [];
+    return state.bookings.filter(x=>x.tripId===tripId && ['accepted','boarded','completed'].includes(x.status)).map(x=>x.passengerName);
+  }
   function bookingRows(list){
-    return `<table><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق</th><th>الحالة</th><th></th></tr>
-    ${list.map(b=>`<tr><td>${b.id}${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
+    return `<table><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق والمركبة</th><th>الركاب معه</th><th>الحالة</th><th></th></tr>
+    ${list.map(b=>`<tr><td>${b.id}<br><span class="muted">${esc(ticketCodeOf(b))}</span>${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
     <td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${b.pickupPath?endpointText(b,'pickup'):(b.pickupType==='door'?'🏠 '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId)))}</span></td>
-    <td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td>${b.driverId?esc(userName(b.driverId)):'—'}</td>
+    <td>${esc(b.datetime.replace('T',' '))}</td><td>${b.seats}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td>${b.driverId?esc(userName(b.driverId))+(driverVehicleText(b.driverId)?'<br>'+driverVehicleText(b.driverId):''):'—'}</td><td>${b.tripId?esc(tripPassengerNames(b.tripId).join('، ') || '—'):'<span class="muted">طلب مباشر</span>'}</td>
     <td>${statusTracksHtml(b)}</td><td class="row">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" onclick="A.cancelBookingQuote()">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table>`;
   }
   function adminBookings(){ return `<div class="card"><h2>إدارة الحجوزات</h2>${bookingRows(state.bookings)}</div>`; }
-  function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><table><tr><th>رقم</th><th>السائق</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th><th>إجراء</th></tr>
-    ${state.trips.map(t=>`<tr><td>${t.id}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${statusAr(t.status)}</td><td>${/* v43 (Stage 11, ج3): cancel an open/full trip — the server cancels its live bookings and notifies every passenger with the (mandatory) reason: admin_cancel_trip, s5 */['open','full'].includes(t.status)?(ui.cancelTripFor===t.id?`<span class="row"><input id="ct-reason-${t.id}" maxlength="500" placeholder="سبب الإلغاء — يصل الركاب كما هو"><button class="btn-sm btn-bad" onclick="A.adminCancelTrip('${t.id}')">تأكيد الإلغاء</button><button class="btn-sm btn-ghost" onclick="A.adminCancelTripArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.adminCancelTripArm('${t.id}')">إلغاء الرحلة</button>`):''}</td></tr>`).join('')}</table></div>`; }
+  function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><table><tr><th>رقم</th><th>السائق والمركبة</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الركاب معه</th><th>الحالة</th><th>إجراء</th></tr>
+    ${state.trips.map(t=>`<tr><td>${t.id}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}${driverVehicleText(t.driverId)?'<br>'+driverVehicleText(t.driverId):''}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${esc(tripPassengerNames(t.id).join('، ') || '—')}</td><td>${statusAr(t.status)}</td><td>${/* v43 (Stage 11, ج3): cancel an open/full trip — the server cancels its live bookings and notifies every passenger with the (mandatory) reason: admin_cancel_trip, s5 */['open','full'].includes(t.status)?(ui.cancelTripFor===t.id?`<span class="row"><input id="ct-reason-${t.id}" maxlength="500" placeholder="سبب الإلغاء — يصل الركاب كما هو"><button class="btn-sm btn-bad" onclick="A.adminCancelTrip('${t.id}')">تأكيد الإلغاء</button><button class="btn-sm btn-ghost" onclick="A.adminCancelTripArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.adminCancelTripArm('${t.id}')">إلغاء الرحلة</button>`):''}</td></tr>`).join('')}</table></div>`; }
   function adminParcels(){ return `<div class="card"><h2>إدارة الأمانات</h2><table><tr><th>رقم</th><th>المرسل ← المستلم</th><th>المسار</th><th>الوصف</th><th>السعر</th><th>الحالة</th><th>إثباتات</th><th>إجراء</th></tr>
     ${state.parcels.map(p=>`<tr><td>${p.id}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
     <td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${esc(PARCEL_SIZE_AR[p.size]||p.size)} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted">📷 '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
     <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td>
-    <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div>`; }
+    <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')">⛔ رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div>
+    ${parcelsByDriverCard()}`; }
+  /* v61 (Stage 24 Part B): parcels aggregated per driver — how many each
+     driver carried and the fare amounts that moved through him (all
+     parcels, and the delivered subset that actually completed). */
+  function parcelsByDriverCard(){
+    const byD = {};
+    state.parcels.forEach(p=>{ if (!p.driverId) return; const r = byD[p.driverId] || (byD[p.driverId] = { count:0, delivered:0, total:0, deliveredTotal:0 });
+      const amt = (p.price_snapshot && p.price_snapshot.total) || 0;
+      r.count++; r.total += amt;
+      if (p.status==='delivered'){ r.delivered++; r.deliveredTotal += amt; } });
+    const rows = Object.entries(byD);
+    if (!rows.length) return '';
+    return `<div class="card"><h2>الأمانات حسب السائق</h2><table><tr><th>السائق</th><th>عدد الأمانات</th><th>منها مسلّمة</th><th>مجموع الأجور</th><th>أجور المسلّمة</th></tr>
+    ${rows.map(([id, r])=>`<tr><td>${esc(userName(id))}</td><td>${r.count}</td><td>${r.delivered}</td><td>${P.round2(r.total)} د.أ</td><td>${P.round2(r.deliveredTotal)} د.أ</td></tr>`).join('')}</table></div>`;
+  }
   /* v17: official-hierarchy tree browser for the admin geo tab — محافظة ← لواء
      ← منطقة ← حي/تجمع, each locality with its effective distance (admin override
      in the geo_localities table — distance_estimated=false — else the seeded
@@ -7412,11 +7530,26 @@
     <p><button class="btn-sm btn">حفظ تجاوز المسار</button></p></form>
     ${ovRows?`<table><tr><th>المسار</th><th>الأجرة المتجاوزة</th><th></th></tr>${ovRows}</table>`:'<p class="muted">لا توجد تجاوزات مسارات حالياً — كل المسارات على الأجرة الأساسية العامة.</p>'}</div>`;
   }
+  /* v61 (Stage 24 Part B): the source of one commission row — for a
+     passenger commission the booking's BRK code and route, for a parcel
+     commission the parcel's route — so every ledger row says WHERE the
+     platform's 0.50 came from, not just a bare reference id. */
+  function commissionSourceText(c){
+    if (c.kind==='parcel'){
+      const p = state.parcels.find(x=>x.id===c.refId);
+      return p ? `${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}` : '';
+    }
+    const b = state.bookings.find(x=>x.id===c.refId);
+    return b ? `${esc(ticketCodeOf(b))} — ${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}` : '';
+  }
   function adminCommissions(){
     const tot=state.commissions.reduce((a,c)=>a+c.amount,0);
+    const totPax=state.commissions.filter(c=>c.kind!=='parcel').reduce((a,c)=>a+c.amount,0);
+    const totPar=state.commissions.filter(c=>c.kind==='parcel').reduce((a,c)=>a+c.amount,0);
     return `<div class="card"><h2>سجل العمولات (مستقل عن أجرة السائق) — المجموع ${tot.toFixed(2)} د.أ — التحصيل: ${esc(S().commissionCollection)}</h2>
-    <table><tr><th>رقم</th><th>النوع</th><th>المرجع</th><th>السائق</th><th>المبلغ</th><th>التاريخ</th></tr>
-    ${state.commissions.map(c=>`<tr><td>${c.id}${c.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${c.kind==='parcel'?'أمانة':'راكب'}</td><td>${c.refId}</td><td>${esc(c.driverName || userName(c.driverId))}</td><td>${c.amount} د.أ</td><td>${esc(c.at)}</td></tr>`).join('')}</table></div>`;
+    <p class="muted">عمولات الركاب: <b>${totPax.toFixed(2)} د.أ</b> — عمولات الأمانات: <b>${totPar.toFixed(2)} د.أ</b> — المجموع: <b>${tot.toFixed(2)} د.أ</b></p>
+    <table><tr><th>رقم</th><th>النوع</th><th>المرجع والمصدر</th><th>السائق</th><th>المبلغ</th><th>التاريخ</th></tr>
+    ${state.commissions.map(c=>`<tr><td>${c.id}${c.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${c.kind==='parcel'?'أمانة':'راكب'}</td><td>${c.refId}${commissionSourceText(c)?`<br><span class="muted">${commissionSourceText(c)}</span>`:''}</td><td>${esc(c.driverName || userName(c.driverId))}</td><td>${c.amount} د.أ</td><td>${esc(c.at)}</td></tr>`).join('')}</table></div>`;
   }
   function adminSubs(){
     const drivers=state.users.filter(x=>x.driver);
@@ -7547,20 +7680,69 @@
     <td><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'مفتوحة'}</span></td>
     <td>${c.status!=='resolved'?`<button class="btn-sm btn-ok" onclick="A.resolveComplaint('${c.id}')">حلّ الشكوى</button>`:''}</td></tr>`).join('')}</table>`:'<p class="muted">لا شكاوى</p>'}</div>`;
   }
+  /* ---------- Stage 24 Part B (v61) — reports drill-down ----------
+     The «التقارير» KPI cards are tappable: each opens its detail view
+     under the grid (tap again to close). Trips detail is trip-by-trip;
+     commissions detail is the ledger itself; subscriptions detail is
+     the collected subscription payments; passengers detail lists the
+     completed passengers. v61 also gives the reports their expenses
+     side — the REAL ledger (backend/stage24 s2), loaded lazily like
+     the audit rows: platform revenue here = commissions + collected
+     subscriptions, and الصافي = that revenue − recorded expenses. */
+  function repDrillTrips(){
+    const rows = state.bookings.filter(b=>b.status==='completed');
+    if (!rows.length) return '<p class="muted">لا رحلات مكتملة بعد.</p>';
+    return `<table><tr><th>المرجع</th><th>المسار</th><th>الموعد</th><th>الراكب</th><th>السائق</th><th>الأجرة</th><th>عمولة المنصة</th></tr>
+    ${rows.map(b=>`<tr><td>${esc(ticketCodeOf(b))}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td>${b.price_snapshot ? b.price_snapshot.total + ' د.أ' : '—'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}</table>`;
+  }
+  function repDrillCommissions(){
+    if (!state.commissions.length) return '<p class="muted">لا عمولات مسجلة بعد.</p>';
+    return `<table><tr><th>رقم</th><th>النوع</th><th>المرجع والمصدر</th><th>السائق</th><th>المبلغ</th><th>التاريخ</th></tr>
+    ${state.commissions.map(c=>`<tr><td>${c.id}</td><td>${c.kind==='parcel'?'أمانة':'راكب'}</td><td>${c.refId}${commissionSourceText(c)?`<br><span class="muted">${commissionSourceText(c)}</span>`:''}</td><td>${esc(c.driverName || userName(c.driverId))}</td><td>${c.amount} د.أ</td><td>${esc(c.at)}</td></tr>`).join('')}</table>`;
+  }
+  function repDrillSubs(){
+    const rows = state.payments.filter(p=>p.kind==='subscription' && ['received','confirmed'].includes(p.status));
+    if (!rows.length) return '<p class="muted">لا اشتراكات محصّلة بعد.</p>';
+    return `<table><tr><th>السائق</th><th>المبلغ</th><th>الطريقة</th><th>الحالة</th><th>التاريخ</th></tr>
+    ${rows.map(p=>`<tr><td>${esc(userName(p.refId))}</td><td>${p.amount} د.أ</td><td>${p.method==='cliq'?'CliQ':'نقدي'}</td><td>${p.status==='confirmed'?'مؤكد':'مستلم'}</td><td>${esc(p.at)}</td></tr>`).join('')}</table>`;
+  }
+  function repDrillPassengers(){
+    const rows = state.bookings.filter(b=>b.status==='completed');
+    if (!rows.length) return '<p class="muted">لا ركاب مكتملين بعد.</p>';
+    return `<table><tr><th>الراكب</th><th>الهاتف</th><th>المسار</th><th>الموعد</th><th>المقاعد</th><th>السائق</th></tr>
+    ${rows.map(b=>`<tr><td>${esc(b.passengerName)}</td><td>${esc(b.passengerPhone || '')}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${b.seats}</td><td>${esc(b.driverName || userName(b.driverId))}</td></tr>`).join('')}</table>`;
+  }
+  function repDrillExpenses(){
+    if (!expensesLoaded()) return REF.expenses.failed ? '<p class="muted">تعذّر تحميل سجل المصروفات من الخادم.</p>' : '<p class="muted">جارٍ تحميل سجل المصروفات…</p>';
+    const rows = REF.expenses.rows || [];
+    if (!rows.length) return '<p class="muted">لا مصروفات مسجلة بعد — سجّلها من قسم «المصروفات».</p>';
+    return `<table><tr><th>التاريخ</th><th>الفئة</th><th>المبلغ</th><th>ملاحظة</th><th>سجّلها</th></tr>
+    ${rows.map(e=>`<tr><td>${esc(String(e.spent_on || '').slice(0,10))}</td><td>${esc(e.category || '')}</td><td>${Number(e.amount || 0).toFixed(2)} د.أ</td><td>${esc(e.note || '—')}</td><td>${esc(userName(e.recorded_by))}</td></tr>`).join('')}</table>`;
+  }
   function adminReports(){
     const completedB=state.bookings.filter(b=>b.status==='completed');
-    const fares=completedB.reduce((a,b)=>a+b.price_snapshot.total,0);
+    const fares=completedB.reduce((a,b)=>a+(b.price_snapshot?b.price_snapshot.total:0),0);
     const delP=state.parcels.filter(p=>p.status==='delivered');
     const comm=state.commissions.reduce((a,c)=>a+c.amount,0);
-    const subRev=state.payments.filter(p=>p.kind==='subscription').reduce((a,p)=>a+p.amount,0);
+    const subRev=state.payments.filter(p=>p.kind==='subscription' && ['received','confirmed'].includes(p.status)).reduce((a,p)=>a+p.amount,0); // v61: collected only — the same definition reportModel uses, so the card and its drill-down list always agree
+    if (isAdmin() && !expensesLoaded() && !REF.expenses._promise && !REF.expenses.failed) loadExpenses();
+    const expTot = expensesLoaded() ? (REF.expenses.rows || []).reduce((a,e)=>a+(Number(e.amount)||0), 0) : null;
+    const platformRev = comm + subRev;
+    const net = expTot === null ? null : platformRev - expTot;
     const byRoute={}; state.bookings.forEach(b=>{ const k=centerName(b.fromId)+' ← '+centerName(b.toId); byRoute[k]=(byRoute[k]||0)+1; });
+    const drillCard = (kind, val, lbl) => `<div class="kpi rep-kpi" onclick="A.repDrill('${kind}')" role="button" tabindex="0"><b>${val}</b><span>${lbl}</span><span class="rep-hint">${ui.repDrill===kind?'إغلاق التفاصيل ▴':'اضغط للتفاصيل ▾'}</span></div>`;
+    const drillTitles = { trips:'تفاصيل الرحلات المكتملة — رحلة رحلة', commissions:'تفاصيل إيراد العمولات — سجل العمولات', subs:'تفاصيل إيراد الاشتراكات — الاشتراكات المحصّلة', passengers:'الركاب مكتملو النقل', expenses:'تفاصيل المصروفات — سجل المصروفات' };
+    const drillBody = { trips:repDrillTrips, commissions:repDrillCommissions, subs:repDrillSubs, passengers:repDrillPassengers, expenses:repDrillExpenses };
     return `<div class="grid g3">
-    <div class="kpi"><b>${fares.toFixed(2)} د.أ</b><span>أجور رحلات مكتملة (للسائقين)</span></div>
-    <div class="kpi"><b>${comm.toFixed(2)} د.أ</b><span>إيراد عمولات المنصة</span></div>
-    <div class="kpi"><b>${subRev.toFixed(2)} د.أ</b><span>إيراد الاشتراكات</span></div>
-    <div class="kpi"><b>${completedB.length}</b><span>ركاب مكتملو النقل</span></div>
+    ${drillCard('trips', fares.toFixed(2) + ' د.أ', 'أجور رحلات مكتملة (للسائقين)')}
+    ${drillCard('commissions', comm.toFixed(2) + ' د.أ', 'إيراد عمولات المنصة')}
+    ${drillCard('subs', subRev.toFixed(2) + ' د.أ', 'إيراد الاشتراكات')}
+    ${drillCard('passengers', String(completedB.length), 'ركاب مكتملو النقل')}
     <div class="kpi"><b>${delP.length}</b><span>أمانات مسلّمة</span></div>
-    <div class="kpi"><b>${state.bookings.filter(b=>b.status==='cancelled').length}</b><span>حجوزات ملغاة</span></div></div>
+    <div class="kpi"><b>${state.bookings.filter(b=>b.status==='cancelled').length}</b><span>حجوزات ملغاة</span></div>
+    ${drillCard('expenses', expTot === null ? '…' : expTot.toFixed(2) + ' د.أ', 'مصروفات المنصة المسجلة')}
+    <div class="kpi"><b>${net === null ? '…' : net.toFixed(2) + ' د.أ'}</b><span>الصافي (إيراد المنصة − المصروفات)</span></div></div>
+    ${ui.repDrill && drillBody[ui.repDrill] ? `<div class="card"><h2>${drillTitles[ui.repDrill]}</h2>${drillBody[ui.repDrill]()}</div>` : ''}
     <div class="card"><h2>الطلب حسب المسار</h2>${Object.entries(byRoute).map(([k,v])=>`<p>${esc(k)}: <b>${v}</b></p>`).join('')||'<p class="muted">لا بيانات</p>'}</div>`;
   }
   /* Revenue report (owner v23 «تقرير الرحلات والإيرادات»): every COMPLETED
@@ -7572,6 +7754,184 @@
      SAME driverDuesOwed() figure the driver's own dues screen shows — this
      report feeds that collection view, it does not replace it. Filters:
      driver select + period (all / today / this month, by trip datetime). */
+  /* ---------- Stage 24 Part B (v61) — حالة السائقين (live status) ----------
+     Display ONLY — no actions, no controls: drivers are free, not
+     employees. A driver is «في رحلة الآن» while he has boarded
+     passengers (the count is their seats); «متاح الآن» = approved +
+     accepting requests + active subscription + not suspended (the
+     dispatch eligibility itself); everyone else is «غير متاح» with the
+     plain reason. Management actions live in «لوحة السائق», not here. */
+  function driverLiveState(x){
+    const boarded = state.bookings.filter(b=>b.driverId===x.id && b.status==='boarded');
+    if (boarded.length){
+      const pax = boarded.reduce((a,b)=>a+(parseInt(b.seats,10)||1),0);
+      return { key:'ontrip', label:'🚌 في رحلة الآن', pax, detail: boarded.map(b=>`${centerName(b.fromId)} ← ${centerName(b.toId)}`).join('، ') };
+    }
+    if (x.status==='suspended') return { key:'off', label:'غير متاح', detail:'موقوف من الإدارة' };
+    if (!x.driver || x.driver.verification!=='approved') return { key:'off', label:'غير متاح', detail:'غير معتمد — ' + verificationAr(x.driver ? x.driver.verification : 'pending') };
+    if (!subActive(x.driver.subscription)) return { key:'off', label:'غير متاح', detail:'اشتراك غير فعّال' };
+    if (!x.driver.accepting) return { key:'off', label:'غير متاح', detail:'أوقف استقبال الطلبات بنفسه' };
+    return { key:'available', label:'✅ متاح الآن', detail:'يستقبل الطلبات' };
+  }
+  function adminLiveStatus(){
+    const drivers = state.users.filter(x=>x.driver);
+    const rows = drivers.map(x=>({ x, st: driverLiveState(x) }));
+    const avail = rows.filter(r=>r.st.key==='available');
+    const onTrip = rows.filter(r=>r.st.key==='ontrip');
+    const off = rows.filter(r=>r.st.key==='off');
+    const paxNow = onTrip.reduce((a,r)=>a+r.st.pax,0);
+    const table = (list, extra) => list.length ? `<table><tr><th>السائق</th><th>الهاتف</th><th>المركبة</th><th>الحالة</th>${extra?'<th>الركاب معه الآن</th>':''}<th>تفصيل</th></tr>
+    ${list.map(r=>`<tr><td><b>${esc(r.x.name)}</b></td><td>${esc(r.x.phone || '')}</td><td>${driverVehicleText(r.x.id) || '—'}</td><td>${r.st.label}</td>${extra?`<td><b>${r.st.pax}</b></td>`:''}<td>${esc(r.st.detail)}</td></tr>`).join('')}</table>` : '<p class="muted">لا أحد في هذه الحالة الآن.</p>';
+    return `<div class="grid g4">
+    <div class="kpi"><b>${drivers.length}</b><span>كل السائقين المتقدمين</span></div>
+    <div class="kpi"><b>${avail.length}</b><span>متاح الآن (يستقبل الطلبات)</span></div>
+    <div class="kpi"><b>${onTrip.length}</b><span>في رحلة الآن — معهم ${paxNow} راكب</span></div>
+    <div class="kpi"><b>${off.length}</b><span>غير متاح</span></div></div>
+    <div class="card"><h2>🚌 في رحلة الآن (${onTrip.length})</h2>${table(onTrip, true)}</div>
+    <div class="card"><h2>✅ متاح الآن (${avail.length})</h2>${table(avail, false)}</div>
+    <div class="card"><h2>غير متاح (${off.length})</h2>${table(off, false)}</div>
+    <div class="notice info">صفحة عرض ومتابعة فقط — السائقون أحرار وليسوا موظفين، فلا توجد هنا أي إجراءات؛ الإيقاف والإنذار والمنح والإعفاء من «لوحة السائق».</div>`;
+  }
+  /* ---------- Stage 24 Part B (v61) — حسابات السائقين (accounting) ----------
+     Per-driver accounting for ANY period: presets (اليوم / هذا الأسبوع /
+     آخر أسبوعين / هذا الشهر / هذا الربع / نصف السنة / هذه السنة) + a
+     custom من–إلى range — the SAME range the «المصروفات» screen uses
+     (ui.acct* is shared, so a period picked here is the period there).
+     Per driver: completed trips in the period, platform commissions
+     accrued in the period (the ledger rows themselves), subscription
+     collected in the period, and whether his subscription covers the
+     period (مدفوع / غير مدفوع). Totals sit above the per-driver rows. */
+  function acctRange(){
+    const period = ui.acctPeriod || 'month'; const now = new Date();
+    const dayStart = d => { const x = new Date(d); x.setHours(0,0,0,0); return x; };
+    const dayEnd = d => { const x = dayStart(d); x.setDate(x.getDate()+1); x.setMilliseconds(-1); return x; };
+    const mondayOf = d => { const s = dayStart(d); s.setDate(s.getDate() - ((s.getDay() + 6) % 7)); return s; };
+    if (period==='today') return { from: dayStart(now), to: dayEnd(now), label: 'اليوم — ' + chatDateStr(now) };
+    if (period==='week'){ const s = mondayOf(now); const e = new Date(s); e.setDate(e.getDate() + 6);
+      return { from: s, to: dayEnd(e), label: 'هذا الأسبوع — من ' + chatDateStr(s) + ' إلى ' + chatDateStr(e) }; }
+    if (period==='2weeks'){ const s = mondayOf(now); s.setDate(s.getDate() - 7); const e = mondayOf(now); e.setDate(e.getDate() + 6);
+      return { from: s, to: dayEnd(e), label: 'آخر أسبوعين — من ' + chatDateStr(s) + ' إلى ' + chatDateStr(e) }; }
+    if (period==='month'){ const f = new Date(now.getFullYear(), now.getMonth(), 1); const l = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+      return { from: f, to: dayEnd(l), label: 'هذا الشهر — ' + (now.getMonth() + 1) + '/' + now.getFullYear() }; }
+    if (period==='quarter'){ const q = Math.floor(now.getMonth() / 3); const f = new Date(now.getFullYear(), q * 3, 1); const l = new Date(now.getFullYear(), q * 3 + 3, 0);
+      return { from: f, to: dayEnd(l), label: 'هذا الربع — ' + (q + 1) + '/' + now.getFullYear() }; }
+    if (period==='half'){ const h = now.getMonth() < 6 ? 0 : 6; const f = new Date(now.getFullYear(), h, 1); const l = new Date(now.getFullYear(), h + 6, 0);
+      return { from: f, to: dayEnd(l), label: (h === 0 ? 'النصف الأول' : 'النصف الثاني') + ' — ' + now.getFullYear() }; }
+    if (period==='year'){ const f = new Date(now.getFullYear(), 0, 1); const l = new Date(now.getFullYear(), 11, 31);
+      return { from: f, to: dayEnd(l), label: 'هذه السنة — ' + now.getFullYear() }; }
+    if (period==='custom'){ const f = ui.acctFrom ? new Date(ui.acctFrom + 'T00:00') : null; const t = ui.acctTo ? dayEnd(new Date(ui.acctTo + 'T00:00')) : null;
+      return { from: f, to: t, label: 'فترة مخصصة — من ' + (ui.acctFrom || 'البداية') + ' إلى ' + (ui.acctTo || 'اليوم') }; }
+    const f = new Date(now.getFullYear(), now.getMonth(), 1); const l = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return { from: f, to: dayEnd(l), label: 'هذا الشهر — ' + (now.getMonth() + 1) + '/' + now.getFullYear() };
+  }
+  function acctInR(ts, range){
+    if (!range.from && !range.to) return true;
+    if (!ts) return false;
+    const d = new Date(String(ts).replace(' ', 'T')); if (isNaN(d)) return false;
+    if (range.from && d < range.from) return false;
+    if (range.to && d > range.to) return false;
+    return true;
+  }
+  function acctFilterRow(){
+    const period = ui.acctPeriod || 'month';
+    const opt = (v, lbl) => `<option value="${v}" ${period===v?'selected':''}>${lbl}</option>`;
+    return `<div class="row">
+    <label>الفترة <select onchange="A.acctFilter('period', this.value)">${opt('today','اليوم')}${opt('week','هذا الأسبوع')}${opt('2weeks','آخر أسبوعين')}${opt('month','هذا الشهر')}${opt('quarter','هذا الربع')}${opt('half','نصف السنة')}${opt('year','هذه السنة')}${opt('custom','فترة مخصصة')}</select></label>
+    <label>من <input type="date" value="${esc(ui.acctFrom || '')}" onchange="A.acctFilter('from', this.value)"></label>
+    <label>إلى <input type="date" value="${esc(ui.acctTo || '')}" onchange="A.acctFilter('to', this.value)"></label>
+    </div>`;
+  }
+  function driverSubPaidFor(x, range){
+    const s = x.driver && x.driver.subscription;
+    if (s && s.start && s.end){
+      const ss = new Date(String(s.start).slice(0,10) + 'T00:00'), se = new Date(String(s.end).slice(0,10) + 'T00:00');
+      if (!isNaN(ss) && !isNaN(se) && (s.status==='active' || s.status==='trial')
+        && (!range.to || ss <= range.to) && (!range.from || se >= range.from)) return true;
+    }
+    return state.payments.some(p=>p.kind==='subscription' && p.refId===x.id && ['received','confirmed'].includes(p.status) && acctInR(p.at, range));
+  }
+  function adminAccounting(){
+    const range = acctRange();
+    const drivers = state.users.filter(x=>x.driver);
+    const rows = drivers.map(d=>{
+      const trips = state.bookings.filter(b=>b.driverId===d.id && b.status==='completed' && acctInR(b.datetime, range));
+      const comm = state.commissions.filter(c=>c.driverId===d.id && acctInR(c.at, range)).reduce((a,c)=>a+c.amount,0);
+      const subs = state.payments.filter(p=>p.kind==='subscription' && p.refId===d.id && ['received','confirmed'].includes(p.status) && acctInR(p.at, range)).reduce((a,p)=>a+p.amount,0);
+      return { d, trips: trips.length, comm: P.round2(comm), subs: P.round2(subs), paid: driverSubPaidFor(d, range) };
+    });
+    const totTrips = rows.reduce((a,r)=>a+r.trips,0);
+    const totComm = P.round2(rows.reduce((a,r)=>a+r.comm,0));
+    const totSubs = P.round2(rows.reduce((a,r)=>a+r.subs,0));
+    const paidCount = rows.filter(r=>r.paid).length;
+    return `<div class="card"><h2>حسابات السائقين — ${esc(range.label)}</h2>
+    ${acctFilterRow()}
+    <div class="grid g4" style="margin-top:10px">
+    <div class="kpi"><b>${totTrips}</b><span>رحلات مكتملة في الفترة</span></div>
+    <div class="kpi"><b>${totComm.toFixed(2)} د.أ</b><span>عمولات مستحقة على السائقين في الفترة</span></div>
+    <div class="kpi"><b>${totSubs.toFixed(2)} د.أ</b><span>اشتراكات محصّلة في الفترة</span></div>
+    <div class="kpi"><b>${paidCount} / ${rows.length}</b><span>سائقون دافعو الاشتراك عن الفترة</span></div></div>
+    ${rows.length?`<table><tr><th>السائق</th><th>رحلات مكتملة</th><th>عمولات مستحقة عليه في الفترة</th><th>اشتراك محصّل منه في الفترة</th><th>اشتراك الفترة</th></tr>
+    ${rows.map(r=>`<tr><td>${esc(r.d.name)}<br><span class="muted">${esc(r.d.phone || '')}</span></td><td>${r.trips}</td><td>${r.comm.toFixed(2)} د.أ</td><td>${r.subs.toFixed(2)} د.أ</td><td>${r.paid?'<span class="badge ok">مدفوع</span>':'<span class="badge bad">غير مدفوع</span>'}</td></tr>`).join('')}</table>`:'<p class="muted">لا سائقين بعد.</p>'}
+    <p class="muted">«اشتراك الفترة: مدفوع» تعني أن اشتراكه يغطي الفترة (أو دُفع عنه اشتراك خلالها). العمولات هنا هي عمولات الفترة نفسها من سجل العمولات؛ الرصيد الكلي المستحق على السائق الآن في «سجل العمولات» وشاشة مستحقاته.</p></div>`;
+  }
+  /* ---------- Stage 24 Part B (v61) — طلبات السيارة المباشرة ----------
+     Direct car requests («اطلب سيارة») are bookings with NO published
+     trip (tripId empty) — until now they sat invisibly inside the
+     general bookings table. This section is theirs alone, bucketed by
+     where the request stands: awaiting a driver, accepted/running,
+     ended with no driver, completed, cancelled. */
+  function adminDirectRequests(){
+    const direct = state.bookings.filter(b=>!b.tripId);
+    const buckets = [
+      ['awaiting', '⏳ بانتظار قبول سائق', ['pending_dispatch','pending_quote','assigned','awaiting_driver']],
+      ['active', '🚕 مقبولة / جارية', ['accepted','boarded']],
+      ['nodriver', '🚫 انتهت بدون سائق', ['no_driver','expired']],
+      ['done', '✅ مكتملة', ['completed']],
+      ['dead', 'ملغاة', ['cancelled','no_show']],
+    ];
+    const inBucket = (b, st) => st.includes(b.status);
+    const counts = {}; buckets.forEach(([k, , st]) => { counts[k] = direct.filter(b=>inBucket(b, st)).length; });
+    const f = ui.directFilter || 'all';
+    const shown = f==='all' ? direct : direct.filter(b=>inBucket(b, (buckets.find(x=>x[0]===f) || [])[2] || []));
+    const chip = (k, lbl, n) => `<button class="btn-sm ${f===k?'btn-accent':'btn-ghost'}" onclick="A.directFilter('${k}')">${lbl} (${n})</button>`;
+    return `<div class="card"><h2>طلبات السيارة المباشرة (${direct.length})</h2>
+    <p class="muted">طلبات «اطلب سيارة» — طلبات مباشرة من الركاب بلا رحلة منشورة، منفصلة هنا عن حجوزات الرحلات المنشورة في قسم «الحجوزات».</p>
+    <div class="row">${chip('all','الكل', direct.length)}${buckets.map(([k, lbl])=>chip(k, lbl, counts[k])).join('')}</div>
+    ${shown.length?`<table><tr><th>المرجع</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السائق</th><th>الأجرة</th><th>الحالة</th></tr>
+    ${shown.map(b=>`<tr><td>${esc(ticketCodeOf(b))}<br><span class="muted">${b.id}</span></td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone || '')}</span></td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${b.seats}</td><td>${b.driverId?esc(b.driverName || userName(b.driverId)):'—'}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'—'}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')}</table>`:'<p class="muted">لا طلبات مباشرة في هذه الحالة.</p>'}</div>`;
+  }
+  /* ---------- Stage 24 Part B (v61) — المصروفات (expense ledger) ----------
+     The platform's OWN expenses (owner decision 2026-12-07: «اه اعمل
+     سجل مصروفات») — a real admin-only ledger in the expenses table
+     (backend/stage24 s2). Reads are the lazy REF.expenses load; writes
+     go ONLY through the admin_add_expense / admin_delete_expense RPCs.
+     The period filter is the accounting one (ui.acct* / acctRange), so
+     a period means the same dates everywhere in «المالية». */
+  function adminExpenses(){
+    if (!isAdmin()) return `<div class="card"><h2>المصروفات</h2><p class="muted">سجل المصروفات متاح لمدير النظام فقط.</p></div>`;
+    if (!expensesLoaded()){
+      if (!REF.expenses._promise) loadExpenses();
+      if (REF.expenses.failed) return `<div class="card"><h2>المصروفات</h2><p class="muted">تعذّر تحميل سجل المصروفات من الخادم — جارٍ إعادة المحاولة عند فتح الشاشة من جديد. إن استمرت المشكلة فتأكد أن قسم s2 مطبّق على الخادم.</p></div>`;
+      return `<div class="card"><h2>المصروفات</h2><p class="muted">جارٍ تحميل سجل المصروفات…</p></div>`;
+    }
+    const range = acctRange();
+    const rows = (REF.expenses.rows || []).filter(e=>acctInR(e.spent_on, range));
+    const tot = P.round2(rows.reduce((a,e)=>a+(Number(e.amount)||0), 0));
+    const today = chatDateStr(new Date());
+    return `<div class="card"><h2>سجل المصروفات — ${esc(range.label)}</h2>
+    ${acctFilterRow()}
+    <form onsubmit="A.addExpense(event)"><div class="grid g4" style="margin-top:10px">
+    <div><label>المبلغ (د.أ)</label><input id="exp-amount" type="number" step="0.01" min="0.01" required placeholder="0.00"></div>
+    <div><label>الفئة</label><select id="exp-category">${EXPENSE_CATEGORIES.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('')}</select></div>
+    <div><label>التاريخ</label><input id="exp-date" type="date" value="${today}"></div>
+    <div><label>ملاحظة (اختيارية)</label><input id="exp-note" maxlength="500" placeholder="بيان المصروف…"></div>
+    </div><p><button class="btn-accent">➕ إضافة مصروف</button></p></form>
+    ${rows.length?`<table><tr><th>التاريخ</th><th>الفئة</th><th>المبلغ</th><th>ملاحظة</th><th>سجّلها</th><th>إجراء</th></tr>
+    ${rows.map(e=>`<tr><td>${esc(String(e.spent_on || '').slice(0,10))}</td><td>${esc(e.category || '')}</td><td><b>${Number(e.amount || 0).toFixed(2)} د.أ</b></td><td>${esc(e.note || '—')}</td><td>${esc(userName(e.recorded_by))}</td>
+    <td><button class="btn-sm btn-bad" onclick="A.deleteExpense('${esc(e.app_id)}')">${ui.armed['delexp:'+e.app_id]?'متأكد؟ تأكيد الحذف النهائي':'🗑 حذف'}</button></td></tr>`).join('')}
+    <tr><th colspan="2">مجموع مصروفات الفترة (${rows.length})</th><th>${tot.toFixed(2)} د.أ</th><th colspan="3"></th></tr></table>`:'<p class="muted">لا مصروفات مسجلة في هذه الفترة.</p>'}
+    <p class="muted">المصروفات مصروفات المنصة نفسها (تسويق، اشتراكات تقنية، …) — لا علاقة لها بأجور الركاب التي تذهب للسائقين مباشرة. الحذف نهائي بقرار المالك، ويُوثَّق في سجل العمليات.</p></div>`;
+  }
   function commissionOfBooking(b){
     const c = (state.commissions||[]).find(x=>x.kind==='passenger' && x.refId===b.id);
     return c ? c.amount : P.commissionFor('passenger', Math.max(1, parseInt(b.seats, 10) || 1), S()); // v32: fallback matches the per-seat accrual (C3)
@@ -7623,6 +7983,17 @@
       commissions: P.round2(tripComm + parcelComm),
       subscriptions: sum(subs, p=>p.amount),
       settledFare: sum(trips.filter(paymentSettled), b=>b.price_snapshot.total) };
+    /* v61 (Stage 24 Part B): the expenses side of the same model — the
+       REAL ledger rows (REF.expenses, loaded lazily by the admin
+       screens) inside the SAME range, so the screen, the PDF and the
+       Excel can never disagree. Platform revenue = commissions +
+       collected subscriptions (fares belong to the drivers, never to
+       the platform); الصافي = that revenue − the period's expenses.
+       Before the ledger loads, expenses read as an empty list. */
+    const exps = (expensesLoaded() ? (REF.expenses.rows || []) : []).filter(e=>inR(e.spent_on));
+    kpis.expenses = sum(exps, e=>Number(e.amount) || 0);
+    kpis.revenueTotal = P.round2(kpis.commissions + kpis.subscriptions);
+    kpis.net = P.round2(kpis.revenueTotal - kpis.expenses);
     const byDriver = drvSel ? [] : state.users.filter(x=>x.driver).map(d=>{
       const mt = trips.filter(b=>b.driverId===d.id), mp = parcels.filter(p=>p.driverId===d.id);
       if (!mt.length && !mp.length) return null;
@@ -7636,7 +8007,7 @@
     return { title: 'تقرير الرحلات والإيرادات', periodLabel: range.label,
       driverLabel: drvSel ? userName(drvSel) : 'كل الكباتن',
       generatedText: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
-      trips, parcels, kpis, byDriver };
+      trips, parcels, expenses: exps, kpis, byDriver };
   }
   /* Excel export = CSV with a UTF-8 BOM (opens natively in Excel with the
      Arabic intact). The header block (brand / title / period / driver /
@@ -7659,6 +8030,9 @@
     L.push(row(['كليك (د.أ)', model.kpis.cliq]));
     L.push(row(['عمولات المنصة (د.أ)', model.kpis.commissions]));
     L.push(row(['اشتراكات محصّلة في الفترة (د.أ)', model.kpis.subscriptions]));
+    L.push(row(['مصروفات الفترة (د.أ)', model.kpis.expenses]));
+    L.push(row(['إيرادات المنصة — عمولات + اشتراكات (د.أ)', model.kpis.revenueTotal]));
+    L.push(row(['الصافي (د.أ)', model.kpis.net]));
     L.push('');
     L.push(q('الرحلات المكتملة'));
     L.push(row(['التاريخ', 'المسار', 'الراكب', 'الكابتن', 'الأجرة (د.أ)', 'الدفع', 'حالة الدفع', 'عمولة المنصة (د.أ)']));
@@ -7667,6 +8041,10 @@
     L.push(q('الأمانات المسلّمة'));
     L.push(row(['التاريخ', 'المسار', 'المرسل', 'السائق', 'الأجرة (د.أ)', 'عمولة المنصة (د.أ)', 'الحالة']));
     model.parcels.forEach(p => L.push(row([p.deliveryProof ? String(p.deliveryProof.at).replace('T', ' ') : '', centerName(p.fromId) + ' ← ' + centerName(p.toId), p.senderName, userName(p.driverId), p.price_snapshot.total, commissionOfParcel(p), 'تم التسليم'])));
+    L.push('');
+    L.push(q('مصروفات الفترة'));
+    L.push(row(['التاريخ', 'الفئة', 'المبلغ (د.أ)', 'ملاحظة', 'سجّلها']));
+    (model.expenses || []).forEach(e => L.push(row([String(e.spent_on || '').slice(0, 10), e.category || '', Number(e.amount || 0), e.note || '', userName(e.recorded_by)])));
     if (model.byDriver.length){
       L.push('');
       L.push(q('ملخص الكباتن'));
@@ -7763,7 +8141,8 @@
     sections.push({ heading: 'ملخص الفترة', head: ['المؤشر', 'القيمة'], colW: [0.6, 0.4], rows: [
       ['رحلات مكتملة', String(model.kpis.trips)], ['أمانات مسلّمة', String(model.kpis.parcels)],
       ['مجموع الأجور', model.kpis.fares + ' د.أ'], ['كاش', model.kpis.cash + ' د.أ'], ['كليك', model.kpis.cliq + ' د.أ'],
-      ['عمولات المنصة', model.kpis.commissions + ' د.أ'], ['اشتراكات محصّلة في الفترة', model.kpis.subscriptions + ' د.أ'] ] });
+      ['عمولات المنصة', model.kpis.commissions + ' د.أ'], ['اشتراكات محصّلة في الفترة', model.kpis.subscriptions + ' د.أ'],
+      ['مصروفات الفترة', model.kpis.expenses + ' د.أ'], ['إيرادات المنصة (عمولات + اشتراكات)', model.kpis.revenueTotal + ' د.أ'], ['الصافي', model.kpis.net + ' د.أ'] ] });
     sections.push({ heading: 'الرحلات المكتملة (' + model.trips.length + ')',
       head: ['التاريخ', 'المسار', 'الراكب', 'الكابتن', 'الأجرة', 'الدفع', 'حالة الدفع', 'العمولة'],
       colW: [0.14, 0.17, 0.12, 0.12, 0.10, 0.08, 0.15, 0.12],
@@ -7775,6 +8154,12 @@
       colW: [0.15, 0.20, 0.15, 0.15, 0.11, 0.11, 0.13],
       rows: model.parcels.length ? model.parcels.map(p => [p.deliveryProof ? String(p.deliveryProof.at).replace('T', ' ') : '', centerName(p.fromId) + ' ← ' + centerName(p.toId), p.senderName, userName(p.driverId), p.price_snapshot.total + ' د.أ', commissionOfParcel(p) + ' د.أ', 'تم التسليم'])
         : [['لا أمانات مسلّمة ضمن هذا التصفية', '', '', '', '', '', '']] });
+    sections.push({ heading: 'مصروفات الفترة (' + (model.expenses || []).length + ')',
+      head: ['التاريخ', 'الفئة', 'المبلغ', 'ملاحظة', 'سجّلها'],
+      colW: [0.16, 0.24, 0.14, 0.26, 0.20],
+      rows: (model.expenses || []).length ? (model.expenses || []).map(e => [String(e.spent_on || '').slice(0, 10), e.category || '', Number(e.amount || 0).toFixed(2) + ' د.أ', e.note || '—', userName(e.recorded_by)])
+        : [['لا مصروفات مسجلة ضمن هذا التصفية', '', '', '', '']],
+      footRow: ['المجموع', '', model.kpis.expenses + ' د.أ', '', ''] });
     if (model.byDriver.length) sections.push({ heading: 'ملخص الكباتن',
       head: ['الكابتن', 'رحلات', 'أمانات', 'مجموع الأجور', 'عمولات المنصة', 'المستحق عليه الآن'],
       colW: [0.22, 0.10, 0.10, 0.18, 0.18, 0.22],
@@ -7821,6 +8206,7 @@
   }
   function adminRevenue(){
     const period = ui.revPeriod || 'all', drvSel = ui.revDriver || '';
+    if (isAdmin() && !expensesLoaded() && !REF.expenses._promise && !REF.expenses.failed) loadExpenses(); // v61 (Stage 24 Part B): the report's expenses side reads the real ledger
     const model = reportModel();
     const rows = model.trips;
     const sum = (list, fn) => P.round2(list.reduce((a,b)=>a+fn(b), 0));
@@ -7847,6 +8233,9 @@
     <div class="kpi"><b>${model.kpis.cliq.toFixed(2)} د.أ</b><span>كليك</span></div>
     <div class="kpi"><b>${model.kpis.commissions.toFixed(2)} د.أ</b><span>عمولات المنصة</span></div>
     <div class="kpi"><b>${model.kpis.subscriptions.toFixed(2)} د.أ</b><span>اشتراكات محصّلة في الفترة</span></div>
+    <div class="kpi"><b>${model.kpis.expenses.toFixed(2)} د.أ</b><span>مصروفات الفترة</span></div>
+    <div class="kpi"><b>${model.kpis.revenueTotal.toFixed(2)} د.أ</b><span>إيرادات المنصة (عمولات + اشتراكات)</span></div>
+    <div class="kpi"><b>${model.kpis.net.toFixed(2)} د.أ</b><span>الصافي (الإيرادات − المصروفات)</span></div>
     </div>
     ${rows.length?`<table><tr><th>التاريخ</th><th>المسار</th><th>الراكب</th><th>الكابتن</th><th>الأجرة</th><th>الدفع</th><th>حالة الدفع</th><th>عمولة المنصة</th></tr>
     ${rows.map(b=>`<tr><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td><b>${b.price_snapshot.total} د.أ</b></td><td>${b.paymentMethod==='cliq'?'كليك':'كاش'}</td><td>${paymentSettled(b)?'<span class="badge ok">مؤكد من السائق</span>':'<span class="badge warn">بانتظار التأكيد</span>'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}
@@ -7855,6 +8244,10 @@
     ${model.parcels.length?`<table><tr><th>التاريخ</th><th>المسار</th><th>المرسل</th><th>السائق</th><th>الأجرة</th><th>عمولة المنصة</th><th>الحالة</th></tr>
     ${model.parcels.map(p=>`<tr><td>${esc(p.deliveryProof ? String(p.deliveryProof.at).replace('T',' ') : '')}</td><td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(p.senderName)}</td><td>${esc(userName(p.driverId))}</td><td><b>${p.price_snapshot.total} د.أ</b></td><td>${commissionOfParcel(p)} د.أ</td><td><span class="badge ok">تم التسليم</span></td></tr>`).join('')}
     <tr><th colspan="4">المجموع (${model.parcels.length} أمانة مسلّمة)</th><th>${sum(model.parcels, p=>p.price_snapshot.total)} د.أ</th><th>${sum(model.parcels, p=>commissionOfParcel(p))} د.أ</th><th></th></tr></table>`:'<p class="muted">لا أمانات مسلّمة ضمن هذا التصفية بعد</p>'}</div>
+    <div class="card"><h2>مصروفات الفترة</h2>
+    ${model.expenses.length?`<table><tr><th>التاريخ</th><th>الفئة</th><th>المبلغ</th><th>ملاحظة</th><th>سجّلها</th></tr>
+    ${model.expenses.map(e=>`<tr><td>${esc(String(e.spent_on || '').slice(0,10))}</td><td>${esc(e.category || '')}</td><td><b>${Number(e.amount || 0).toFixed(2)} د.أ</b></td><td>${esc(e.note || '—')}</td><td>${esc(userName(e.recorded_by))}</td></tr>`).join('')}
+    <tr><th colspan="2">المجموع (${model.expenses.length} مصروف)</th><th>${model.kpis.expenses.toFixed(2)} د.أ</th><th colspan="2"></th></tr></table>`:'<p class="muted">لا مصروفات مسجلة ضمن هذا التصفية — إدارة السجل كاملة في قسم «المصروفات».</p>'}</div>
     ${byDriver.length?`<div class="card"><h2>ملخص الكباتن</h2><table><tr><th>الكابتن</th><th>رحلات مكتملة</th><th>أمانات مسلّمة</th><th>مجموع الأجور</th><th>كاش</th><th>كليك</th><th>عمولات المنصة</th><th>المستحق عليه للمنصة الآن</th></tr>
     ${byDriver.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.trips}</td><td>${r.parcels}</td><td>${r.fares} د.أ</td><td>${r.cash} د.أ</td><td>${r.cliq} د.أ</td><td>${r.comm} د.أ</td><td><b>${r.owed.toFixed(2)} د.أ</b></td></tr>`).join('')}</table>
     <p class="muted">«المستحق عليه للمنصة الآن» = عمولاته المتراكمة مطروحاً منها ما أعلن تحويله للإدارة — وهو نفس الرقم الظاهر في شاشة «مستحقات برق» عند السائق نفسه، وتُحصَّل من هناك.</p></div>`:''}`;
