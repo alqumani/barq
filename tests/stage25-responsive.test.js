@@ -176,14 +176,14 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
   assert.ok(!CSS.slice(CSS.indexOf('v62 (Stage 25'), CSS.indexOf('Stage 27 (v64)')).includes('board-filters'), 'no Stage 25 rule touches the filters');
 });
 
-test('S25-10: version stamps — v66 everywhere, no v65 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 66'), 'the footer reads v65');
-  assert.ok(SW.includes("const CACHE = 'barq-v66'"), 'the service-worker cache is barq-v66');
-  // The v65 stamps are built dynamically so this file itself carries
-  // no literal v65 stamp.
-  const oldFooter = 'الإصدار ' + '65', oldCache = 'barq-v' + '65';
+test('S25-10: version stamps — v67 everywhere, no v66 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 67'), 'the footer reads v67');
+  assert.ok(SW.includes("const CACHE = 'barq-v67'"), 'the service-worker cache is barq-v67');
+  // The v66 stamps are built dynamically so this file itself carries
+  // no literal v66 stamp.
+  const oldFooter = 'الإصدار ' + '66', oldCache = 'barq-v' + '66';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage25-responsive.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v65 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v66 stamp after the re-pin');
   }
 });

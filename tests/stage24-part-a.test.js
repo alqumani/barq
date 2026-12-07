@@ -115,14 +115,14 @@ test('S24-5: the BRK reference search — normalisation, lookup and the referenc
   assert.ok(!/A\.deleteBooking|A\.cancelBooking/.test(body), 'the reference screen is read-only — no booking actions');
 });
 
-test('S24-6: version stamps — v66 everywhere (re-pinned by Stage 29), no v65 stamp left', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 66'), 'the footer reads v65');
-  assert.ok(SW.includes("const CACHE = 'barq-v66'"), 'the service-worker cache is barq-v66');
-  // The v65 stamps are built dynamically so this file itself carries
-  // no literal v65 stamp for the Stage 28 scan to trip over.
-  const oldFooter = 'الإصدار ' + '65', oldCache = 'barq-v' + '65';
+test('S24-6: version stamps — v67 everywhere (re-pinned by Stage 30), no v66 stamp left', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 67'), 'the footer reads v67');
+  assert.ok(SW.includes("const CACHE = 'barq-v67'"), 'the service-worker cache is barq-v67');
+  // The v66 stamps are built dynamically so this file itself carries
+  // no literal v66 stamp for the Stage 28 scan to trip over.
+  const oldFooter = 'الإصدار ' + '66', oldCache = 'barq-v' + '66';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage24-part-a.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v65 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v66 stamp after the re-pin');
   }
 });

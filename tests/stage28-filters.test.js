@@ -136,15 +136,15 @@ test('S28-7: scope guard — nothing outside the filter area moved', () => {
   assert.ok(!CSS28.includes('.bqdash'), 'the admin shell is untouched by this stage');
 });
 
-test('S28-8: version stamps — v66 everywhere, no v65 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 66'), 'the footer reads v65');
-  assert.ok(SW.includes("const CACHE = 'barq-v66'"), 'the service-worker cache is barq-v66');
-  // The v65 stamps are built dynamically so this file itself carries
-  // no literal v65 stamp.
-  const oldFooter = 'الإصدار ' + '65', oldCache = 'barq-v' + '65';
+test('S28-8: version stamps — v67 everywhere, no v66 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 67'), 'the footer reads v67');
+  assert.ok(SW.includes("const CACHE = 'barq-v67'"), 'the service-worker cache is barq-v67');
+  // The v66 stamps are built dynamically so this file itself carries
+  // no literal v66 stamp.
+  const oldFooter = 'الإصدار ' + '66', oldCache = 'barq-v' + '66';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage28-filters.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v65 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v66 stamp after the re-pin');
   }
-  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v65 stamp');
+  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v66 stamp');
 });

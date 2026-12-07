@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v66) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v67) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -199,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 66'), 'footer stamp «الإصدار 66»');
-  assert.ok(sw.includes("const CACHE = 'barq-v66'"), 'service worker cache barq-v66');
+  assert.ok(index.includes('برق — الإصدار 67'), 'footer stamp «الإصدار 67»');
+  assert.ok(sw.includes("const CACHE = 'barq-v67'"), 'service worker cache barq-v67');
 });
