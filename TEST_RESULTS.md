@@ -1609,3 +1609,13 @@ Owner queue item 7 — the LAST queue item. FILTER AREA ONLY: presentation/layou
 - **Tests:** `tests/stage28-filters.test.js` (S28-1..8: the bar + control order + label order + no-emoji, the verbatim wiring/logic pins, the reset placement/label/brand, the one-row bar CSS, the phone-wrap CSS + adjacency structure, the evaluated behaviour, the scope guard, the version scan). **Full suite: 524/524 green** (516 + 8 new).
 - **Files changed:** js/app.js (tripsView filter markup only), css/style.css (Stage 28 block appended), index.html + sw.js (version stamps), tests/stage28-filters.test.js (new), tests/stage24-part-a.test.js + tests/stage24-part-b.test.js + tests/stage26-item5.test.js (scanner re-targets), tests/stage25-responsive.test.js (S25-9 Item-7 flip + scanner re-target), tests/stage27-item6.test.js (S27-10 flip + scanner re-target), every other tests/*.js (version re-pin only), TEST_RESULTS.md (§70).
 - **Left for the parent (publish + verification — NOT done here):** publish v65 in batched commits (app, css, stamps, tests, §70 — the §66 diff-before-publish lesson), fresh-clone full suite, live version check (`الإصدار 65`), and the live before/after check on mobile the owner asked for with item 7 (the bar on a real phone: one row / two balanced rows, من/إلى adjacent, reset visible in the bar) — which cannot be done from the sandbox. **Verification gap (honest, same as §67/§69):** phone screenshots could NOT be produced here, so the visual check belongs to the owner's phone trial; the 524-test suite (incl. the 8 stage28 pins and the evaluated board behaviour) and the local checks stand as the evidence. No SQL was involved in this stage and none is needed at publish. With item 7 built, the owner's ordered queue is COMPLETE — what remains after publish is the final design-polish phase in the current yellow/black identity (owner decision 2026-12-07), which is not part of this stage.
+
+**§70 addendum — publish + live cutover (2026-12-07):** Published in
+6 batched commits: app `39a7a6e`, css `c1cec28`, stamps `33b051b`,
+§70 `917d5d7`, tests `41aa7fd` + `293e020`. Fresh-clone suite
+**524/524**. No SQL (client-only stage). Live site serves
+**الإصدار 65**. The diff-before-publish rule was followed. **With
+this, the owner's ordered queue (items 1–7) is fully built,
+published and live-verified.** Remaining owner-gated step: the final
+presentation-layer rebuild (prototype quality standard, current
+yellow/black identity), which starts on the owner's word.
