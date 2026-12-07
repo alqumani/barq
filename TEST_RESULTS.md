@@ -1540,3 +1540,22 @@ Owner queue item 4 — the owner's complaint was that bookings looked tidy on a 
 - **Tests:** `tests/stage25-responsive.test.js` (S25-1..10: admin wraps incl. the payments head, the deliberately unwrapped narrow tables, bookings resp-cards + all 10 data-labels, the three breakpoints + phone/tablet rules, touch targets, overflow guards + `.twrap` gone, v61 button fix intact + block ordering + identity, board/driver cards, the Items 5/6/7 scope guard, version scan). **Full suite: 496/496 green** (486 + 10 new).
 - **Files changed:** js/app.js, css/style.css, index.html, sw.js, tests/stage25-responsive.test.js (new), tests/stage24-part-a.test.js (S24-6 re-target), tests/stage24-part-b.test.js (S24B-11 re-target), TEST_RESULTS.md (§67).
 - **Left for the parent (publish + verification — NOT done here):** publish v62 in batched commits (app, css, stamps, tests, §67 — the §66 diff-before-publish lesson), fresh-clone full suite, live version check (`الإصدار 62`), and live screenshot verification at phone (~360–390px), tablet (~768px) and laptop sizes — above all the admin bookings table as phone cards, the admin reports/driver-board/accounting tables, the published-trips board, and a driver screen — which cannot be done from the sandbox. No SQL was involved in this stage and none is needed at publish.
+
+**§67 addendum — publish + live verification (2026-12-07):** Published in
+6 batched commits: app `3fffda5`, css `29dd3a5`, stamps `ee1d8b6`,
+§67 `538edd8`, tests `6b7db5f` + `8119984`. Fresh-clone suite
+**496/496**. Live site serves **الإصدار 62** (direct fetch). Desktop
+visual check (cloud browser, 1920×1000, hard refresh): login screen
+clean — no horizontal overflow, no overlap, footer «الإصدار 62
+(تجريبي)» fully visible. **Open gap, stated honestly:** phone
+(390×844) and tablet (820×1180) screenshots could NOT be produced
+here — the cloud browser's viewport is fixed at 1920×1000 and cannot
+be resized (zoom/DevTools/window drag all ineffective), the local
+Chromium sandbox binary will not capture screenshots (mojo/renderer
+rejection, no file written), and Playwright's browser download is
+blocked in this sandbox (both default and mirror CDNs fail). The
+trips board likewise needs a signed-in session, so it was not
+screenshot-verified. The 496-test suite (incl. 10 stage25 static
+pins on breakpoints/cards/scroll containers/touch targets) and the
+desktop check stand as the evidence; the phone/tablet/board visual
+check belongs to the owner's phone trial.
