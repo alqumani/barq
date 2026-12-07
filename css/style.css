@@ -46,6 +46,14 @@ header.top .logo img{box-shadow:0 0 0 2px rgba(244,196,48,.55)}
 .logo{font-size:22px;font-weight:900;letter-spacing:.5px;font-family:"Cairo","IBM Plex Sans Arabic",sans-serif} /* v52: wordmark in Cairo Black — the heavy geometric style of the owner's reference wordmark */
 .logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}
 header.top .spacer{flex:1}
+/* Stage 24 (v60): the unified ☰ menu button in the global header — brand
+   yellow tile with a black icon (identity tokens), the same visual weight
+   as the admin header's menu button (v54). It sits directly after the
+   brand at the far right (RTL start); render() shows it only while a
+   passenger/driver is logged in. */
+.hdr-menu-btn{background:var(--brand);color:var(--ink);border-radius:12px;min-width:44px;min-height:44px;padding:10px;display:flex;align-items:center;justify-content:center}
+.hdr-menu-btn svg{width:22px;height:22px;stroke:currentColor;stroke-width:2.4;fill:none;stroke-linecap:round}
+.hdr-menu-btn:active{transform:scale(.96)}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
 button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;touch-action:manipulation;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
 button:active{transform:scale(.98)}
