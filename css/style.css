@@ -571,6 +571,87 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .rep-kpi .rep-hint{display:block;margin-top:4px;font-size:11px;color:var(--muted);font-weight:600}
 
 /* ============================================================
+   v66 (Stage 29) — FINAL DESIGN PHASE: one design system.
+   The owner ordered the presentation layer rebuilt to the
+   professional standard of his standalone prototype (13 screens
+   built on ONE design system from the first line) — in BARQ's
+   CURRENT identity only: electric yellow #F4C430, black #111111,
+   off-white #F5F5F5. The prototype's own colours never enter this
+   app; only its discipline does: one spacing scale, one radius,
+   one shadow level, one type rhythm, and the same card / button /
+   input / chip treatment on every screen of every shell.
+   Placement is deliberate: this block sits AFTER the v61 button
+   fix (whose colours it never touches) and BEFORE the Stage 25
+   responsive block, so the phone/tablet rules there keep the last
+   word at their sizes; the Stage 27 header form and the Stage 28
+   filter bar are untouched. Presentation only — no markup, no
+   logic, no behaviour change anywhere in this stage.
+   The token layer is a second :root rule (custom properties
+   resolve at use time, so one layer serves every shell). It also
+   defines --panel2 / --yellow for the first time: the Stage 23
+   assistant bubbles referenced both without ever defining them,
+   so chat bubbles rendered with no background at all — the token
+   layer repairs that by definition, in identity colours. */
+  :root{
+    --fs-xs:11.5px; --fs-sm:12.5px; --fs-md:16.5px; --fs-lg:19px; --fs-xl:22px;
+    --card-pad:16px; --btn-r:12px; --input-r:12px;
+    --shadow-lg:0 18px 44px rgba(17,17,17,.28);
+    --panel2:#ffffff; --yellow:#F4C430;
+  }
+  /* Type rhythm: one heading scale and one section-title
+     treatment for every shell (passenger, driver, admin). */
+  h2{font-size:var(--fs-lg);font-weight:800}
+  h3{font-size:15px;font-weight:800}
+  .menu-sec,.board-day,.res-group{font-size:15px;font-weight:800;color:var(--ink)}
+  /* Cards: one padding token across the card family (content
+     cards, booking cards, KPI cards, home tiles), so every card
+     in the app breathes the same way. */
+  .card,.bk-card,.kpi,.tile{padding:var(--card-pad)}
+  .login-wrap .card{box-shadow:var(--shadow-lg)}
+  /* Buttons: the ghost button joins the family weight, and every
+     interactive surface shares one visible focus ring. */
+  .btn-ghost{font-weight:600}
+  button:focus-visible,.bnav-btn:focus-visible,.tile:focus-visible,.menu-row:focus-visible,.fchip:focus-visible,.tabs button:focus-visible{outline:3px solid rgba(244,196,48,.6);outline-offset:2px}
+  /* Inputs: the prototype's 1.5px field border and the shared
+     input radius, on every form in every shell. */
+  input,select,textarea{border-width:1.5px;border-radius:var(--input-r)}
+  /* Chips, badges, notices: one text weight, so status text
+     reads the same in lists, cards and tables. */
+  .badge{font-weight:700}
+  .notice{font-weight:600}
+  /* Tabs join the pill family (filter chips, segmented switch). */
+  .tabs button{border-radius:999px;padding:8px 18px}
+  /* Bottom nav: labels at the family weight. */
+  .bnav-lb{font-weight:700}
+  /* Menu rows: the prototype's icon tile — a tinted rounded tile
+     behind every menu icon, in the identity tint. */
+  .menu-ic{background:var(--brand-tint);border:1px solid var(--brand-tint-line);border-radius:11px;width:40px;height:40px}
+  /* Service tiles: the service's ONE icon (Stage 27) sits in the
+     same tinted tile, so the home grid reads as one component. */
+  .tile-visual{background:var(--brand-tint);border:1px solid var(--brand-tint-line);border-radius:14px;width:54px;height:54px;display:flex;align-items:center;justify-content:center;font-size:30px;line-height:1}
+  /* Sheets: the bottom sheet takes the large radius the
+     confirmation sheet already uses; its head joins the scale. */
+  .sheet{border-radius:24px 24px 0 0}
+  .sheet-head{font-weight:800}
+  /* Seat map: seat cells take the shared button radius. */
+  .seat{border-radius:var(--btn-r)}
+  /* Assistant chat: bubbles take the card radius (their colours
+     now resolve through the token layer above). */
+  .as-bubble{border-radius:var(--radius)}
+  /* Admin shell: the same card padding, the same radius token
+     and literally the same shadow level as the passenger/driver
+     shells. The shell's dark theme keeps its own shadow — its
+     rules are more specific and still win there. */
+  .bqdash{--shadow:var(--shadow-sm)}
+  .bqdash .kpi,.bqdash .panel{padding:var(--card-pad);border-radius:var(--radius)}
+  .bqdash .pagehead h1,.bqdash .panel h2{font-weight:800}
+  /* Motion: the app's fade-slide entrances respect a
+     reduced-motion preference, as the admin shell already did. */
+  @media (prefers-reduced-motion:reduce){
+    #app .card,#app .hero,.chat-msg,.sheet{animation:none}
+  }
+
+/* ============================================================
    v62 (Stage 25, owner queue item 4) — responsive design.
    The owner's complaint: bookings looked tidy on a large screen
    but unformatted/inconsistent on his phone. Audit findings:
