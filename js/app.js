@@ -6524,13 +6524,13 @@
     for (const t of list){ const d = String(t.datetime).slice(0, 10); if (!days.length || days[days.length - 1].day !== d) days.push({ day: d, trips: [] }); days[days.length - 1].trips.push(t); }
     const centerOpts = sel => `<option value="">كل المراكز</option>` + state.centers.filter(c => c.active).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
     return `<div class="card"><h2> لوحة الرحلات ${list.length ? `<span class="badge ok">${list.length} ${list.length === 1 ? 'رحلة' : 'رحلات'}</span>` : ''}</h2>
-    <div class="grid g2 board-filters">
-    <div><label>من</label><select id="bd-from" onchange="A.boardSet('fromId', this.value)">${centerOpts(f.fromId)}</select></div>
-    <div><label>إلى</label><select id="bd-to" onchange="A.boardSet('toId', this.value)">${centerOpts(f.toId)}</select></div>
-    <div><label>التاريخ</label><input id="bd-date" type="date" value="${esc(f.date || '')}" onchange="A.boardSet('date', this.value)"></div>
-    <div><label>عدد المقاعد</label><select id="bd-seats" onchange="A.boardSet('seats', this.value)">${Array.from({ length: seatCap() }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === (parseInt(f.seats, 10) || 1) ? 'selected' : ''}>${n} ${n === 1 ? 'مقعد' : 'مقاعد'}</option>`).join('')}</select></div>
+    <div class="board-filters">
+    <div class="bf-field"><label>من</label><select id="bd-from" onchange="A.boardSet('fromId', this.value)">${centerOpts(f.fromId)}</select></div>
+    <div class="bf-field"><label>إلى</label><select id="bd-to" onchange="A.boardSet('toId', this.value)">${centerOpts(f.toId)}</select></div>
+    <div class="bf-field"><label>التاريخ</label><input id="bd-date" type="date" value="${esc(f.date || '')}" onchange="A.boardSet('date', this.value)"></div>
+    <div class="bf-field"><label>عدد المقاعد</label><select id="bd-seats" onchange="A.boardSet('seats', this.value)">${Array.from({ length: seatCap() }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === (parseInt(f.seats, 10) || 1) ? 'selected' : ''}>${n} ${n === 1 ? 'مقعد' : 'مقاعد'}</option>`).join('')}</select></div>
+    <button type="button" class="btn bf-reset" onclick="A.boardReset()">إعادة تعيين الفلاتر</button>
     </div>
-    <p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.boardReset()">↺ إعادة تعيين الفلاتر</button></p>
     ${list.length ? days.map(g => `<h3 class="board-day">${esc(boardDayLabel(g.day))}</h3>${g.trips.map(t => boardCardHtml(u, t)).join('')}`).join('')
       : emptyStateHtml('bus', 'لا رحلات منشورة مطابقة — جرّب تعديل الفلاتر أو تصفح كل الرحلات', 'عرض كل الرحلات', "A.boardReset()")}
     </div>
