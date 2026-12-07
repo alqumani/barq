@@ -193,14 +193,14 @@ test('S24B-10: the expenses client — lazy load, the screen, RPC-only writes, r
   assert.ok(fnBody('adminReports').includes('الصافي (إيراد المنصة − المصروفات)'), 'the reports tab shows the net card');
 });
 
-test('S24B-11: version stamps — v63 everywhere, no v63 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v62');
-  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
-  // The v63 stamps are built dynamically so this file itself carries
-  // no literal v61 stamp.
-  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
+test('S24B-11: version stamps — v65 everywhere, no v64 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 65'), 'the footer reads v65');
+  assert.ok(SW.includes("const CACHE = 'barq-v65'"), 'the service-worker cache is barq-v65');
+  // The v64 stamps are built dynamically so this file itself carries
+  // no literal v64 stamp.
+  const oldFooter = 'الإصدار ' + '64', oldCache = 'barq-v' + '64';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage24-part-b.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v64 stamp after the re-pin');
   }
 });

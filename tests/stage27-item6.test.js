@@ -145,20 +145,23 @@ test('S27-8: identity and structure untouched — yellow/black/off-white, black 
   assert.ok(APP_JS.includes('تسجيل الخروج') && APP_JS.includes('A.logout()'), 'logout wiring untouched');
 });
 
-test('S27-9: version stamps — v64 everywhere, no v63 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v64');
-  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
-  // The v63 stamps are built dynamically so this file itself carries
-  // no literal v63 stamp.
-  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
+test('S27-9: version stamps — v65 everywhere, no v64 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 65'), 'the footer reads v65');
+  assert.ok(SW.includes("const CACHE = 'barq-v65'"), 'the service-worker cache is barq-v65');
+  // The v64 stamps are built dynamically so this file itself carries
+  // no literal v64 stamp.
+  const oldFooter = 'الإصدار ' + '64', oldCache = 'barq-v' + '64';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage27-item6.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v64 stamp after the re-pin');
   }
-  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v63 stamp');
+  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v64 stamp');
 });
 
-test('S27-10: scope guard — Item 7 (board filters) is untouched by this stage', () => {
-  assert.ok(APP_JS.includes('board-filters'), 'board filters markup is untouched');
-  assert.ok(!CSS.slice(CSS.indexOf('Stage 27 (v64) — owner queue item 6')).includes('board-filters'), 'no Stage 27 rule touches the filters');
+test('S27-10: scope guard — Item 7 (board filters) was untouched by THIS stage; Stage 28 has since done it', () => {
+  assert.ok(APP_JS.includes('board-filters'), 'the board filter bar exists (item 7)');
+  // The Stage 27 block, bounded by the Stage 28 marker (the raw slice
+  // runs to the end of the file and now includes the Stage 28 block).
+  assert.ok(!CSS.slice(CSS.indexOf('Stage 27 (v64) — owner queue item 6'), CSS.indexOf('Stage 28 (v65)')).includes('board-filters'), 'no Stage 27 rule touches the filters');
+  assert.ok(APP_JS.includes('bf-reset'), 'Stage 28 moved the reset into the filter bar (item 7)');
 });

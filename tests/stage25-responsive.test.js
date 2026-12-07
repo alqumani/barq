@@ -166,19 +166,24 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
   assert.ok(!APP_JS.includes('<b>BARQ</b>'), 'Stage 27 removed BARQ from the admin header too (item 6a)');
   assert.ok(INDEX.includes('<span style="color:#F4C430">برق</span>'), 'برق stays gold #F4C430 in the header');
   assert.ok(!CSS.includes('header.top .logo img{box-shadow'), 'Stage 27 removed the yellow ring around the header logo');
-  // Item 7: board filters markup exists and no Stage 25 rule touches it.
-  assert.ok(APP_JS.includes('board-filters'), 'board filters markup is untouched');
-  assert.ok(!CSS25.includes('board-filters'), 'no Stage 25 rule touches the filters');
+  // Item 7: Stage 28 (v65) has since DONE item 7, so the guard now pins
+  // the new state: the four filters live in the .board-filters bar with
+  // the reset inside it (full pins in stage28-filters.test.js). The
+  // Stage 25 block itself — bounded here by the Stage 27 marker, since
+  // CSS25 runs to the end of the file — still carries no filter rule.
+  assert.ok(APP_JS.includes('board-filters'), 'the board filter bar exists (item 7)');
+  assert.ok(APP_JS.includes('bf-reset'), 'Stage 28 moved the reset into the filter bar (item 7)');
+  assert.ok(!CSS.slice(CSS.indexOf('v62 (Stage 25'), CSS.indexOf('Stage 27 (v64)')).includes('board-filters'), 'no Stage 25 rule touches the filters');
 });
 
-test('S25-10: version stamps — v63 everywhere, no v63 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v62');
-  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
-  // The v63 stamps are built dynamically so this file itself carries
-  // no literal v61 stamp.
-  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
+test('S25-10: version stamps — v65 everywhere, no v64 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 65'), 'the footer reads v65');
+  assert.ok(SW.includes("const CACHE = 'barq-v65'"), 'the service-worker cache is barq-v65');
+  // The v64 stamps are built dynamically so this file itself carries
+  // no literal v64 stamp.
+  const oldFooter = 'الإصدار ' + '64', oldCache = 'barq-v' + '64';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage25-responsive.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v64 stamp after the re-pin');
   }
 });

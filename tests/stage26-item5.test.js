@@ -152,15 +152,15 @@ test('S26-9: logout lives only in the menu — the header keeps the name chip on
   assert.ok(APP_JS.includes('logout(){'), 'the logout action itself is untouched');
 });
 
-test('S26-10: version stamps — v63 everywhere, no v63 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v63');
-  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
-  // The v63 stamps are built dynamically so this file itself carries
-  // no literal v62 stamp.
-  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
+test('S26-10: version stamps — v65 everywhere, no v64 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 65'), 'the footer reads v65');
+  assert.ok(SW.includes("const CACHE = 'barq-v65'"), 'the service-worker cache is barq-v65');
+  // The v64 stamps are built dynamically so this file itself carries
+  // no literal v64 stamp.
+  const oldFooter = 'الإصدار ' + '64', oldCache = 'barq-v' + '64';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage26-item5.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v64 stamp after the re-pin');
   }
-  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v62 stamp');
+  assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v64 stamp');
 });
