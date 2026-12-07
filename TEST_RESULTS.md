@@ -1569,3 +1569,14 @@ Owner queue item 5: (أ) Asia/Amman everywhere, (ب) points — delete the rule 
 - **Tests:** `tests/stage26-item5.test.js` (S26-1..10: tzNaive on fixed UTC instants incl. the day-rollover window and the no-DST summer case; nowISO == tzNaive(now) + the Amman-day pin for chatDateStr under TZ=UTC; every converter pin + proofNaive evaluated; the Amman pins for the admin header date / report stamp / subscription mirror; the sentence deletion + replacement line; the client award paths; the server award pins + settings defaults 10/1; the s1 package pins — verbatim guards, insert ordering, wording, grants, monolith/contract; the logout placement — header chip-only, both menu rows, drawer footer; the version scan). **Full suite: 506/506 green** (496 + 10 new).
 - **Files changed:** js/app.js, index.html, sw.js, backend/stage26/sections/s1-welcome-notification.sql (new), backend/stage26/stage26-item5.sql (new), backend/stage26/CONTRACT.md (new), tests/stage26-item5.test.js (new), tests/stage17-dashboard.test.js (D6 re-pin), tests/stage25-responsive.test.js (S25-9 flip + scanner re-target + header note), tests/stage24-part-a.test.js + tests/stage24-part-b.test.js (scanner re-targets), every other tests/*.js (version re-pin only), TEST_RESULTS.md (§68).
 - **Left for the parent (publish + verification — NOT done here):** publish v63 in batched commits (app, stamps, backend/stage26, tests, §68 — the §66 diff-before-publish lesson), apply s1 ONCE in the Supabase SQL Editor, fresh-clone full suite, live version check (`الإصدار 63`), and the read-only + behavioural verification from the stage26 CONTRACT (function body carries the notification insert; a fresh registration lands balance 10 + one welcome points_log row + one welcome notification; a completed trip adds exactly +1).
+
+**§68 addendum — publish + live cutover (2026-12-07):** Published in 7
+batched commits: app `2544335`, stamps `dcb6dcb`, backend `e3b2136` +
+s1 `2fd5144`, §68 `db95f5f`, tests `b9e7763` + `2e1126a`. Fresh-clone
+suite **506/506**. s1 applied live (SQL Editor «Success. No rows
+returned»); read-only verification: `award_points` exists and its
+live definition contains the welcome-notification insert
+(`has_welcome_notification: true`). Live site serves **الإصدار 63**.
+The diff-before-publish rule was followed (local tree vs fresh clone
+— the publish list matched the changed-files list, plus the new
+backend/stage26 folder).
