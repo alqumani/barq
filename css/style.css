@@ -656,3 +656,25 @@ body.bq-admin-mode > main{max-width:none;padding:0}
    keeps its marker as the app's own stroke SVG icon instead of an emoji
    (the seat cell is 46px, the .ic is 22px — centred by the line box). */
 .seat .ic{vertical-align:-5px}
+
+/* ===== Stage 28 (v65) — owner queue item 7: the board filter bar =====
+   Royal Jordanian flight-search style: the four board filters
+   (من / إلى / التاريخ / عدد المقاعد) sit in ONE bar on one row, with
+   the «إعادة تعيين الفلاتر» button inside the same bar. Presentation
+   only — the controls keep their ids, bindings and values, and the
+   filtering logic is untouched. On narrow phones the bar wraps to
+   two balanced rows of fields: من and إلى are the first two fields
+   with an equal flex basis, so they always share the first row, and
+   the reset spans the bar beneath them. The fields never stack into
+   a full vertical column (the old .g2 auto-fit grid did exactly that
+   under 240px per field). These rules come after the v25/v42
+   .board-filters rules, so they win on equal specificity. */
+.board-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:12px;margin-bottom:var(--sp-3)}
+.board-filters .bf-field{flex:1 1 150px;min-width:0}
+.board-filters label{display:flex;align-items:center;gap:6px;margin:0 0 6px;color:var(--text);font-size:13px;font-weight:700}
+.board-filters select,.board-filters input{width:100%;min-height:44px}
+.board-filters .bf-reset{flex:0 0 auto;min-height:44px;white-space:nowrap}
+@media (max-width:640px){
+  .board-filters .bf-field{flex:1 1 44%}
+  .board-filters .bf-reset{flex:1 1 100%}
+}
