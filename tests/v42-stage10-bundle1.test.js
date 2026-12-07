@@ -2182,8 +2182,8 @@ test('P13: splash (1.9) — a brief overlay rides the first paint', async () => 
 });
 
 test('P14: version pins — v41 everywhere; pre-cutover degradation stays graceful', async () => {
-  assert.ok(idxSrc.includes('الإصدار 65'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v65'"), 'the service worker cache is barq-v65');
+  assert.ok(idxSrc.includes('الإصدار 66'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v66'"), 'the service worker cache is barq-v66');
   assert.ok(configSrc.includes('STAGE 9 (v41'), 'config.js documents Stage 9');
   assert.ok(appJsSrc.includes('bookings_pool'), 'the client reads the pool view');
   assert.ok(appJsSrc.includes('run_phase1_maintenance'), 'the client triggers the maintenance pass');
@@ -2220,8 +2220,8 @@ test('Q1: package — stage10 section, root composition, contract, and the load-
     'function findTicketBooking', 'driver_mark_no_show', "BARQ_QR"])
     assert.ok(appJsSrc.includes(pin), 'app.js carries: ' + pin);
   assert.ok(indexSrc.includes('js/qr.js') && indexSrc.includes('js/vendor/jsQR.js'), 'index.html loads the QR encoder + the vendored decoder');
-  assert.ok(indexSrc.includes('الإصدار 65'), 'the footer reads version 42');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v65'"), 'the service worker cache is barq-v65');
+  assert.ok(indexSrc.includes('الإصدار 66'), 'the footer reads version 42');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v66'"), 'the service worker cache is barq-v66');
   assert.ok(swSrc.includes("'./js/qr.js'") && swSrc.includes("'./js/vendor/jsQR.js'"), 'the SW precaches both QR assets');
   assert.ok(configSrc.includes('STAGE 10 (v42'), 'config.js carries the Stage 10 header');
 });
