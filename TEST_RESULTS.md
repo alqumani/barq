@@ -1631,3 +1631,14 @@ The last owner-gated step, started on his word («ابدأ مرحلة التصم
 - **Tests:** `tests/stage29-design.test.js` (S29-1..7: the token layer + the --panel2/--yellow repair, the prototype-colour ban + identity presence + emoji-diet guard on the block, component unification, the translated prototype patterns + admin alignment + dark-shadow survival + reduced motion, placement + the Stage 24/25/27/28 anchors, the CSS-only scope guard with byte-identical behaviour wiring, the version scan). **Full suite: 531/531 green** (524 + 7 new). Local HTTP serve: index/css/js/sw/manifest all 200, footer reads «الإصدار 66».
 - **Files changed:** css/style.css (the Stage 29 token layer + unification block), index.html + sw.js (version stamps), tests/stage29-design.test.js (new), tests/stage24-part-a.test.js + tests/stage24-part-b.test.js + tests/stage25-responsive.test.js + tests/stage26-item5.test.js + tests/stage27-item6.test.js + tests/stage28-filters.test.js (scanner re-targets), every other tests/*.js (version re-pin only), TEST_RESULTS.md (§71). **js/app.js is NOT changed by this stage.**
 - **Left for the parent (publish + verification — NOT done here):** publish v66 in batched commits (css, stamps, tests, §71 — the §66 diff-before-publish lesson), fresh-clone full suite, live version check (`الإصدار 66`). No SQL was involved in this stage and none is needed at publish. **Verification gap (honest, same as §67/§69/§70):** phone/tablet screenshots could NOT be produced from the sandbox, so the visual check of the new design — above all the home tiles in their tinted icon tiles, the menu icon tiles, the unified cards, and the assistant bubbles with their backgrounds restored — belongs to the owner's phone trial; the 531-test suite (incl. the 7 stage29 pins) and the local-serve check stand as the evidence. Live site verified still serving **الإصدار 65** (read-only state at build time) — untouched by this build.
+
+**§71 addendum — publish + live cutover (2026-12-07):** Published in
+6 commits: css `7f87c42`, stamps `d0128ad`, §71 `13c6a07`, tests
+`c6e0ea6` + `2754d40` (upload A split by a GitHub web-upload failure
+on the combined commit — same message, all 12 files landed) +
+`1084a25`. Fresh-clone suite **531/531**. No SQL, no JS change
+(app.js byte-identical to v65). Live site serves **الإصدار 66**.
+The diff-before-publish rule was followed. **With this, the ordered
+queue (items 1–7) AND the owner-ordered final design phase are both
+complete and live.** BARQ remains in closed internal testing; launch
+is the owner's decision after his phone trial.
