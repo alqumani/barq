@@ -540,3 +540,31 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .as-bubble.me{background:var(--yellow);color:#111;border-color:var(--yellow);font-weight:600}
 .as-compose{display:flex;gap:8px}
 .as-compose input{flex:1}
+
+/* ============================================================
+   v61 (Stage 24 Part B) — admin action-button visibility sweep.
+   Root cause of the invisible buttons: the admin shell (.bqdash)
+   redefines --brand to #111111 for its dark sidebar, so every
+   .btn/.btn-accent/.btn-cyan inside the shell — including the
+   «إجراء» column of driver approvals and the revenue report's
+   طباعة / Excel buttons — rendered black on black; and the shell's
+   `.bqdash button{padding:0}` reset (specificity 0,1,1) also beat
+   .btn-sm (0,1,0), leaving button text unpadded. These rules are
+   scoped to the shell and restore the brand contract for every
+   action button at once: electric yellow #F4C430 with black text
+   for primary actions, green/red for confirm/danger, ghost for
+   neutral — with padding, weight and contrast on every screen
+   size. The passenger/driver shells are untouched. */
+.bqdash .btn,.bqdash .btn-accent,.bqdash .btn-cyan{background:#F4C430;color:#111111;border:1px solid #D9A91F;font-weight:700;padding:10px 18px}
+.bqdash .btn:hover,.bqdash .btn-accent:hover,.bqdash .btn-cyan:hover{background:#D9A91F}
+.bqdash .btn-sm{padding:8px 14px;min-height:40px;font-size:13px;border-radius:10px}
+.bqdash .btn-ok{background:#12805c;color:#fff;border:1px solid #12805c;font-weight:700}
+.bqdash .btn-ok:hover{background:#0d6649}
+.bqdash .btn-bad{background:#cf3f57;color:#fff;border:1px solid #cf3f57;font-weight:700}
+.bqdash .btn-bad:hover{background:#a82f45}
+.bqdash .btn-ghost{background:var(--surface);color:var(--ink);border:1px solid var(--line);font-weight:600}
+.bqdash td .btn-sm{white-space:nowrap}
+/* v61: tappable «التقارير» KPI cards (reports drill-down) */
+.rep-kpi{cursor:pointer}
+.rep-kpi:hover{border-color:#D9A91F}
+.rep-kpi .rep-hint{display:block;margin-top:4px;font-size:11px;color:var(--muted);font-weight:600}
