@@ -277,7 +277,7 @@ footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 .loc-lb{font-weight:800;color:var(--ink);min-width:52px}
 .loc-val{flex:1;font-weight:600}
 .stepper{display:inline-flex;align-items:center;gap:14px}
-.step-btn{width:40px;height:40px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:20px;font-weight:800;line-height:1;display:flex;align-items:center;justify-content:center}
+.step-btn{width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:#fff;color:var(--ink);font-size:20px;font-weight:800;line-height:1;display:flex;align-items:center;justify-content:center}
 .step-btn:disabled{opacity:.35}
 .step-val{font-size:17px;min-width:22px;text-align:center}
 .book-search{width:100%}
@@ -568,3 +568,83 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .rep-kpi{cursor:pointer}
 .rep-kpi:hover{border-color:#D9A91F}
 .rep-kpi .rep-hint{display:block;margin-top:4px;font-size:11px;color:var(--muted);font-weight:600}
+
+/* ============================================================
+   v62 (Stage 25, owner queue item 4) — responsive design.
+   The owner's complaint: bookings looked tidy on a large screen
+   but unformatted/inconsistent on his phone. Audit findings:
+   (a) every ADMIN table was a bare <table> inside .card — 26 of
+   them (bookings 10 cols, trips/parcels 8, users/approvals/
+   commissions/subs/payments/reports 5–8) overflowed the 360px
+   viewport and relied on the body's overflow-x clip, which cut
+   content off instead of scrolling it; only the DRIVER tables had
+   the v31 .tbl-wrap scroll container, and one driver table even
+   used a stray .twrap class that has no CSS at all (renamed to
+   .tbl-wrap in app.js). (b) No phone card layout anywhere — the
+   bookings table is now real cards on phones (see resp-cards).
+   (c) Touch targets under 44px: .btn-sm (38px), .fchip (38px),
+   .chat-chip (42px), .switch buttons (40px), .step-btn (40px).
+   (d) Admin KPI numbers (30px) and page titles (26px) crowded
+   the 2-column phone grid. (e) .bqdash .quick actions wrapped
+   raggedly on phones.
+   What this block does NOT touch (later queue items): logout
+   placement, header/logo, the points sentence, board filters.
+   Breakpoints: phone ≤640px (narrow ≤480px), tablet 481–900px,
+   laptop >900px (the default full layout; the admin bottom nav
+   already hides at ≥960px). The v61 button-visibility fix above
+   is untouched and this block sits AFTER it, so the phone
+   .btn-sm 44px rule wins over its 40px without touching colours. */
+@media (max-width:640px){
+  .card{padding:16px}
+  .bqdash .card{padding:14px}
+  .bqdash th,.bqdash td{padding:8px 6px}
+  .bqdash table{font-size:12.5px}
+  .bqdash .pagehead{padding-top:16px}
+  .bqdash .pagehead h1{font-size:22px}
+  /* Quick actions: two neat columns instead of a ragged wrap. */
+  .bqdash .quick button{flex:1 1 calc(50% - 4px)}
+  /* Touch targets: every small button/chip reaches 44px on phones. */
+  .btn-sm{min-height:44px}
+  .bqdash .btn-sm{min-height:44px}
+  .fchip,.chat-chip{min-height:44px}
+  .switch button{min-height:44px}
+  /* Admin bookings as phone cards: each row becomes a labelled card
+     (the header row hides; every cell carries its column name via
+     data-label, added in bookingRows in app.js). The table stays a
+     scrollable table from 641px up — the .tbl-wrap min-width is
+     lifted only in card mode. */
+  .bqdash .tbl-wrap>table.resp-cards{min-width:0}
+  .bqdash table.resp-cards{background:transparent;border:0}
+  .bqdash table.resp-cards tr:first-child{display:none}
+  .bqdash table.resp-cards tr{display:block;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:4px 14px;margin-bottom:12px;box-shadow:var(--shadow-sm)}
+  .bqdash table.resp-cards td{display:block;border-bottom:1px solid var(--line);padding:9px 0;text-align:right}
+  .bqdash table.resp-cards td:last-child{border-bottom:0}
+  .bqdash table.resp-cards td::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:2px}
+  .bqdash table.resp-cards td.row{display:flex;flex-direction:column;align-items:stretch;gap:8px}
+  .bqdash table.resp-cards td.row .btn-sm{width:100%}
+}
+@media (max-width:480px){
+  .bqdash .kpi{padding:12px}
+  .bqdash .kpi .val{font-size:26px}
+  .bqdash .top .wrap{height:56px}
+  .hero{padding:18px 16px}
+  .hero-greet{font-size:20px}
+  .hero-search{min-height:52px;padding:6px 8px 6px 16px}
+  .tile{padding:14px 12px}
+  .bk-card{padding:14px}
+  .board-time{font-size:19px}
+}
+@media (max-width:400px){
+  .steps li{font-size:10.5px}
+}
+@media (min-width:481px) and (max-width:900px){
+  /* Tablet: the intermediate layout — roomier cards and titles than
+     the phone, quick actions three across, admin tables still in
+     their .tbl-wrap scroll containers (they only just fit at this
+     width); the KPI grid keeps its existing 2-col → 4-col switch
+     at 640px (pinned by the Stage 17 D8 test). */
+  .bqdash .card{padding:18px}
+  .bqdash .pagehead h1{font-size:28px}
+  .bqdash .quick button{flex:1 1 calc(33.333% - 6px)}
+  .bqdash th,.bqdash td{padding:9px 7px}
+}
