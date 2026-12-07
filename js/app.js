@@ -170,6 +170,11 @@
       const r = Array.isArray(res) ? res[0] : res;
       if (r && typeof r.balance === 'number') u.pointsBalance = r.balance;
       REF.identity._promise = null; loadIdentityData();
+      /* v63 (Stage 26): a welcome award now also writes the welcome
+         NOTIFICATION server-side (stage26 s1) — pull the notifications
+         in right away so the new member sees it without waiting for
+         the next poll. */
+      REF.notifs._promise = null; loadNotifications();
       try { render(); } catch(e){}
     }).catch(()=>{});
   }
@@ -551,7 +556,7 @@
       REF.identity.vehicles = {}; (vehicles||[]).forEach(r => { REF.identity.vehicles[r.id] = r; });
       REF.identity.documents = {}; (documents||[]).forEach(r => { (REF.identity.documents[r.driver_id] = REF.identity.documents[r.driver_id] || []).push(r); });
       REF.identity.subscriptions = {}; (subs||[]).forEach(r => { REF.identity.subscriptions[r.driver_id] = r; });
-      REF.identity.pointsLog = (points||[]).map(r => ({ id:r.id, userId:(REF.identity.byTableId[r.user_id]||{}).app_user_id || null, delta:r.delta, reason:r.reason, refType:r.ref_type, refId:r.ref_id, at:r.created_at }));
+      REF.identity.pointsLog = (points||[]).map(r => ({ id:r.id, userId:(REF.identity.byTableId[r.user_id]||{}).app_user_id || null, delta:r.delta, reason:r.reason, refType:r.ref_type, refId:r.ref_id, at:tzNaive(r.created_at) })); // v63: was raw created_at — the points history showed UTC
       REF.identity.publicIdentity = pub || [];
       REF.identity.authProfiles = authProfiles || [];
       REF.identity.byAuthId = {}; (authProfiles || []).forEach(p => { if (p.id) REF.identity.byAuthId[p.id] = p; });
@@ -756,6 +761,19 @@
   function tmLoaded(){ return !!(REF.tripsMoney && REF.tripsMoney.loaded); }
   function tmUserAppId(tableUuid){ if (!tableUuid) return null; const row = (REF.identity && REF.identity.loaded) ? REF.identity.byTableId[tableUuid] : null; return row ? row.app_user_id : null; }
   function isServerPayment(p){ return !!p && (!!p.tableAppId || /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(p.id||''))); }
+  /* v63 (Stage 26, owner queue item 5أ): THE one Asia/Amman parts
+     source. Every wall-clock the app shows or compares is an Amman
+     wall-clock: the server contract already reads naive strings as
+     Asia/Amman (Stage 4 s1b), and tzNaive converts server instants
+     into that shape at load. ammanParts is the single Intl call site
+     behind tzNaive / chatDateStr / nowISO / the report stamp, so the
+     timezone is pinned in exactly one place — a device outside Jordan
+     can no longer shift a displayed time or a day boundary. */
+  function ammanParts(d){
+    const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Amman', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).formatToParts(d);
+    const g = k => { const f = parts.find(x=>x.type===k); return f ? f.value : ''; };
+    return { y:g('year'), mo:g('month'), d:g('day'), h:g('hour'), mi:g('minute') };
+  }
   /* timestamptz (ISO, UTC/Z or offset) -> the blob's naive Asia/Amman
      'YYYY-MM-DDTHH:MM' wall-clock shape. */
   function tzNaive(iso){
@@ -763,10 +781,19 @@
     const d = new Date(iso);
     if (isNaN(d.getTime())) return iso;
     try {
-      const parts = new Intl.DateTimeFormat('en-CA', { timeZone:'Asia/Amman', year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', hourCycle:'h23' }).formatToParts(d);
-      const g = k => { const f = parts.find(x=>x.type===k); return f ? f.value : ''; };
-      return g('year')+'-'+g('month')+'-'+g('day')+'T'+g('hour')+':'+g('minute');
+      const p = ammanParts(d);
+      return p.y+'-'+p.mo+'-'+p.d+'T'+p.h+':'+p.mi;
     } catch(e){ return String(iso).slice(0,16); }
+  }
+  /* v63 (Stage 26): a parcel proof jsonb ({code_ok, at}) — its `at` is
+     a server-stamped instant; carry it in the same Amman-naive shape
+     as every other timestamp the client holds, so the parcel screens
+     and the revenue report never show a UTC proof time. */
+  function proofNaive(proof){
+    if (!proof || typeof proof !== 'object') return proof || null;
+    const out = Object.assign({}, proof);
+    if (out.at) out.at = tzNaive(out.at);
+    return out;
   }
   /* One Stage 4 RPC round-trip. handlers: { ok(res), reject(err), fallback() }.
      A server rejection (400/403/409/422) changes NOTHING locally — the
@@ -867,7 +894,7 @@
          trip driver's bookings only, per RLS). */
       boardIdx:row.board_idx!=null?row.board_idx:null, alightIdx:row.alight_idx!=null?row.alight_idx:null,
       seatNumbers:(REF.tripsMoney && REF.tripsMoney.seatNosByBooking && row.id && REF.tripsMoney.seatNosByBooking[row.id]) || [],
-      paymentPassengerMarkedAt:row.payment_passenger_marked_at||null, paymentDriverConfirmedAt:row.payment_driver_confirmed_at||null }; hideClientKey(o, row.client_key); return o;
+      paymentPassengerMarkedAt:tzNaive(row.payment_passenger_marked_at), paymentDriverConfirmedAt:tzNaive(row.payment_driver_confirmed_at) }; hideClientKey(o, row.client_key); return o; // v63: the payment-handshake stamps join the Amman-naive shape (were raw timestamptz)
   }
   function tmRowToParcel(row){
     /* v39 (Stage 7, audit H1): both proof codes come ONLY from the
@@ -891,9 +918,9 @@
          the real values, as before. */
       recipientName:row.recipient_name||null, recipientPhone:row.recipient_phone||null, status:row.status,
       deliveryCode: codes ? (codes.delivery_code||null) : null, proofCode: codes ? (codes.pickup_code||null) : null,
-      pickupProof:row.pickup_proof||null, deliveryProof:row.delivery_proof||null,
+      pickupProof:proofNaive(row.pickup_proof), deliveryProof:proofNaive(row.delivery_proof), // v63: proof «at» instants become Amman-naive
       price_snapshot:row.price_snapshot||null, senderName:row.sender_name||null,
-      rejectReason:row.reject_reason||null, rejectedBy:row.rejected_by||null, rejectedAt:row.rejected_at||null,
+      rejectReason:row.reject_reason||null, rejectedBy:row.rejected_by||null, rejectedAt:tzNaive(row.rejected_at),
       photoName:row.photo_name||'' }; hideClientKey(o, row.client_key); return o;
   }
   function tmRowToCommission(row){
@@ -901,7 +928,7 @@
     const refId = refAppId ? (row.booking_id ? tmBlobBookingId(refAppId) : tmBlobParcelId(refAppId)) : null;
     return { id:row.app_id, tableId:row.id, tableAppId:row.app_id, refCode:row.ref_code||null, kind:row.kind,
       refId, driverId:tmUserAppId(row.driver_id), amount:Number(row.amount)||0, status:row.status||'owed',
-      collection:row.collection||null, driverName:row.driver_name||null, at:row.created_at||null };
+      collection:row.collection||null, driverName:row.driver_name||null, at:tzNaive(row.created_at) }; // v63: was raw — the commissions tables showed the full UTC ISO string
   }
   function tmRowToPayment(row){
     let refId = row.ref_id || null;
@@ -915,9 +942,9 @@
     }
     return { id:row.app_id, tableId:row.id, tableAppId:row.app_id, refCode:row.ref_code||null, kind:row.kind,
       refId, amount:Number(row.amount)||0, method:row.method, status:row.status, direction:row.direction,
-      providerRef:row.provider_ref||null, at:row.created_at||null,
-      confirmedAt:row.confirmed_at||null, confirmedBy:tmUserAppId(row.confirmed_by)||row.confirmed_by||null,
-      rejectedAt:row.rejected_at||null, rejectedBy:tmUserAppId(row.rejected_by)||row.rejected_by||null };
+      providerRef:row.provider_ref||null, at:tzNaive(row.created_at),
+      confirmedAt:tzNaive(row.confirmed_at), confirmedBy:tmUserAppId(row.confirmed_by)||row.confirmed_by||null,
+      rejectedAt:tzNaive(row.rejected_at), rejectedBy:tmUserAppId(row.rejected_by)||row.rejected_by||null }; // v63: payment stamps were raw timestamptz (UTC on screen)
   }
   /* Merge the loaded table rows over the blob records, in memory only.
      Order matters: trips -> bookings -> parcels -> commissions -> payments,
@@ -1238,7 +1265,7 @@
       text:row.text||'', status:row.status||'open', urgent:!!row.urgent,
       category:row.category||null, refType:row.ref_type||null, refId:row.ref_id||null,
       resolvedBy:row.resolved_by ? tmUserAppId(row.resolved_by) : null,
-      resolvedAt:row.resolved_at||null, resolutionNote:row.resolution_note||null,
+      resolvedAt:tzNaive(row.resolved_at), resolutionNote:row.resolution_note||null,
       at:tzNaive(row.created_at) }; hideClientKey(o, row.client_key); return o;
   }
   function applyComplaintsOverlay(){
@@ -1327,7 +1354,9 @@
     REF.auditRows._promise = sbRpc('admin_list_audit', { p_limit: limit||50, p_offset: offset||0, p_entity: entity||null })
       .then(rows => {
         if (!Array.isArray(rows)) throw new Error('audit empty');
-        REF.auditRows.rows = rows;
+        /* v63 (Stage 26): the audit screen prints created_at — carry
+           it Amman-naive like every other timestamp (was raw UTC). */
+        REF.auditRows.rows = rows.map(r => Object.assign({}, r, { created_at: tzNaive(r.created_at) }));
         REF.auditRows.loaded = true;
         try { render(); } catch(e){}
         return true;
@@ -1366,7 +1395,7 @@
   function setSubscriptionMirror(userId, endStr, price, extra){
     const u = state.users.find(x=>x.id===userId); if (!u || !u.driver) return;
     const cur = u.driver.subscription;
-    u.driver.subscription = Object.assign({ start: cur ? cur.start : new Date().toISOString().slice(0,10),
+    u.driver.subscription = Object.assign({ start: cur ? cur.start : chatDateStr(new Date()), // v63: the Amman day (was the UTC day via toISOString)
       end: String(endStr||'').slice(0,10), price: price, founding: false, status: 'active' }, extra||{});
   }
   /* ---------- Supabase Storage for identity images (v35, Stage 3) ----------
@@ -1544,7 +1573,14 @@
     }
   }
   function uid(p){ state.seq[p]=(state.seq[p]||100)+1; return p[0]+state.seq[p]; }
-  function nowISO(){ return new Date().toISOString().slice(0,16); }
+  /* v63 (Stage 26): the name is historical — the value is NOT a UTC
+     ISO stamp any more. nowISO() is the client's «now» in the app's
+     one wall-clock shape (Asia/Amman naive, via tzNaive): every local
+     stamp it writes (notifications, proofs, warnings, live location,
+     payment marks) and every comparison it feeds (advanceOf against
+     Amman-naive trip datetimes, boardUpcomingTrips' «today») was
+     silently 2–3 hours off while it returned UTC. */
+  function nowISO(){ return tzNaive(new Date().toISOString()); }
   /* v31: a PROPOSED departure time must never be in the past. Every default
      the booking form / chat booking offers — the form's initial datetime,
      the «اليوم» date chip, the chat date+time inputs' prefilled values —
@@ -5332,7 +5368,11 @@
        staff keep their functional مدير/موظف word, which is not a shell label). */
     /* v29 (owner order): the header pill shows the user's NAME ONLY — the role
        suffixes (« — مدير» / « — موظف») are gone for every role. */
-    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
+    /* v63 (Stage 26, owner queue item 5ج): NO «خروج» button in the
+       header any more — the header carries the name chip only, and
+       logout lives solely inside the ☰ menu («تسجيل الخروج») and the
+       admin drawer footer. */
+    document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}</span>` : '';
     /* Stage 24 (v60): the unified ☰ button in the global header is
        visible only while a passenger/driver is logged in — the admin
        shell hides this header entirely and keeps its own menu button,
@@ -6314,7 +6354,13 @@
     return ui.chat;
   }
   function chatPush(c, from, text){ c.msgs.push({ from, text }); }
-  function chatDateStr(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+  /* v63 (Stage 26): the day-string helper is pinned to Asia/Amman
+     (ammanParts) — the board's «today» (v58), the report-range labels,
+     the expense form's default date and the export filenames all read
+     the AMMAN day, whatever timezone the device itself is set to. On
+     a Jordanian device the output is unchanged. */
+  function chatDateStr(d){ try { const p = ammanParts(d); if (p.y) return p.y+'-'+p.mo+'-'+p.d; } catch(e){}
+    return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
   function chatMatchTrip(c){
     if (!c.fromId || !c.toId || !c.datetime || !c.seats) return null;
     const day = String(c.datetime).slice(0,10);
@@ -6645,11 +6691,18 @@
      kept (cancel, rating, CliQ state, SOS, share) — plus «🔁 كرر الحجز». */
   /* Loyalty points card (v23): balance + full history for this user. Shown at
      the top of «حجوزاتي» (the passenger's profile/bookings area); the home
-     screen carries the compact balance chip. Earn-only — no redemption yet. */
+     screen carries the compact balance chip. Earn-only — no redemption yet.
+     v63 (Stage 26, owner queue item 5ب): the dry rule sentence that sat
+     beside the balance (the «تُمنح …» parenthetical) is DELETED at the
+     owner's order; in its place the friendly line «كل رحلة
+     تكملها تربح معنا نقطة». The rule itself is unchanged (10 welcome +
+     1 per completed trip, admin-configurable) and still stated in the
+     terms and the admin pricing summary, where it belongs. */
   function pointsCardHtml(u){
     const hist = pointsHistory(u.id);
     return `<div class="card"><h2>⭐ نقاطي</h2>
-    <p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b> <span class="muted">(تُمنح +${Number(S().welcomePoints)||0} عند التسجيل و+${Number(S().pointsPerTrip)||0} عن كل رحلة مكتملة)</span></p>
+    <p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b></p>
+    <p class="muted">كل رحلة تكملها تربح معنا نقطة</p>
     ${hist.length?hist.map(e=>`<p><span class="badge ${e.delta>=0?'ok':'warn'}">${e.delta>=0?'+':''}${e.delta}</span> ${esc(e.reason)} <span class="muted">${esc(String(e.at).replace('T',' '))}</span></p>`).join(''):'<p class="muted">لا حركات نقاط بعد — أكمل رحلتك الأولى لتبدأ الجمع</p>'}</div>`;
   }
   /* v44 (Stage 12): the passenger's own waitlist entries in «حجوزاتي» —
@@ -7193,7 +7246,7 @@
     else if (t==='ai') body=adminAI();
     else if (t==='audit') body=adminAudit();
     const title = ADMIN_TITLES[t] || 'المؤشرات';
-    const today = new Date().toLocaleDateString('ar-JO-u-nu-latn',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
+    const today = new Date().toLocaleDateString('ar-JO-u-nu-latn',{timeZone:'Asia/Amman',weekday:'long',day:'numeric',month:'long',year:'numeric'}); // v63: pinned to Asia/Amman (was the device timezone)
     const initial = esc(String(u.name || '').trim().slice(0, 1) || '؟');
     const cur = id => t===id ? ' aria-current="page"' : '';
     return `<div class="bqdash" id="bqdash">
@@ -8003,10 +8056,10 @@
         cliq: sum(mt.filter(b=>b.paymentMethod==='cliq'), b=>b.price_snapshot.total),
         comm: P.round2(sum(mt, b=>commissionOfBooking(b)) + sum(mp, p=>commissionOfParcel(p))),
         owed: driverDuesOwed(d.id) }; }).filter(Boolean);
-    const now = new Date(); const pad = n => String(n).padStart(2, '0');
+    const now = new Date(); const gp = ammanParts(now); // v63: the report's issue stamp is the Amman wall time (was device-local getters)
     return { title: 'تقرير الرحلات والإيرادات', periodLabel: range.label,
       driverLabel: drvSel ? userName(drvSel) : 'كل الكباتن',
-      generatedText: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()),
+      generatedText: gp.y + '-' + gp.mo + '-' + gp.d + ' ' + gp.h + ':' + gp.mi,
       trips, parcels, expenses: exps, kpis, byDriver };
   }
   /* Excel export = CSV with a UTF-8 BOM (opens natively in Excel with the
