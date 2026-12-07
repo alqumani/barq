@@ -42,9 +42,10 @@
 body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-x:clip}
 a{color:var(--brand-text)}
 header.top{background:var(--ink);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(17,17,17,.25)}
-header.top .logo img{box-shadow:0 0 0 2px rgba(244,196,48,.55)}
+/* Stage 27 (v64, queue item 6): the yellow ring around the header logo is
+   gone — the logo symbol alone remains, no box around it. */
 .logo{font-size:22px;font-weight:900;letter-spacing:.5px;font-family:"Cairo","IBM Plex Sans Arabic",sans-serif} /* v52: wordmark in Cairo Black — the heavy geometric style of the owner's reference wordmark */
-.logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}
+.logo small{display:block;font-size:11px;font-weight:600;color:#fff} /* v64: the tagline «وجهتك أقرب» sits in white directly under the gold wordmark */
 header.top .spacer{flex:1}
 /* Stage 24 (v60): the unified ☰ menu button in the global header — brand
    yellow tile with a black icon (identity tokens), the same visual weight
@@ -188,7 +189,7 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
 .hero-search-main{flex:1;display:flex;align-items:center;gap:10px;cursor:pointer;padding:6px 0}
 .hero-search-ic{font-size:18px;display:flex;color:var(--ink)}
 .hero-search-ic .ic{width:20px;height:20px}
-/* v25: the «📅 لاحقاً» chip inside the pill — advance booking in one tap */
+/* v25: the «لاحقاً» chip inside the pill — advance booking in one tap */
 .hero-later{background:var(--brand);color:var(--ink);border-radius:999px;padding:8px 16px;min-height:42px;font-weight:700;font-size:14px;flex:none;box-shadow:0 3px 10px rgba(217,169,31,.40)}
 .hero-later:hover{background:var(--brand-press)}
 .tiles{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
@@ -648,3 +649,10 @@ body.bq-admin-mode > main{max-width:none;padding:0}
   .bqdash .quick button{flex:1 1 calc(33.333% - 6px)}
   .bqdash th,.bqdash td{padding:9px 7px}
 }
+
+/* ===== Stage 27 (v64) — owner queue item 6: header/logo + emoji diet =====
+   Presentation only: the header wordmark is Arabic-only (see index.html),
+   the tagline is white, the logo ring is gone; the seat-map driver's seat
+   keeps its marker as the app's own stroke SVG icon instead of an emoji
+   (the seat cell is 46px, the .ic is 22px — centred by the line box). */
+.seat .ic{vertical-align:-5px}
