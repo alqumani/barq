@@ -3,7 +3,7 @@
    (design/dashboard-mockup.html) ported as a scoped shell around the
    EXISTING admin sections. Pins (backend/stage17/CONTRACT.md):
    D1) the mockup's SVG sprite — every symbol, paths verbatim, in app.js
-   D2) drawer groups/order + all 18 data-target → adminTab mappings
+   D2) drawer groups/order + all 22 data-target → adminTab mappings (18 at v49, +4 Part B sections at v61)
    D3) mobile bottom bar composition (3 tabs + المزيد)
    D4) the 8 KPI cards — mockup order, chip classes, REAL expressions
    D5) «يحتاج إلى إجراء» predicates + empty-state strings verbatim,
@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v60) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v61) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -72,7 +72,7 @@ test('D1: the sprite carries every mockup symbol, paths verbatim, in order', () 
   assert.ok(VIEW.includes('${BQ_SPRITE}'), 'the shell renders the sprite first');
 });
 
-test('D2: drawer groups, order and all 18 data-target → adminTab mappings', () => {
+test('D2: drawer groups, order and all 22 data-target → adminTab mappings (18 at v49; +direct/livestatus/accounting/expenses at v61)', () => {
   const s = app.indexOf('const ADMIN_GROUPS = ');
   const e = app.indexOf('];', s);
   assert.ok(s >= 0 && e > s, 'ADMIN_GROUPS present');
@@ -80,14 +80,14 @@ test('D2: drawer groups, order and all 18 data-target → adminTab mappings', ()
   assert.deepEqual(groups.map(g => g[0]), ['التحليل', 'العمليات', 'المالية', 'الإدارة'], 'group order');
   assert.deepEqual(groups.map(g => g[1].map(x => x[0])),
     [['dashboard', 'reports', 'ai', 'audit'],
-     ['bookings', 'trips', 'parcels', 'refsearch', 'geo'],
-     ['pricing', 'commissions', 'subscriptions', 'payments', 'revenue'],
+     ['bookings', 'direct', 'trips', 'livestatus', 'parcels', 'refsearch', 'geo'],
+     ['pricing', 'commissions', 'subscriptions', 'payments', 'revenue', 'accounting', 'expenses'],
      ['users', 'drivers', 'approvals', 'complaints']],
-    'all 18 sections map to the EXISTING adminTab ids, in mockup order');
+    'all 22 sections map to the EXISTING adminTab ids, in mockup order (v61 adds the Part B sections)');
   assert.deepEqual(groups.map(g => g[1].map(x => x[2])),
     [['i-chart', 'i-trend', 'i-spark', 'i-list'],
-     ['i-ticket', 'i-bus', 'i-box', 'i-search', 'i-map'],
-     ['i-tag', 'i-receipt', 'i-cal', 'i-card', 'i-wallet'],
+     ['i-ticket', 'i-bolt', 'i-bus', 'i-users', 'i-box', 'i-search', 'i-map'],
+     ['i-tag', 'i-receipt', 'i-cal', 'i-card', 'i-wallet', 'i-wallet', 'i-receipt'],
      ['i-users', 'i-users', 'i-check', 'i-buoy']],
     'each drawer item carries the mockup icon for its section');
   for (const g of groups) for (const x of g[1])
@@ -199,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 60'), 'footer stamp «الإصدار 60»');
-  assert.ok(sw.includes("const CACHE = 'barq-v60'"), 'service worker cache barq-v60');
+  assert.ok(index.includes('برق — الإصدار 61'), 'footer stamp «الإصدار 61»');
+  assert.ok(sw.includes("const CACHE = 'barq-v61'"), 'service worker cache barq-v61');
 });
