@@ -131,8 +131,15 @@ test('S25-6: no horizontal-overflow escape — every table has a scroll containe
   assert.ok(!APP_JS.includes('twrap'), 'the stray .twrap class (no CSS) is gone');
   assert.ok(APP_JS.includes('<div class="tbl-wrap"><table><tr><th>الراكب</th><th>نقطة الصعود</th>'), 'the driver trip-passengers table is wrapped now');
   // The v31 driver tables are still wrapped (no regression from the re-wrap pass).
-  for (const head of ['المسار</th><th>الراكب</th><th>الاستلام الدقيق</th>', 'المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th>', 'المسار</th><th>الموعد</th><th>محجوز/متاح</th>'])
+  for (const head of ['المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th>', 'المسار</th><th>الموعد</th><th>محجوز/متاح</th>'])
     assert.ok(APP_JS.includes('<div class="tbl-wrap"><table><tr><th>' + head), 'driver table still wrapped: ' + head);
+  // Stage 31 (v68) re-pin: the driver REQUEST tables (the third head)
+  // now carry class="req-cards" on the <table> itself, so they become
+  // cards on phones — the scroll-container invariant this test guards
+  // is unchanged (the .tbl-wrap div still wraps them); only the
+  // literal lost its bare-<table> adjacency.
+  assert.ok(APP_JS.includes('<div class="tbl-wrap"><table class="req-cards"><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th>'),
+    'driver request tables still wrapped, now with the req-cards class (Stage 31)');
 });
 
 test('S25-7: the v61 button-visibility fix is intact and the identity is untouched', () => {
@@ -176,14 +183,14 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
   assert.ok(!CSS.slice(CSS.indexOf('v62 (Stage 25'), CSS.indexOf('Stage 27 (v64)')).includes('board-filters'), 'no Stage 25 rule touches the filters');
 });
 
-test('S25-10: version stamps — v67 everywhere, no v66 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 67'), 'the footer reads v67');
-  assert.ok(SW.includes("const CACHE = 'barq-v67'"), 'the service-worker cache is barq-v67');
+test('S25-10: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 68'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v68'"), 'the service-worker cache is barq-v68');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
-  const oldFooter = 'الإصدار ' + '66', oldCache = 'barq-v' + '66';
+  const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage25-responsive.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v66 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v67 stamp after the re-pin');
   }
 });

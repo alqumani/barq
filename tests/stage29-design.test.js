@@ -111,7 +111,7 @@ test('S29-5: placement + no-regression anchors (Stages 24 / 25 / 27 / 28)', () =
 
 test('S29-6: logic untouched — the stage is CSS-only; behaviour wiring stands byte-identical', () => {
   assert.ok(!APP_JS.includes('Stage 29'), 'no Stage 29 edit exists in app.js — the stage touched no markup or logic');
-  assert.ok(!INDEX.replace('الإصدار 67', '').includes('Stage 29'), 'index.html carries no Stage 29 change beyond the version stamp');
+  assert.ok(!INDEX.replace('الإصدار 68', '').includes('Stage 29'), 'index.html carries no Stage 29 change beyond the version stamp');
   assert.ok(APP_JS.includes("boardSet(field, value){ const f = boardFilters(); f[field] = field === 'seats' ? (parseInt(value, 10) || 1) : value; render(); }"),
     'board behaviour wiring byte-untouched');
   assert.ok(APP_JS.includes('boardReset(){ ui.board = null; render(); }'), 'board reset byte-untouched');
@@ -120,15 +120,15 @@ test('S29-6: logic untouched — the stage is CSS-only; behaviour wiring stands 
   assert.ok(INDEX.includes("onclick=\"A.setTab('menu')\""), 'the header menu button wiring is untouched');
 });
 
-test('S29-7: version stamps — v67 everywhere, no v66 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 67'), 'the footer reads v66');
-  assert.ok(SW.includes("const CACHE = 'barq-v67'"), 'the service-worker cache is barq-v67');
+test('S29-7: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 68'), 'the footer reads v66');
+  assert.ok(SW.includes("const CACHE = 'barq-v68'"), 'the service-worker cache is barq-v68');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
-  const oldFooter = 'الإصدار ' + '66', oldCache = 'barq-v' + '66';
+  const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage29-design.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v66 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v67 stamp after the re-pin');
   }
   assert.ok(!APP_JS.includes(oldCache) && !INDEX.includes(oldFooter) && !SW.includes(oldCache), 'the app files carry no v66 stamp');
 });
