@@ -93,8 +93,8 @@ test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
 });
 
 test('I8: version stamps (current release)', () => {
-  assert.ok(index.includes('الإصدار 59'), 'footer stamp v51');
-  assert.ok(sw.includes('barq-v59'), 'service worker cache v51');
+  assert.ok(index.includes('الإصدار 60'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v60'), 'service worker cache v51');
   assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
 });
 
