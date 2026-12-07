@@ -10,7 +10,7 @@ const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
 const PROVIDER = (Deno.env.get('ASSISTANT_PROVIDER') || 'gemini').toLowerCase();
 const GEMINI_KEY = Deno.env.get('GEMINI_API_KEY') || '';
-const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') || 'gemini-2.5-flash';
+const GEMINI_MODEL = Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite';
 const OPENAI_KEY = Deno.env.get('OPENAI_API_KEY') || '';
 const OPENAI_MODEL = Deno.env.get('OPENAI_MODEL') || 'gpt-4o-mini';
 const DAILY_LIMIT = 30;
@@ -80,7 +80,7 @@ async function rest(path: string, jwt: string, service = false): Promise<any> {
 
 async function runTool(name: string, args: any, jwt: string): Promise<unknown> {
   if (name === 'search_trips') {
-    let q = `published_trips?select=app_id,from_center,to_center,trip_at,seats_total,seats_taken,accepts_parcels&from_center=eq.${args.from_center}&to_center=eq.${args.to_center}&order=trip_at.asc&limit=8`;
+    let q = `published_trips?select=trip_app_id,from_center,to_center,trip_at,seats_total,seats_taken,accepts_parcels&from_center=eq.${args.from_center}&to_center=eq.${args.to_center}&order=trip_at.asc&limit=8`;
     if (args.date) q += `&trip_at=gte.${args.date}T00:00:00&trip_at=lt.${args.date}T23:59:59`;
     const rows = await rest(q, jwt);
     return rows.map((t: any) => ({ ...t, seats_left: Math.max(0, (t.seats_total || 0) - (t.seats_taken || 0)) }));
@@ -112,7 +112,9 @@ async function callGemini(system: string, msgs: Msg[], jwt: string): Promise<str
     const responses = [];
     for (const c of calls) {
       const result = await runTool(c.functionCall.name, c.functionCall.args || {}, jwt);
-      responses.push({ functionResponse: { name: c.functionCall.name, response: { result } } });
+      const fr: any = { name: c.functionCall.name, response: { result } };
+      if (c.functionCall.id) fr.id = c.functionCall.id; // Gemini 3.x echoes the call id
+      responses.push({ functionResponse: fr });
     }
     contents.push({ role: 'user', parts: responses });
   }
@@ -177,7 +179,7 @@ Deno.serve(async (req: Request) => {
   // Ground-truth facts from BARQ itself (the model may quote ONLY these).
   let facts = '';
   try {
-    const s = await rest('settings?select=base_fare,private_booking_price&id=eq.1', jwt);
+    const s = await rest('public_config?select=base_fare,private_booking_price', jwt); // public_config view: the passenger-readable settings projection (settings itself is admin-only)
     if (s?.[0]) facts = `سعر المقعد الأساسي بين المراكز: ${s[0].base_fare} د.أ. سعر الحجز الخاص (السيارة كاملة): ${s[0].private_booking_price} د.أ.`;
   } catch { /* facts stay empty; the model must then say it does not know prices */ }
 
