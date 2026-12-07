@@ -170,8 +170,8 @@ test('A9: the four auth actions are byte-identical to v47 (sha256 body pins); fi
     'login password keeps its loginFieldEdit hook');
 });
 
-test('A10: version pins — footer 50, cache barq-v60, config header Stage 16', () => {
-  assert.ok(index.includes('برق — الإصدار 60'), 'footer stamp «الإصدار 60»');
-  assert.ok(sw.includes("const CACHE = 'barq-v60'"), 'service worker cache barq-v60');
+test('A10: version pins — footer 50, cache barq-v61, config header Stage 16', () => {
+  assert.ok(index.includes('برق — الإصدار 61'), 'footer stamp «الإصدار 61»');
+  assert.ok(sw.includes("const CACHE = 'barq-v61'"), 'service worker cache barq-v61');
   assert.ok(config.includes('STAGE 16 (v48'), 'config header carries the Stage 16 block');
 });
