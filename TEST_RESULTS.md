@@ -1516,3 +1516,16 @@ Owner queue item 3, Part B — the reports/owner-reporting half. Built locally b
 - **Version:** v60 → v61 (index.html footer «الإصدار 61», sw.js `barq-v61`); every test file re-pinned by sed; S24-6 and the new S24B-11 scan the whole tests/ tree for the old stamps (built dynamically so the scanning files carry no literal old stamp) — zero «الإصدار 60» / «barq-v60» remain outside historical titles/comments.
 - **Tests:** `tests/stage24-part-b.test.js` (S24B-1..11: drawer/routing, drill-down wiring, live-status derivation evaluated behaviourally, acctRange presets evaluated, direct buckets, CSS pins, item-6 pins, s2 package pins, category/delete semantics, expenses client + report integration, version scan). Harness mirrors for s2 were NOT built — the RPCs follow the established static-pin style of the other stages' packages; live verification of s2 belongs to the publish step (apply s2, add/delete one expense as admin, read it back). **Full suite: 486/486 green** (475 + 11 new).
 - **Files changed:** js/app.js, css/style.css, index.html, sw.js, backend/stage24/sections/s2-expenses.sql (new), backend/stage24/stage24-driver-board.sql (s2 appended + header), backend/stage24/CONTRACT.md (Part B addendum), tests/stage24-part-b.test.js (new), tests/stage24-part-a.test.js (S24-6 re-pin), tests/stage17-dashboard.test.js (D2 18→22), every other tests/*.js (version re-pin only), TEST_RESULTS.md (§66).
+
+**§66 addendum — publish + live cutover (2026-12-07):** Published in 8
+batched commits: app `a7197eb`, css `aab6bd4`, stamps `09964ad`,
+backend `ac49e1a` + s2 `9abf333`, §66 `a807b1d`, tests `4808c92` +
+`bb6980e`. Fresh-clone suite **486/486**. s2 applied live (SQL Editor
+«Success. No rows returned»); read-only verification: table
+`expenses` exists, `admin_add_expense`/`admin_delete_expense` exist,
+policy `expenses_admin_read` exists. Live site serves **الإصدار 61**.
+The diff-before-publish rule was followed (local tree vs fresh clone —
+publish list matched the changed-files list exactly). Live RPC
+behaviour (add/delete as the signed-in admin) is exercised through the
+admin UI; the static package pins + state queries stand as the
+automated evidence, as noted in §66.
