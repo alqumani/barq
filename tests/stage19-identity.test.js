@@ -44,7 +44,7 @@ test('I3: dark identity surfaces — header, hero and auth backdrop are black', 
   assert.ok(mainCss.includes('header.top{background:var(--ink)'), 'header black');
   assert.ok(mainCss.includes('.hero{background:var(--ink)'), 'hero black');
   assert.ok(mainCss.includes('main:has(.login-wrap){background:var(--ink)}'), 'auth backdrop black');
-  assert.ok(mainCss.includes('.logo small{display:block;font-size:11px;font-weight:600;color:var(--brand)}'), 'header tagline in yellow on black');
+  assert.ok(mainCss.includes('.logo small{display:block;font-size:11px;font-weight:600;color:#fff}'), 'header tagline in white under the gold wordmark (Stage 27, queue item 6)');
 });
 
 test('I4: the B+bolt symbol assets exist with the approved geometry and colours', () => {
@@ -93,8 +93,8 @@ test('I7: the selected seat wears the brand yellow (seat map legend)', () => {
 });
 
 test('I8: version stamps (current release)', () => {
-  assert.ok(index.includes('الإصدار 63'), 'footer stamp v51');
-  assert.ok(sw.includes('barq-v63'), 'service worker cache v51');
+  assert.ok(index.includes('الإصدار 64'), 'footer stamp v51');
+  assert.ok(sw.includes('barq-v64'), 'service worker cache v51');
   assert.ok(sw.includes('./assets/logo-symbol.svg'), 'symbol cached for offline use');
 });
 

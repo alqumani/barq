@@ -120,7 +120,7 @@ test('S24B-6: button visibility — the scoped .bqdash fix restores the brand co
   assert.ok(CSS.includes('.bqdash .btn-ok{background:#12805c') && CSS.includes('.bqdash .btn-bad{background:#cf3f57'), 'confirm/danger buttons are green/red with white text');
   assert.ok(CSS.includes('.bqdash .btn-ghost{background:var(--surface)'), 'ghost buttons stay readable on the shell surface');
   const rev = fnBody('adminRevenue');
-  assert.ok(rev.includes('🖨 طباعة / PDF') && rev.includes('📊 Excel'), 'the export buttons keep their icon + text labels');
+  assert.ok(rev.includes('طباعة / PDF') && rev.includes('Excel'), 'the export buttons keep their text labels (Stage 27: emoji diet, no icon)');
   assert.ok(CSS.includes('.rep-kpi{cursor:pointer}'), 'drill cards read as tappable');
 });
 
@@ -193,14 +193,14 @@ test('S24B-10: the expenses client — lazy load, the screen, RPC-only writes, r
   assert.ok(fnBody('adminReports').includes('الصافي (إيراد المنصة − المصروفات)'), 'the reports tab shows the net card');
 });
 
-test('S24B-11: version stamps — v63 everywhere, no v62 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 63'), 'the footer reads v62');
-  assert.ok(SW.includes("const CACHE = 'barq-v63'"), 'the service-worker cache is barq-v63');
-  // The v61 stamps are built dynamically so this file itself carries
+test('S24B-11: version stamps — v63 everywhere, no v63 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v62');
+  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
+  // The v63 stamps are built dynamically so this file itself carries
   // no literal v61 stamp.
-  const oldFooter = 'الإصدار ' + '62', oldCache = 'barq-v' + '62';
+  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage24-part-b.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v62 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
   }
 });

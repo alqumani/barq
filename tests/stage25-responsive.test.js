@@ -12,7 +12,7 @@
    Items 5/6/7 untouched BY THIS STAGE (points sentence, header
    logout, BARQ wordmark, board filters — Item 5 was later done by
    Stage 26/v63, and S25-9 now pins its new state); version 63
-   (re-pinned by Stage 26). Presentation only — no pricing, logic
+   (re-pinned by Stage 27). Presentation only — no pricing, logic
    or backend change. */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -158,21 +158,27 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
   assert.ok(!fnBody('pointsCardHtml').includes('عند التسجيل و+'), 'Stage 26 deleted the points sentence from the points card (item 5ب) — the terms clause stating the rule stays, by design');
   assert.ok(!APP_JS.includes('onclick="A.logout()">خروج</button>'), 'Stage 26 deleted the header «خروج» (item 5ج)');
   assert.ok(APP_JS.includes('كل رحلة تكملها تربح معنا نقطة'), 'Stage 26 added the friendly points line');
-  // Item 6: the English BARQ wordmark is still in the header.
-  assert.ok(INDEX.includes('BARQ <span'), 'the header BARQ wordmark is still there for Item 6 to remove');
+  // Item 6: Stage 27 (v64) has since DONE item 6, so the guard now pins
+  // the new state: no English BARQ in either header, برق gold in Cairo
+  // Black 900 with the white tagline underneath, no yellow box on the logo.
+  const header = INDEX.slice(INDEX.indexOf('<header'), INDEX.indexOf('</header>'));
+  assert.ok(!header.includes('BARQ'), 'Stage 27 removed the English BARQ wordmark from the global header (item 6a)');
+  assert.ok(!APP_JS.includes('<b>BARQ</b>'), 'Stage 27 removed BARQ from the admin header too (item 6a)');
+  assert.ok(INDEX.includes('<span style="color:#F4C430">برق</span>'), 'برق stays gold #F4C430 in the header');
+  assert.ok(!CSS.includes('header.top .logo img{box-shadow'), 'Stage 27 removed the yellow ring around the header logo');
   // Item 7: board filters markup exists and no Stage 25 rule touches it.
   assert.ok(APP_JS.includes('board-filters'), 'board filters markup is untouched');
   assert.ok(!CSS25.includes('board-filters'), 'no Stage 25 rule touches the filters');
 });
 
-test('S25-10: version stamps — v63 everywhere, no v62 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 63'), 'the footer reads v62');
-  assert.ok(SW.includes("const CACHE = 'barq-v63'"), 'the service-worker cache is barq-v63');
-  // The v61 stamps are built dynamically so this file itself carries
+test('S25-10: version stamps — v63 everywhere, no v63 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 64'), 'the footer reads v62');
+  assert.ok(SW.includes("const CACHE = 'barq-v64'"), 'the service-worker cache is barq-v64');
+  // The v63 stamps are built dynamically so this file itself carries
   // no literal v61 stamp.
-  const oldFooter = 'الإصدار ' + '62', oldCache = 'barq-v' + '62';
+  const oldFooter = 'الإصدار ' + '63', oldCache = 'barq-v' + '63';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage25-responsive.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v62 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v63 stamp after the re-pin');
   }
 });

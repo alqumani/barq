@@ -45,8 +45,8 @@ test('S22-4 driver verify flow is server-first via driver_scan_board', () => {
 
 test('S22-5 passenger: ONE prominent ticket button + big QR ticket screen', () => {
   const s = read('js/app.js');
-  assert.match(s, /class="btn ticket-open-btn" onclick="A\.openTicket\('\$\{b\.id\}'\)">🎫 إظهار التذكرة — امسح الـ QR عند الصعود<\/button>/);
-  assert.ok(!s.includes('>🎫 التذكرة</button>'), 'the old small row button must be gone');
+  assert.match(s, /class="btn ticket-open-btn" onclick="A\.openTicket\('\$\{b\.id\}'\)">إظهار التذكرة — امسح الـ QR عند الصعود<\/button>/);
+  assert.ok(!s.includes('>التذكرة</button>'), 'the old small row button must be gone');
   assert.match(s, /window\.BARQ_QR\.svg\(ticketPayload\(b\), 9\)/);
   const css = read('css/style.css');
   assert.match(css, /\.ticket-qr svg\{max-width:320px/);
