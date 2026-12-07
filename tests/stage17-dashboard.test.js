@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v62) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v63) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -149,8 +149,8 @@ test('D6: shell structure, presentation-only drawer action, untouched navigation
   assert.ok(VIEW.includes('<div class="scrim" onclick="A.dashMenu(false)"></div>'), 'scrim click closes');
   assert.ok(VIEW.includes('${esc(u.name)}'), 'header shows the real user name');
   assert.ok(VIEW.includes('<div class="pagehead"><h1>${title}</h1>'), 'page head carries the section title');
-  assert.ok(VIEW.includes("toLocaleDateString('ar-JO-u-nu-latn',{weekday:'long',day:'numeric',month:'long',year:'numeric'})"),
-    'page head date uses the contract format');
+  assert.ok(VIEW.includes("toLocaleDateString('ar-JO-u-nu-latn',{timeZone:'Asia/Amman',weekday:'long',day:'numeric',month:'long',year:'numeric'})"),
+    'page head date uses the contract format (Stage 26: pinned to Asia/Amman, locale unchanged)');
   assert.ok(VIEW.includes('onclick="A.logout()"') && VIEW.includes('تسجيل الخروج'), 'drawer footer uses the EXISTING logout action');
   assert.ok(VIEW.includes('aria-current="page"'), 'active section is marked aria-current');
   assert.ok(!VIEW.includes('class="tabs"'), 'the old .tabs strip is gone');
@@ -199,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 62'), 'footer stamp «الإصدار 62»');
-  assert.ok(sw.includes("const CACHE = 'barq-v62'"), 'service worker cache barq-v62');
+  assert.ok(index.includes('برق — الإصدار 63'), 'footer stamp «الإصدار 63»');
+  assert.ok(sw.includes("const CACHE = 'barq-v63'"), 'service worker cache barq-v63');
 });

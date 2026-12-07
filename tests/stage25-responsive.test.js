@@ -9,9 +9,11 @@
    the <44px touch targets raised to 44px; the v61 button-visibility
    fix intact and ordered before the Stage 25 block; the yellow/black
    identity untouched; board/driver screens already card-based;
-   Items 5/6/7 untouched (points sentence, header logout, BARQ
-   wordmark, board filters); version 62. Presentation only — no
-   pricing, logic or backend change. */
+   Items 5/6/7 untouched BY THIS STAGE (points sentence, header
+   logout, BARQ wordmark, board filters — Item 5 was later done by
+   Stage 26/v63, and S25-9 now pins its new state); version 63
+   (re-pinned by Stage 26). Presentation only — no pricing, logic
+   or backend change. */
 const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -149,9 +151,13 @@ test('S25-8: board and driver screens were already cards — phone rules only tu
 });
 
 test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
-  // Item 5: the points sentence and the header logout are still exactly as v61 left them.
-  assert.ok(APP_JS.includes('عند التسجيل و+'), 'the points sentence is still there for Item 5 to delete');
-  assert.ok(APP_JS.includes('onclick="A.logout()">خروج</button>'), 'the header «خروج» is still there for Item 5 to delete');
+  // Item 5: was «still there for Item 5 to delete» at v62 — Stage 26
+  // (v63) has since DONE item 5, so the guard now pins the new state:
+  // the points sentence and the header «خروج» are gone, the friendly
+  // line stands in the points card, logout lives in the menu.
+  assert.ok(!fnBody('pointsCardHtml').includes('عند التسجيل و+'), 'Stage 26 deleted the points sentence from the points card (item 5ب) — the terms clause stating the rule stays, by design');
+  assert.ok(!APP_JS.includes('onclick="A.logout()">خروج</button>'), 'Stage 26 deleted the header «خروج» (item 5ج)');
+  assert.ok(APP_JS.includes('كل رحلة تكملها تربح معنا نقطة'), 'Stage 26 added the friendly points line');
   // Item 6: the English BARQ wordmark is still in the header.
   assert.ok(INDEX.includes('BARQ <span'), 'the header BARQ wordmark is still there for Item 6 to remove');
   // Item 7: board filters markup exists and no Stage 25 rule touches it.
@@ -159,14 +165,14 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
   assert.ok(!CSS25.includes('board-filters'), 'no Stage 25 rule touches the filters');
 });
 
-test('S25-10: version stamps — v62 everywhere, no v61 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 62'), 'the footer reads v62');
-  assert.ok(SW.includes("const CACHE = 'barq-v62'"), 'the service-worker cache is barq-v62');
+test('S25-10: version stamps — v63 everywhere, no v62 stamp left in the suite', () => {
+  assert.ok(INDEX.includes('برق — الإصدار 63'), 'the footer reads v62');
+  assert.ok(SW.includes("const CACHE = 'barq-v63'"), 'the service-worker cache is barq-v63');
   // The v61 stamps are built dynamically so this file itself carries
   // no literal v61 stamp.
-  const oldFooter = 'الإصدار ' + '61', oldCache = 'barq-v' + '61';
+  const oldFooter = 'الإصدار ' + '62', oldCache = 'barq-v' + '62';
   for (const file of fs.readdirSync(path.join(__dirname)).filter(f => f.endsWith('.test.js') && f !== 'stage25-responsive.test.js')) {
     const src = read('tests/' + file);
-    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v61 stamp after the re-pin');
+    assert.ok(!src.includes(oldFooter) && !src.includes(oldCache), file + ' carries no v62 stamp after the re-pin');
   }
 });
