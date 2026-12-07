@@ -599,6 +599,11 @@
         maxParcelSize: prof ? (prof.max_parcel_size || '') : '',
         maxParcelWeightKg: prof ? prof.max_parcel_weight_kg : null,
         driverCliqAlias: prof ? (prof.cliq_alias || '') : '',
+        /* Stage 24 (v60): commission exemption granted by the admin as a
+           reward — the date until which this driver accrues NO platform
+           commission (complete_booking / deliver_parcel skip the ledger
+           row while it is active). Empty = no exemption. */
+        commissionExemptUntil: prof ? (prof.commission_exempt_until || '') : '',
         photo: prof && prof.photo_path ? 'storage:barq-identity/' + prof.photo_path : '',
         vehicle: null, docs: {}, subscription: null, sharingLocation: false, liveLocation: null };
     }
@@ -4420,6 +4425,70 @@
          that silently did nothing. connFail(), like every handler. */
       connFail();
     },
+    /* ---------- Stage 24 (v60) — driver-board actions ----------
+       notifyDriver: the board's «إشعار» — an admin-only text (max 500
+       chars, the notify_user limit) sent through the existing
+       notify_user RPC (Stage 6 s4), exactly like the warning notice.
+       setCommissionExemption: the board's reward — «إعفاء من العمولة
+       حتى تاريخ» through the new admin_set_commission_exemption RPC
+       (Stage 24 s1). The mirror takes the server's exempt_until so
+       the board and the server can never disagree; clearing passes
+       null and the driver accrues commission again from that moment
+       (past completions are never rewritten). */
+    openDriverNotify(id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إشعار السائقين للمدير فقط'); return; } ui.notifyFor = id; render(); },
+    cancelDriverNotify(){ ui.notifyFor = null; render(); },
+    notifyDriver(id){ if (me().role!=='admin'){ alert('صلاحية غير كافية: إشعار السائقين للمدير فقط'); return; }
+      const x=state.users.find(u=>u.id===id); if(!x) return;
+      const input=document.getElementById('notify-text-'+id);
+      const text=(input?String(input.value):'').trim();
+      if (!text){ alert('اكتب نص الإشعار أولاً'); return; }
+      if (text.length > 500){ alert('نص الإشعار طويل جداً — الحد الأقصى 500 حرف'); return; }
+      ui.notifyFor = null;
+      sbRpc('notify_user', { p_app_user_id: id, p_text: text }).catch(()=>{});
+      notify(id, text);
+      audit(me().name, `🔔 إشعار إداري للسائق ${x.name}: ${text}`);
+      save(); render();
+    },
+    setCommissionExemption(userId){ if (me().role!=='admin'){ alert('صلاحية غير كافية: الإعفاء من العمولة للمدير فقط'); return; }
+      const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
+      const input=document.getElementById('exempt-until-'+userId);
+      const until=(input?String(input.value):'').trim();
+      if (!until){ alert('اختر تاريخ انتهاء الإعفاء أولاً'); return; }
+      const today=new Date(); today.setHours(0,0,0,0);
+      if (new Date(until+'T00:00') < today){ alert('تاريخ الإعفاء يجب أن يكون اليوم أو بعده'); return; }
+      const finish = (serverRes) => {
+        if (serverRes && serverRes.exempt_until){ u.driver.commissionExemptUntil = serverRes.exempt_until; }
+        audit(me().name, `🛡️ إعفاء السائق ${u.name} من عمولات المنصة حتى ${until} — مكافأة إدارة`);
+        save(); render(); tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('admin_set_commission_exemption', { p_app_user_id: userId, p_until: until }, {
+          ok: res => finish(res),
+          reject: () => alert('تعذّر حفظ الإعفاء — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    clearCommissionExemption(userId){ if (me().role!=='admin'){ alert('صلاحية غير كافية: الإعفاء من العمولة للمدير فقط'); return; }
+      const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
+      const finish = () => {
+        u.driver.commissionExemptUntil = '';
+        audit(me().name, `🛡️ إلغاء إعفاء السائق ${u.name} من العمولات — يعود لاستحقاق العمولة من الآن`);
+        save(); render(); tmRefresh();
+      };
+      if (tmLoaded()){
+        tmCall('admin_set_commission_exemption', { p_app_user_id: userId, p_until: null }, {
+          ok: () => finish(),
+          reject: () => alert('تعذّر إلغاء الإعفاء — حاول مجدداً'),
+          fallback: connFail });
+        return;
+      }
+      connFail();
+    },
+    /* ---------- Stage 24 (v60) — BRK reference search ---------- */
+    refSearch(){ const el=document.getElementById('ref-q'); ui.refQuery = el ? el.value : ''; ui.refSearched = true; render(); },
+    refClear(){ ui.refQuery = ''; ui.refSearched = false; render(); },
     /* v38 (Stage 6): centers/zones live in their TABLES (backend/stage6
        s3) — admin edits write them via REST (admin-only RLS) and the
        in-memory lists refresh from the server on success; a failed
@@ -5179,6 +5248,12 @@
     /* v29 (owner order): the header pill shows the user's NAME ONLY — the role
        suffixes (« — مدير» / « — موظف») are gone for every role. */
     document.getElementById('hdr-user').innerHTML = u ? `<span class="chip">${esc(u.name)}</span> <button class="btn-sm btn-ghost" onclick="A.logout()">خروج</button>` : '';
+    /* Stage 24 (v60): the unified ☰ button in the global header is
+       visible only while a passenger/driver is logged in — the admin
+       shell hides this header entirely and keeps its own menu button,
+       and logged-out screens have no menu to open. */
+    const hdrMenu = document.getElementById('hdr-menu');
+    if (hdrMenu) hdrMenu.style.display = (u && u.role !== 'admin' && u.role !== 'staff') ? '' : 'none';
     if (ui.bootError && authSession){ app.innerHTML = bootErrorView(); }
     else if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
@@ -6995,12 +7070,12 @@
      section bodies and the SAME A.setAdminTab navigation (tab ids and
      history keys unchanged). The sprite below is the mockup's SVG symbol
      set, paths verbatim. */
-  const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n  </defs>\n</svg>";
+  const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n    <symbol id=\"i-search\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"m16 16 5 5\"/></symbol>\n  </defs>\n</svg>";
   const ADMIN_GROUPS = [
     ['التحليل', [['dashboard','المؤشرات','i-chart'],['reports','التقارير','i-trend'],['ai','تحليلات ذكية','i-spark'],['audit','سجل العمليات','i-list']]],
-    ['العمليات', [['bookings','الحجوزات','i-ticket'],['trips','الرحلات','i-bus'],['parcels','الأمانات','i-box'],['geo','المناطق','i-map']]],
+    ['العمليات', [['bookings','الحجوزات','i-ticket'],['trips','الرحلات','i-bus'],['parcels','الأمانات','i-box'],['refsearch','بحث برقم مرجعي','i-search'],['geo','المناطق','i-map']]],
     ['المالية', [['pricing','الأسعار والعمولات','i-tag'],['commissions','سجل العمولات','i-receipt'],['subscriptions','الاشتراكات','i-cal'],['payments','المدفوعات','i-card'],['revenue','تقرير الرحلات والإيرادات','i-wallet']]],
-    ['الإدارة', [['users','المستخدمون','i-users'],['approvals','اعتماد السائقين','i-check'],['complaints','الشكاوى','i-buoy']]],
+    ['الإدارة', [['users','المستخدمون','i-users'],['drivers','لوحة السائق','i-users'],['approvals','اعتماد السائقين','i-check'],['complaints','الشكاوى','i-buoy']]],
   ];
   const ADMIN_TITLES = {};
   ADMIN_GROUPS.forEach(g => g[1].forEach(x => { ADMIN_TITLES[x[0]] = x[1]; }));
@@ -7016,6 +7091,8 @@
     else if (t==='bookings') body=adminBookings();
     else if (t==='trips') body=adminTrips();
     else if (t==='parcels') body=adminParcels();
+    else if (t==='refsearch') body=adminRefSearch();
+    else if (t==='drivers') body=adminDriverBoard();
     else if (t==='geo') body=adminGeo(u);
     else if (t==='pricing') body=adminPricing(u);
     else if (t==='commissions') body=adminCommissions();
@@ -7352,6 +7429,95 @@
       ${s&&s.status!=='suspended'?`<button class="btn-sm btn-bad" onclick="A.setSubStatus('${x.id}','suspended')">تعليق</button>`:''}
       ${s&&s.status!=='cancelled'?`<button class="btn-sm btn-bad" onclick="A.setSubStatus('${x.id}','cancelled')">إلغاء</button>`:''}
       ${s&&(s.status==='suspended'||s.status==='cancelled')?`<button class="btn-sm btn-ok" onclick="A.setSubStatus('${x.id}','active')">إعادة تفعيل</button>`:''}</td></tr>`;}).join('')}</table></div>`;
+  }
+  /* ---------- Stage 24 (v60) — «لوحة السائق» (owner queue item 3) ----------
+     One row per APPROVED driver: full name, vehicle (make / year / plate),
+     subscription status (paid until / late / none) and the reward/discipline
+     actions — suspend/reactivate, warn, notify, grant a free month,
+     commission exemption. Deliberately NO trip counts and NO revenue or
+     commission figures on this board (the owner's explicit rule): money
+     lives in the revenue report and the commissions register, not here. */
+  function driverBoardSubCell(x){
+    const s = x.driver.subscription;
+    if (!s) return '<span class="badge warn">لا اشتراك — مستحق</span>';
+    const days = subDaysLeft(s);
+    if (subActive(s)) return `<span class="badge ok">مدفوع حتى ${esc(String(s.end).slice(0,10))}</span>${days !== null && days <= 5 && days >= 0 ? ` <span class="badge warn">⚠️ ${days} أيام متبقية</span>` : ''}`;
+    return `<span class="badge bad">متأخر — انتهى ${esc(String(s.end).slice(0,10))}</span>`;
+  }
+  function driverBoardExemptCell(x){
+    const until = x.driver.commissionExemptUntil || '';
+    if (!until) return '—';
+    const today = new Date(); today.setHours(0,0,0,0);
+    const end = new Date(until + 'T00:00');
+    if (isNaN(end)) return '—';
+    return end >= today ? `<span class="badge ok">🛡️ معفى حتى ${esc(until.slice(0,10))}</span>` : `<span class="muted">انتهى ${esc(until.slice(0,10))}</span>`;
+  }
+  function adminDriverBoard(){
+    const drivers = state.users.filter(x=>x.driver && x.driver.verification==='approved');
+    return `<div class="card"><h2>لوحة السائق — السائقون المعتمدون (${drivers.length})</h2>
+    <p class="muted">لكل سائق: اسمه الكامل ومركبته وحالة اشتراكه، مع إجراءات الإيقاف والإنذار والإشعار ومنح شهر مجاني والإعفاء من العمولة كمكافأة. لا تظهر في هذه اللوحة أعداد رحلات ولا مبالغ مالية — المال في تقرير الإيرادات وسجل العمولات.</p>
+    ${drivers.length ? `<table><tr><th>السائق</th><th>المركبة</th><th>حالة الاشتراك</th><th>إعفاء العمولة</th><th>إجراءات</th></tr>
+    ${drivers.map(x=>{ const v=x.driver.vehicle; const suspended=x.status==='suspended';
+      return `<tr><td><b>${esc(x.name)}</b><br><span class="muted">${esc(x.phone||'')}</span>${x.warnings&&x.warnings.length?`<br><span class="badge warn">⚠️ ${x.warnings.length} إنذار${x.warnings.length>=3?' — وصل للحد':''}</span>`:''}${suspended?'<br><span class="badge bad">⛔ موقوف</span>':''}</td>
+      <td>${v?`${esc(v.make||'—')}${v.year?` — ${esc(String(v.year))}`:''}<br><span class="muted">لوحة ${esc(v.plate||'—')}</span>`:'— لم تُسجَّل مركبة'}</td>
+      <td>${driverBoardSubCell(x)}</td>
+      <td>${driverBoardExemptCell(x)}</td>
+      <td class="row">
+        ${suspended?`<button class="btn-sm btn-ok" onclick="A.setUserStatus('${x.id}',false)">✔️ إعادة تفعيل</button>`:`<button class="btn-sm btn-bad" onclick="A.setUserStatus('${x.id}',true)">⛔ إيقاف الحساب</button>`}
+        <button class="btn-sm btn-ghost" onclick="A.warnUser('${x.id}')">⚠️ إضافة إنذار</button>
+        <button class="btn-sm btn" onclick="A.openDriverNotify('${x.id}')">🔔 إشعار</button>
+        <button class="btn-sm btn" onclick="A.grantFreeMonth('${x.id}')">🎁 منح شهر مجاني</button>
+        <span class="row"><input type="date" id="exempt-until-${x.id}" value="${esc((x.driver.commissionExemptUntil||'').slice(0,10))}" aria-label="إعفاء العمولة حتى"><button class="btn-sm btn-accent" onclick="A.setCommissionExemption('${x.id}')">🛡️ حفظ الإعفاء</button>${x.driver.commissionExemptUntil?`<button class="btn-sm btn-ghost" onclick="A.clearCommissionExemption('${x.id}')">إلغاء الإعفاء</button>`:''}</span>
+        ${ui.notifyFor===x.id?`<span class="row"><input id="notify-text-${x.id}" placeholder="نص الإشعار للسائق…" size="26" maxlength="500"><button class="btn-sm btn-accent" onclick="A.notifyDriver('${x.id}')">إرسال الإشعار</button><button class="btn-sm btn-ghost" onclick="A.cancelDriverNotify()">إلغاء</button></span>`:''}
+      </td></tr>`;}).join('')}</table>` : '<p class="muted">لا سائقين معتمدين بعد.</p>'}</div>`;
+  }
+  /* ---------- Stage 24 (v60) — البحث برقم مرجعي (BRK) ----------
+     One stable reference per booking: ticketCodeOf() ('BRK-XXXXXX',
+     computed from the booking id — the same code on the passenger's
+     ticket and the driver's scan screen). The admin types it (dashes
+     and spaces are ignored) and gets ONE reference screen: the trip,
+     the driver + car, the commission collected, the linked parcels
+     (same driver, same route) and the linked complaints (filed by the
+     passenger or about the driver). Read-only — nothing here edits. */
+  function refNorm(q){ return String(q || '').trim().toUpperCase().replace(/[\s\-–—]/g, ''); }
+  function findBookingByRef(q){
+    const nq = refNorm(q);
+    if (!nq) return null;
+    return (state.bookings || []).find(b => refNorm(ticketCodeOf(b)) === nq || String(b.id || '') === String(q || '').trim()) || null;
+  }
+  function adminRefSearch(){
+    const b = ui.refSearched ? findBookingByRef(ui.refQuery) : null;
+    const trip = b && b.tripId ? (state.trips || []).find(t => t.id === b.tripId) : null;
+    const comm = b ? (state.commissions || []).find(c => c.kind === 'passenger' && c.refId === b.id) : null;
+    const parcels = b ? (state.parcels || []).filter(p => p.driverId === b.driverId && p.fromId === b.fromId && p.toId === b.toId) : [];
+    const complaints = b ? (state.complaints || []).filter(c => c.userId === b.passengerId || c.userId === b.driverId) : [];
+    const drv = b ? state.users.find(u => u.id === b.driverId) : null;
+    const commCell = !b ? '' : (comm ? `<b>${comm.amount.toFixed(2)} د.أ</b> <span class="muted">(${esc(comm.refCode || '')} — ${esc(statusAr(comm.status))})</span>`
+      : b.is_private ? 'لا عمولة — حجز خاص (بلا عمولة بقرار المالك)'
+      : b.status !== 'completed' ? 'تُسجَّل عند إكمال الرحلة'
+      : 'لم تُسجَّل عمولة');
+    return `<div class="card"><h2>بحث برقم مرجعي (BRK)</h2>
+    <p class="muted">أدخل الرقم المرجعي من تذكرة الراكب (مثال: BRK-388268) — الشرطات والمسافات لا تهم.</p>
+    <div class="row"><input id="ref-q" placeholder="BRK-…" value="${esc(ui.refQuery || '')}" style="flex:1;min-width:180px"><button class="btn btn-accent" onclick="A.refSearch()">🔍 بحث</button><button class="btn btn-ghost" onclick="A.refClear()">مسح</button></div>
+    ${ui.refSearched && !b ? `<p class="muted">لا يوجد حجز بهذا الرقم المرجعي — تأكد من الرقم وحاول مجدداً.</p>` : ''}
+    ${b ? `<div class="card"><h2>🎫 ${esc(ticketCodeOf(b))} — <span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></h2>
+    <table>
+    <tr><th>المسار</th><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td></tr>
+    <tr><th>الموعد</th><td>${esc(String(b.datetime).replace('T',' '))}</td></tr>
+    ${trip ? `<tr><th>الرحلة المنشورة</th><td>${esc(centerName(trip.fromId))} ← ${esc(centerName(trip.toId))} — ${esc(String(trip.datetime).replace('T',' '))} — ${esc(statusAr(trip.status))}</td></tr>` : ''}
+    <tr><th>الراكب</th><td>${esc(b.passengerName || '')} — ${esc(b.passengerPhone || '')}</td></tr>
+    <tr><th>السائق</th><td>${esc(b.driverName || (drv ? drv.name : ''))} — ${esc(b.driverPhone || (drv ? drv.phone : ''))}</td></tr>
+    <tr><th>المركبة</th><td>${drv && drv.driver && drv.driver.vehicle ? `${esc(drv.driver.vehicle.make || '')}${drv.driver.vehicle.year ? ' — ' + esc(String(drv.driver.vehicle.year)) : ''} — لوحة ${esc(drv.driver.vehicle.plate || '')}` : '—'}</td></tr>
+    <tr><th>المقاعد</th><td>${esc(String(b.seats || ''))}</td></tr>
+    <tr><th>الأجرة</th><td>${b.price_snapshot ? `<b>${Number(b.price_snapshot.total).toFixed(2)} د.أ</b>` : '—'}</td></tr>
+    <tr><th>الدفع</th><td>${b.paymentMethod === 'cliq' ? 'كليك' : 'كاش'} — <span class="badge ${paymentSettled(b) ? 'ok' : 'warn'}">${paymentSettled(b) ? 'مؤكد من السائق' : 'بانتظار التأكيد'}</span></td></tr>
+    <tr><th>عمولة المنصة</th><td>${commCell}</td></tr>
+    </table>
+    <h3>الأمانات المرتبطة (نفس السائق ونفس المسار)</h3>
+    ${parcels.length ? `<table><tr><th>الأمانة</th><th>المسار</th><th>الحالة</th><th>الأجرة</th></tr>${parcels.map(p => `<tr><td>${esc(p.senderName || '')} ← ${esc(p.receiverName || '')}</td><td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(statusAr(p.status))}</td><td>${p.price_snapshot ? Number(p.price_snapshot.total).toFixed(2) + ' د.أ' : '—'}</td></tr>`).join('')}</table>` : '<p class="muted">لا أمانات مرتبطة بهذا الحجز.</p>'}
+    <h3>الشكاوى المرتبطة (من الراكب أو على السائق)</h3>
+    ${complaints.length ? `<table><tr><th>من</th><th>النص</th><th>الحالة</th></tr>${complaints.map(c => `<tr><td>${esc(c.userName || '')}</td><td>${esc(c.text || '')}</td><td><span class="badge ${c.status==='resolved'?'ok':'warn'}">${c.status==='resolved'?'تم الحل':'مفتوحة'}</span></td></tr>`).join('')}</table>` : '<p class="muted">لا شكاوى مرتبطة بهذا الحجز.</p>'}
+    </div>` : ''}</div>`;
   }
   function adminPayments(){
     const statusCell = p => {
