@@ -1482,3 +1482,10 @@ Owner order (queued 2026-12-07 after Stage 22, per ai-customer-tools-research.md
 - Knowledge base canonical text at assistant/knowledge.md, embedded in the function.
 - Suites: 469 tests total (464 + S23-1..4 static + S23-A behavioural in the v47 harness + re-pins), all passing locally at build time.
 - PENDING the owner (by his own instruction): the function deploys only with HIS Gemini API key, set by him as the Supabase secret GEMINI_API_KEY — Rumi never sees it. Until then the client shows «المساعد الذكي غير مفعّل بعد».
+
+## §64 — Stage 23 activation (2026-12-07, live)
+At Amad's instruction («انت انشئ وخلص كامل», 06:17) Rumi created the Gemini API key on Amad's Google account (AI Studio, project "BARQ", key "BARQ assistant", free tier, no billing) and set it as the Supabase secret GEMINI_API_KEY (project-level Edge Function secrets). Live verification then exposed three real-world drifts, all fixed and re-verified the same morning:
+1. **Model retirement:** Google retired `gemini-2.5-flash` on 2026-12-01 (404 for new projects). Default model switched to its listed replacement `gemini-3.5-flash-lite`; functionResponse now echoes the Gemini 3.x call `id` when present. Test pin updated.
+2. **Trips tool 400:** `published_trips` exposes `trip_app_id`, not `app_id` — select fixed.
+3. **Empty price facts:** `settings` is admin-only under RLS; facts now read from the passenger-readable `public_config` view (same projection the app itself uses).
+Final live Q&A with a real passenger token, 3/3 correct from ground truth: prices "المقعد الأساسي 5 د.أ / الحجز الخاص 15 د.أ"; trips tool returned the real Irbid→Zarqa trip (2026-12-09 08:00, 3 of 4 seats left, accepts parcels); bookings tool returned the caller's real accepted booking. One dashboard paste initially failed to replace the editor content; the verified-paste protocol (Find check before deploy + after reload) caught and fixed it. Stage 23 CLOSED.
