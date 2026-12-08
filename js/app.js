@@ -298,13 +298,16 @@
     const token = authSession.access_token;
     try { fetch(authUrl('/logout'), { method: 'POST', headers: { apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' } }).catch(() => {}); } catch(e){}
   }
-  /* Phone -> email resolution for the login form (email_for_phone RPC —
-     granted to anon because it must run BEFORE sign-in; it returns only
-     the email for an exact phone match). */
-  function rpcEmailForPhone(phone){
-    if (!CFG) return Promise.resolve(null);
-    return fetch(CFG.supabaseUrl + '/rest/v1/rpc/email_for_phone', { method: 'POST', headers: sbAnonHeaders(), body: JSON.stringify({ p_phone: String(phone || '') }) })
-      .then(async r => { if (!r.ok) throw new Error('email_for_phone ' + r.status); const j = await r.json().catch(() => null); return (typeof j === 'string' && j) ? j : null; });
+  /* Phone sign-in runs entirely on the server (phone-login Edge
+     Function): the client sends phone + password and receives the Auth
+     session. No phone -> email resolution exists on the client. */
+  function phoneLogin(phone, password){
+    if (!CFG) return Promise.reject(new Error('no config'));
+    return fetch(CFG.supabaseUrl + '/functions/v1/phone-login', {
+      method: 'POST',
+      headers: { apikey: CFG.supabaseAnonKey, Authorization: 'Bearer ' + CFG.supabaseAnonKey, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: String(phone || ''), password: String(password || '') }),
+    }).then(async r => { const j = await r.json().catch(() => null); if (!r.ok || !j || !j.access_token) throw new Error('phone-login ' + r.status); return j; });
   }
   /* One RPC round-trip with the user's JWT; on a 401 (token rejected
      despite the freshness check) refresh once and retry once. */
@@ -2378,9 +2381,9 @@
        session if needed and reload every table. */
     retryBoot(){ ui.bootError = false; render(); bootSync(); },
     /* v33 (Stage 1): sign-in is decided by SUPABASE AUTH alone. The
-       identifier may be the email OR the phone number (a phone is first
-       resolved to its account email via the email_for_phone RPC, then the
-       password is checked by Auth). One generic error for unknown
+       identifier may be the email OR the phone number (a phone sign-in
+       runs server-side through the phone-login function, which returns
+       the Auth session). One generic error for unknown
        identifier and wrong password alike — no account enumeration. The
        error is INLINE on the form (alert() does not surface in the
        PWA/webview): stored in ui.loginError, painted into #login-error
@@ -2398,9 +2401,9 @@
         if (e){ e.textContent = LOGIN_ERROR_MSG; e.style.display=''; } else render();
       };
       try {
-        let email = ident;
-        if (!/@/.test(ident)) { email = await rpcEmailForPhone(ident); if (!email) { fail(); return; } }
-        const sess = await authSignIn(email, pw);
+        let sess;
+        if (!/@/.test(ident)) { sess = await phoneLogin(ident, pw); }
+        else { sess = await authSignIn(ident, pw); }
         storeAuthSession(sess);
         /* v38 (Stage 6): the shell's data IS the tables — load them all
            before opening the shell; if the core stores fail, the

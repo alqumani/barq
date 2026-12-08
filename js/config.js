@@ -7,7 +7,7 @@
 
    FOUNDATION STAGE 1 (v33, 2026-12-05 — backend/stage1-auth-rls.sql):
    sign-in is Supabase Auth (this file's URL + anon key reach the Auth API
-   and the email_for_phone RPC only), and the app_state blob is read/written
+   and the phone-login function only), and the app_state blob is read/written
    exclusively through the pull_state/push_state RPCs with the signed-in
    user's JWT — the SQL drops the app_state demo policy and revokes its
    direct table privileges. Until that SQL is applied the live project
