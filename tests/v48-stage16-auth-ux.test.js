@@ -148,13 +148,14 @@ test('A8: forgot-password placement — directly under the login password field,
 });
 
 test('A9: the four auth actions are byte-identical to v47 (sha256 body pins); field names unchanged', () => {
+  /* v69: A.login was deliberately restructured (sign-in path rework) — its pin is the v69 body; the other three actions keep their v47 pins. */
   const pin = (start, end) => {
     const s = app.indexOf(start); assert.ok(s >= 0, `pin start found: ${start.slice(0, 40)}`);
     const e = app.indexOf(end, s); assert.ok(e >= 0, `pin end found for ${start.slice(0, 40)}`);
     return createHash('sha256').update(app.slice(s, e + end.length)).digest('hex');
   };
   assert.equal(pin('    async login(ev){ ev.preventDefault(); const f=ev.target;', '        fail();\n      }\n    },'),
-    'b9db2612c60d7bfae1d877cb951557c7d7af5eea878f6213baf4d9b6c4181d76', 'A.login body unchanged');
+    'b37a4deb837fa8a636baa251356e76dd4b3f78dd873a9ba85d6b7a00f1cf5ca4', 'A.login body matches the v69 pin');
   assert.equal(pin('    async register(ev){ ev.preventDefault(); const f=ev.target;', '      landOnDefaultTab(u); navSeed(); render();\n    },'),
     '00d0f312fdcc743c0b3880f807c05348fa96afe83f405eb44f3ea67ca212a954', 'A.register body unchanged');
   assert.equal(pin('    forgotPassword(ev){', '    forgotPassword(ev){ if (ev) ev.preventDefault(); ui.resetOpen = true; ui.resetMsg = null; render(); },'),
@@ -170,8 +171,8 @@ test('A9: the four auth actions are byte-identical to v47 (sha256 body pins); fi
     'login password keeps its loginFieldEdit hook');
 });
 
-test('A10: version pins — footer 50, cache barq-v68, config header Stage 16', () => {
-  assert.ok(index.includes('برق — الإصدار 68'), 'footer stamp «الإصدار 68»');
-  assert.ok(sw.includes("const CACHE = 'barq-v68'"), 'service worker cache barq-v68');
+test('A10: version pins — footer 50, cache barq-v69, config header Stage 16', () => {
+  assert.ok(index.includes('برق — الإصدار 69'), 'footer stamp «الإصدار 69»');
+  assert.ok(sw.includes("const CACHE = 'barq-v69'"), 'service worker cache barq-v69');
   assert.ok(config.includes('STAGE 16 (v48'), 'config header carries the Stage 16 block');
 });
