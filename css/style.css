@@ -706,6 +706,16 @@ body.bq-admin-mode > main{max-width:none;padding:0}
   .bqdash table.resp-cards td::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:2px}
   .bqdash table.resp-cards td.row{display:flex;flex-direction:column;align-items:stretch;gap:8px}
   .bqdash table.resp-cards td.row .btn-sm{width:100%}
+  /* v80 (stage 6): ALL admin tables become phone cards, not only
+     bookings — no horizontal scrolling inside rows on the owner's
+     phone. Cells without data-label simply stack. */
+  .bqdash .tbl-wrap>table{min-width:0}
+  .bqdash .tbl-wrap table{background:transparent;border:0}
+  .bqdash .tbl-wrap table tr:first-child{display:none}
+  .bqdash .tbl-wrap table tr{display:block;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:4px 14px;margin-bottom:12px;box-shadow:var(--shadow-sm)}
+  .bqdash .tbl-wrap table td{display:block;border-bottom:1px solid var(--line);padding:9px 0;text-align:right}
+  .bqdash .tbl-wrap table td:last-child{border-bottom:0}
+  .bqdash .tbl-wrap table td[data-label]::before{content:attr(data-label);display:block;font-size:11px;font-weight:700;color:var(--muted);margin-bottom:2px}
 }
 @media (max-width:480px){
   .bqdash .kpi{padding:12px}
