@@ -70,7 +70,7 @@ test('S28-2: the controls keep their exact ids, bindings and values — the filt
 });
 
 test('S28-3: the reset — one obvious button, exact label, inside the bar, brand styling', () => {
-  assert.ok(APP_JS.includes('<button type="button" class="btn bf-reset" onclick="A.boardReset()">إعادة تعيين الفلاتر</button>'), 'the reset button: brand .btn, exact label, the existing boardReset action');
+  assert.ok(APP_JS.includes('<button type="button" class="btn bf-reset" data-act="boardReset">إعادة تعيين الفلاتر</button>'), 'the reset button: brand .btn, exact label, the existing boardReset action');
   assert.equal(APP_JS.split('إعادة تعيين الفلاتر').length - 1, 1, 'exactly one «إعادة تعيين الفلاتر» reset exists in the app');
   assert.ok(!APP_JS.includes('<p class="row"><button type="button" class="btn-sm btn-ghost" onclick="A.boardReset()">'), 'the old below-the-grid ghost placement is gone');
   assert.ok(CSS.includes('--brand:#F4C430'), 'the brand yellow #F4C430 the .btn paints with is unchanged');
@@ -137,8 +137,8 @@ test('S28-7: scope guard — nothing outside the filter area moved', () => {
 });
 
 test('S28-8: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 77'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v77'"), 'the service-worker cache is barq-v77');
+  assert.ok(INDEX.includes('برق — الإصدار 78'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v78'"), 'the service-worker cache is barq-v78');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';

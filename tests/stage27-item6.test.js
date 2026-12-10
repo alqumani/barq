@@ -146,8 +146,8 @@ test('S27-8: identity and structure untouched — yellow/black/off-white, black 
 });
 
 test('S27-9: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 77'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v77'"), 'the service-worker cache is barq-v77');
+  assert.ok(INDEX.includes('برق — الإصدار 78'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v78'"), 'the service-worker cache is barq-v78');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';

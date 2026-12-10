@@ -61,7 +61,7 @@ test('S31-1: LOGIC FREEZE — the id + handler inventory is identical to the pre
   assert.deepEqual(now.handlers, SNAPSHOT.handlers, 'every inline handler string stands, with the same multiplicity');
   const total = (m) => Object.values(m).reduce((a, b) => a + b, 0);
   assert.equal(total(now.ids), 101, '101 id attributes in total');
-  assert.equal(total(now.handlers), 263, '263 inline handler attributes in total');
+  assert.equal(total(now.handlers), 186, '186 inline handler attributes in total (v78 delegation migrated 77)');
 });
 
 test('S31-2: the composition layer — placement and identity', () => {
@@ -167,8 +167,8 @@ test('S31-8: admin shell — dashboard alignment + one section-head treatment, f
 });
 
 test('S31-9: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 77'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v77'"), 'the service-worker cache is barq-v77');
+  assert.ok(INDEX.includes('برق — الإصدار 78'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v78'"), 'the service-worker cache is barq-v78');
   // The v67 stamps are built dynamically so this file itself carries
   // no literal v67 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';

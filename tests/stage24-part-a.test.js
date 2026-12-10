@@ -116,8 +116,8 @@ test('S24-5: the BRK reference search — normalisation, lookup and the referenc
 });
 
 test('S24-6: version stamps — v68 everywhere (re-pinned by Stage 31), no v67 stamp left', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 77'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v77'"), 'the service-worker cache is barq-v77');
+  assert.ok(INDEX.includes('برق — الإصدار 78'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v78'"), 'the service-worker cache is barq-v78');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp for the Stage 28 scan to trip over.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';

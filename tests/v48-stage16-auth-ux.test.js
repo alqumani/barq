@@ -51,8 +51,8 @@ const byName = n => inputTags.filter(t => t.includes(`name="${n}"`));
 test('A1: tabs — ui.authTab defaults to login; the card opens with the two tabs; each tab shows only its own form', () => {
   assert.ok(app.includes("authTab:'login'"), 'ui.authTab initialised to login');
   assert.ok(LV.includes('class="tabs auth-tabs"'), 'tab bar markup present at the top of the card');
-  assert.ok(LV.includes(`onclick="A.setAuthTab('login')">تسجيل الدخول</button>`), 'login tab labelled «تسجيل الدخول»');
-  assert.ok(LV.includes(`onclick="A.setAuthTab('register')">حساب جديد</button>`), 'register tab labelled «حساب جديد»');
+  assert.ok(LV.includes(`data-act="setAuthTab" data-arg="login">تسجيل الدخول</button>`), 'login tab labelled «تسجيل الدخول»');
+  assert.ok(LV.includes(`data-act="setAuthTab" data-arg="register">حساب جديد</button>`), 'register tab labelled «حساب جديد»');
   assert.ok(LV.includes("ui.authTab!=='register'?' active':''"), 'login tab active unless register is chosen');
   assert.ok(LV.includes("ui.authTab==='register'?' active':''"), 'register tab active when chosen');
   assert.ok(app.includes("setAuthTab(t){ ui.authTab = (t === 'register') ? 'register' : 'login'; render(); }"),
@@ -171,8 +171,8 @@ test('A9: the four auth actions are byte-identical to v47 (sha256 body pins); fi
     'login password keeps its loginFieldEdit hook');
 });
 
-test('A10: version pins — footer 50, cache barq-v77, config header Stage 16', () => {
-  assert.ok(index.includes('برق — الإصدار 77'), 'footer stamp «الإصدار 77»');
-  assert.ok(sw.includes("const CACHE = 'barq-v77'"), 'service worker cache barq-v77');
+test('A10: version pins — footer 50, cache barq-v78, config header Stage 16', () => {
+  assert.ok(index.includes('برق — الإصدار 78'), 'footer stamp «الإصدار 78»');
+  assert.ok(sw.includes("const CACHE = 'barq-v78'"), 'service worker cache barq-v78');
   assert.ok(config.includes('STAGE 16 (v48'), 'config header carries the Stage 16 block');
 });

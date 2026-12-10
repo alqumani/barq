@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v77) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v78) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -102,7 +102,7 @@ test('D3: bottom bar = المؤشرات / الحجوزات / الرحلات + ا
   const targets = [...nav.matchAll(/data-target="([^"]+)"/g)].map(m => m[1]);
   assert.deepEqual(targets, ['dashboard', 'bookings', 'trips'], 'three tab buttons, mockup order');
   assert.ok(nav.includes('المزيد') && nav.includes('A.dashMenu(true)'), 'المزيد opens the drawer');
-  assert.equal((nav.match(/A\.setAdminTab/g) || []).length, 3, 'exactly three tab navigations');
+  assert.equal((nav.match(/data-act="setAdminTab"/g) || []).length, 3, 'exactly three tab navigations');
 });
 
 test('D4: KPI cards — mockup order, chip classes, the SAME expressions as the old dashboard', () => {
@@ -132,9 +132,9 @@ test('D5: attention panel — live predicates, verbatim empty state, wired rows 
   assert.ok(DASH.includes('pendingApprovals === 0 && openComplaints === 0'), 'empty state only when both are zero');
   assert.ok(DASH.includes('<strong>لا يوجد شيء معلّق الآن</strong>'), 'empty-state headline verbatim');
   assert.ok(DASH.includes('<p>طلبات اعتماد السائقين والشكاوى المفتوحة تظهر هنا فور وصولها.</p>'), 'empty-state line verbatim');
-  assert.ok(DASH.includes("A.setAdminTab('approvals')") && DASH.includes('طلبات اعتماد سائقين بانتظار المراجعة: ${pendingApprovals}'),
+  assert.ok(DASH.includes('data-act="setAdminTab" data-arg="approvals"') && DASH.includes('طلبات اعتماد سائقين بانتظار المراجعة: ${pendingApprovals}'),
     'pending-approvals row navigates to approvals');
-  assert.ok(DASH.includes("A.setAdminTab('complaints')") && DASH.includes('شكاوى مفتوحة بانتظار المعالجة: ${openComplaints}'),
+  assert.ok(DASH.includes('data-act="setAdminTab" data-arg="complaints"') && DASH.includes('شكاوى مفتوحة بانتظار المعالجة: ${openComplaints}'),
     'open-complaints row navigates to complaints');
   assert.ok(DASH.includes('<h2>يحتاج إلى إجراء</h2>') && DASH.includes('<h2>اختصارات</h2>'), 'both panels present');
   for (const [tab, lbl] of [['approvals', 'اعتماد السائقين'], ['pricing', 'الأسعار والعمولات'], ['complaints', 'الشكاوى'], ['revenue', 'تقرير الإيرادات']])
@@ -151,7 +151,7 @@ test('D6: shell structure, presentation-only drawer action, untouched navigation
   assert.ok(VIEW.includes('<div class="pagehead"><h1>${title}</h1>'), 'page head carries the section title');
   assert.ok(VIEW.includes("toLocaleDateString('ar-JO-u-nu-latn',{timeZone:'Asia/Amman',weekday:'long',day:'numeric',month:'long',year:'numeric'})"),
     'page head date uses the contract format (Stage 26: pinned to Asia/Amman, locale unchanged)');
-  assert.ok(VIEW.includes('onclick="A.logout()"') && VIEW.includes('تسجيل الخروج'), 'drawer footer uses the EXISTING logout action');
+  assert.ok(VIEW.includes('data-act="logout"') && VIEW.includes('تسجيل الخروج'), 'drawer footer uses the EXISTING logout action');
   assert.ok(VIEW.includes('aria-current="page"'), 'active section is marked aria-current');
   assert.ok(!VIEW.includes('class="tabs"'), 'the old .tabs strip is gone');
   assert.ok(!app.includes('لوحة تحكم BARQ'), 'the old dashboard heading is gone everywhere');
@@ -199,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 77'), 'footer stamp «الإصدار 77»');
-  assert.ok(sw.includes("const CACHE = 'barq-v77'"), 'service worker cache barq-v77');
+  assert.ok(index.includes('برق — الإصدار 78'), 'footer stamp «الإصدار 78»');
+  assert.ok(sw.includes("const CACHE = 'barq-v78'"), 'service worker cache barq-v78');
 });

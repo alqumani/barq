@@ -148,13 +148,13 @@ test('S26-9: logout lives only in the menu — the header keeps the name chip on
   assert.ok(!APP_JS.includes('onclick="A.logout()">خروج</button>'), 'the top «خروج» button is gone from the whole client');
   const menuRows = APP_JS.split("menuRow(ic('logout'),'تسجيل الخروج'").length - 1;
   assert.equal(menuRows, 2, '«تسجيل الخروج» is a menu row in BOTH shells (passenger + driver)');
-  assert.ok(APP_JS.includes('<button class="item" onclick="A.logout()">') && APP_JS.includes('تسجيل الخروج</button>'), 'the admin drawer footer keeps «تسجيل الخروج»');
+  assert.ok(APP_JS.includes('<button class="item" data-act="logout">') && APP_JS.includes('تسجيل الخروج</button>'), 'the admin drawer footer keeps «تسجيل الخروج»');
   assert.ok(APP_JS.includes('logout(){'), 'the logout action itself is untouched');
 });
 
 test('S26-10: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 77'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v77'"), 'the service-worker cache is barq-v77');
+  assert.ok(INDEX.includes('برق — الإصدار 78'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v78'"), 'the service-worker cache is barq-v78');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
