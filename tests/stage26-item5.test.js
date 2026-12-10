@@ -153,8 +153,8 @@ test('S26-9: logout lives only in the menu — the header keeps the name chip on
 });
 
 test('S26-10: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 80'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v80'"), 'the service-worker cache is barq-v80');
+  assert.ok(INDEX.includes('برق — الإصدار 81'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v81'"), 'the service-worker cache is barq-v81');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
