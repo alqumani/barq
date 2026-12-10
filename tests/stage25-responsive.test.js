@@ -184,8 +184,8 @@ test('S25-9: scope guard — Items 5/6/7 are untouched by this stage', () => {
 });
 
 test('S25-10: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 70'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v70'"), 'the service-worker cache is barq-v70');
+  assert.ok(INDEX.includes('برق — الإصدار 71'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v71'"), 'the service-worker cache is barq-v71');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';

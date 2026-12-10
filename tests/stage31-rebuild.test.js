@@ -167,8 +167,8 @@ test('S31-8: admin shell — dashboard alignment + one section-head treatment, f
 });
 
 test('S31-9: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 70'), 'the footer reads v68');
-  assert.ok(SW.includes("const CACHE = 'barq-v70'"), 'the service-worker cache is barq-v70');
+  assert.ok(INDEX.includes('برق — الإصدار 71'), 'the footer reads v68');
+  assert.ok(SW.includes("const CACHE = 'barq-v71'"), 'the service-worker cache is barq-v71');
   // The v67 stamps are built dynamically so this file itself carries
   // no literal v67 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
