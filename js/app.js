@@ -537,14 +537,14 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF.identity._promise) return REF.identity._promise;
     REF.identity._promise = Promise.all([
-      sbRest('GET', 'profiles?select=id,app_user_id,role,email'),
-      sbRest('GET', 'users?select=*'),
-      sbRest('GET', 'driver_profiles?select=*'),
-      sbRest('GET', 'vehicles?select=*'),
-      sbRest('GET', 'documents?select=*'),
-      sbRest('GET', 'subscriptions?select=*'),
+      sbRest('GET', 'profiles?select=id,app_user_id,role,email&limit=1000'),
+      sbRest('GET', 'users?select=*&limit=1000'),
+      sbRest('GET', 'driver_profiles?select=*&limit=1000'),
+      sbRest('GET', 'vehicles?select=*&limit=1000'),
+      sbRest('GET', 'documents?select=*&limit=1000'),
+      sbRest('GET', 'subscriptions?select=*&limit=1000'),
       sbRest('GET', 'points_log?select=*&order=created_at.desc&limit=500'),
-      sbRest('GET', 'public_identity?select=*')
+      sbRest('GET', 'public_identity?select=*&limit=1000')
     ]).then(([authProfiles, users, profiles, vehicles, documents, subs, points, pub]) => {
       if (!Array.isArray(users)) throw new Error('identity empty');
       REF.identity.users = users || [];
@@ -1545,15 +1545,41 @@
   }
   function pollTables(){
     if (!CFG || !authSession || !session) return;
+    if (typeof document !== 'undefined' && document.hidden) return; // v75: no polling while hidden
     if (userIsTyping()) return; // never yank a form out from under the user
     REF._promise = null; REF.identity._promise = null; REF.tripsMoney._promise = null;
     REF.complaints._promise = null; REF.notifs._promise = null; REF.centersZones._promise = null;
-    loadAllTables().then(() => { try { render(); } catch(e){} });
+    loadAllTables().then(() => { try { render(); } catch(e){ logError('poll-render', e); } });
   }
+  /* v75 (neutral audit): toast notifications replace blocking alert()
+     for user feedback; logError keeps a small local ring buffer so
+     silent failures leave a trace. */
+  function logError(where, e){
+    try {
+      const buf = JSON.parse(localStorage.getItem('barq_errors') || '[]');
+      buf.push({ at: new Date().toISOString(), where, msg: String(e && e.message || e) });
+      localStorage.setItem('barq_errors', JSON.stringify(buf.slice(-30)));
+    } catch(_){}
+    if (typeof console !== 'undefined') console.warn('[barq]', where, e);
+  }
+  function toast(msg){
+    if (typeof document === 'undefined' || !document.body) return;
+    let box = document.getElementById('bq-toasts');
+    if (!box){ box = document.createElement('div'); box.id = 'bq-toasts';
+      box.setAttribute('aria-live', 'polite');
+      box.style.cssText = 'position:fixed;inset-inline:16px;bottom:calc(84px + env(safe-area-inset-bottom));z-index:90;display:flex;flex-direction:column;gap:8px;pointer-events:none';
+      document.body.appendChild(box); }
+    const el = document.createElement('div');
+    el.textContent = String(msg);
+    el.style.cssText = 'background:#111111;color:#fff;border-inline-start:4px solid #F4C430;border-radius:12px;padding:12px 16px;font-size:14.5px;line-height:1.6;box-shadow:0 8px 24px rgba(0,0,0,.3)';
+    box.appendChild(el);
+    setTimeout(() => { el.remove(); }, 4200);
+  }
+  if (typeof window !== 'undefined') window.alert = toast;
   function bootSync(){
     /* v41 (Stage 9): splash lifetime — ~1.2s over the first paint. */
     if (ui.splash && typeof setTimeout === 'function'){
-      const tSplash = setTimeout(() => { ui.splash = false; try { render(); } catch(e){} }, 1200);
+      const tSplash = setTimeout(() => { ui.splash = false; try { render(); } catch(e){} }, 350);
       if (tSplash && typeof tSplash.unref === 'function') tSplash.unref(); // Node test runners: never hold the process open
     }
     if (CFG && authSession){
