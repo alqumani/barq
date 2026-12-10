@@ -3155,7 +3155,7 @@
       if (!c.fromId || !c.toId || c.fromId===c.toId){ alert('اختر مركز وصول مختلفاً عن مركز الانطلاق'); return; }
       const price = chatPrice(c);
       const pp = c.pickupPath;
-      const b = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
+      const b = { id:uid('booking'), clientKey:'ck-booking-'+crypto.randomUUID(), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
         fromId:c.fromId, toId:c.toId, pickupZoneId: pp ? null : baseZoneId(c.fromId), dropoffZoneId: baseZoneId(c.toId),
         pickupPath: pp || null, deliveryPath:null, pickupLocality: pp ? pp.locality : null, deliveryLocality:null,
         pickupType:'center', pickupAddress:'', pickupLat:null, pickupLng:null,
@@ -3231,7 +3231,7 @@
       // NOW / LATER: with «الآن» the datetime input is not rendered at all — the
       // request is stamped immediate (trip time = right now, immediate:true).
       const isNow = bookFormValues().when==='now';
-      const b = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
+      const b = { id:uid('booking'), clientKey:'ck-booking-'+crypto.randomUUID(), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:null, driverId:null,
         fromId:from, toId:to, pickupZoneId:pz?pz.id:null, dropoffZoneId:dz?dz.id:null,
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
         pickupType:'center', // no pickup-method selector anymore (owner 2026-12-04): pickup = center + zone + exact address; 'center' is the internal default so stored data/pricing stay unchanged
@@ -3546,7 +3546,7 @@
       // submitBook CliQ handling (pending_driver_confirmation + ONE payment
       // record) — the fare still flows passenger → driver directly.
       const payM = (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId && ui.confirm.paymentMethod==='cliq') ? 'cliq' : 'cash';
-      const bk = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
+      const bk = { id:uid('booking'), clientKey:'ck-booking-'+crypto.randomUUID(), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
         fromId:segBoard, toId:segAlight, pickupZoneId:baseZoneId(segBoard), dropoffZoneId:baseZoneId(segAlight), pickupType:'center', pickupAddress:'',
         datetime:t.datetime, seats, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price),
         boardIdx:bi, alightIdx:ai, seatNumbers:selSeats.slice() };
@@ -3615,7 +3615,7 @@
       if (t.status !== 'open' || (t.bookedSeats||0) > 0){ ui.confirm=null; alert('تعذّر إتمام الحجز الخاص: السيارة لم تعد شاغرة بالكامل أو الرحلة مغلقة'); render(); return; }
       const payM = (ui.confirm && ui.confirm.kind==='private' && ui.confirm.tripId===tripId && ui.confirm.paymentMethod==='cliq') ? 'cliq' : 'cash';
       const price = privatePriceOf(t);
-      const bk = { id:uid('booking'), clientKey:'ck-booking-'+Date.now()+'-'+Math.floor(Math.random()*1e6), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
+      const bk = { id:uid('booking'), clientKey:'ck-booking-'+crypto.randomUUID(), passengerId:u.id, passengerName:u.name, passengerPhone:u.phone, tripId:t.id, driverId:t.driverId,
         fromId:t.fromId, toId:t.toId, pickupZoneId:baseZoneId(t.fromId), dropoffZoneId:baseZoneId(t.toId), pickupType:'center', pickupAddress:'',
         datetime:t.datetime, seats:t.vehicleCapacity, status:'accepted', paymentMethod:payM, triedDriverIds:[], price_snapshot:P.createPriceSnapshot(price), isPrivate:true };
       hideClientKey(bk, bk.clientKey);
@@ -3785,7 +3785,7 @@
          retried submit returns the existing trip instead of publishing
          twice. The table row is created first (RPC); the blob trip is the
          mirror and keeps the server app id for the overlay. */
-      const trip = { id:uid('trip'), clientKey:'ck-trip-'+Date.now()+'-'+Math.floor(Math.random()*1e6), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
+      const trip = { id:uid('trip'), clientKey:'ck-trip-'+crypto.randomUUID(), driverId:u.id, fromId:f.fromId.value, toId:f.toId.value, datetime:f.datetime.value,
         vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
         stops: locEff ? stops.concat([locEff]) : stops,
         stopLabels: stops.map(id => centerName(id)).concat(locName ? [locName] : []),
@@ -4092,7 +4092,7 @@
       // PRICING itself stays size/weight-based, as before — zones/paths are
       // location data for dispatch and display, not price inputs, for parcels).
       const pickPath = formPath(f, pf, 'pickup'), delPath = formPath(f, pf, 'delivery');
-      const created = { id:uid('parcel'), clientKey:'ck-parcel-'+Date.now()+'-'+Math.floor(Math.random()*1e6), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
+      const created = { id:uid('parcel'), clientKey:'ck-parcel-'+crypto.randomUUID(), senderId:u.id, senderName:u.name, driverId:null, fromId:f.fromId.value, toId:f.toId.value,
         pickupZoneId: pickPath ? null : (f.pickupZoneId ? f.pickupZoneId.value : (pf.pickupZoneId||null)),
         deliveryZoneId: delPath ? null : (f.deliveryZoneId ? f.deliveryZoneId.value : (pf.deliveryZoneId||null)),
         pickupPath:pickPath, deliveryPath:delPath, pickupLocality:pickPath?pickPath.locality:null, deliveryLocality:delPath?delPath.locality:null,
