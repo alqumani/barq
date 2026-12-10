@@ -4747,50 +4747,52 @@
       }
       connFail();
     },
-    savePricing(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
-      const f=ev.target;
+    /* Audit batch 4: pricing-form validation extracted from savePricing —
+       returns the parsed values, or null after alerting on the first
+       invalid field (any invalid field aborts the whole save). */
+    pricingFormValues(f){
       // Validation (v23 «إعدادات التسعير والنقاط»): every money/points value must
       // be a non-negative number and the distance-tier boundaries strictly
       // ascending. ANY invalid field aborts the whole save — settings stay as-is.
       const num = (name) => { const el=f[name]; if (!el) return null; const v=parseFloat(el.value); return isNaN(v) ? null : v; };
       const vals = {};
       for (const k of ['baseFare','subzoneSurcharge','outsideSurcharge','commP','commPc','subPrice','fSmall','fMedium','fLarge']){
-        const v=num(k); if (v===null || v<0){ alert('تحقق من القيم: كل المبالغ يجب أن تكون أرقاماً غير سالبة — لم يُحفظ أي تعديل'); return; } vals[k]=v; }
+        const v=num(k); if (v===null || v<0){ alert('تحقق من القيم: كل المبالغ يجب أن تكون أرقاماً غير سالبة — لم يُحفظ أي تعديل'); return null; } vals[k]=v; }
       let tiers=null;
       if (f.tBaseMax){ const tv={};
         for (const k of ['tBaseMax','tSubMax','tOuterMax','tBaseSur','tSubSur','tOuterSur']){
-          const v=num(k); if (v===null || v<0){ alert('تحقق من فئات المسافة: الحدود والإضافات يجب أن تكون أرقاماً غير سالبة — لم يُحفظ أي تعديل'); return; } tv[k]=v; }
-        if (!(tv.tBaseMax < tv.tSubMax && tv.tSubMax < tv.tOuterMax)){ alert('حدود فئات المسافة يجب أن تكون تصاعدية: حد الأساسي < حد الفرعي < حد الخارجي — لم يُحفظ أي تعديل'); return; }
+          const v=num(k); if (v===null || v<0){ alert('تحقق من فئات المسافة: الحدود والإضافات يجب أن تكون أرقاماً غير سالبة — لم يُحفظ أي تعديل'); return null; } tv[k]=v; }
+        if (!(tv.tBaseMax < tv.tSubMax && tv.tSubMax < tv.tOuterMax)){ alert('حدود فئات المسافة يجب أن تكون تصاعدية: حد الأساسي < حد الفرعي < حد الخارجي — لم يُحفظ أي تعديل'); return null; }
         tiers={ baseMaxKm:tv.tBaseMax, subMaxKm:tv.tSubMax, outerMaxKm:tv.tOuterMax, baseSurcharge:tv.tBaseSur, subSurcharge:tv.tSubSur, outerSurcharge:tv.tOuterSur }; }
       let wp=null, ptp=null;
-      if (f.welcomePoints){ wp=num('welcomePoints'); if (wp===null || wp<0){ alert('النقاط الترحيبية يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
-      if (f.pointsPerTrip){ ptp=num('pointsPerTrip'); if (ptp===null || ptp<0){ alert('نقاط الرحلة يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      if (f.welcomePoints){ wp=num('welcomePoints'); if (wp===null || wp<0){ alert('النقاط الترحيبية يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
+      if (f.pointsPerTrip){ ptp=num('pointsPerTrip'); if (ptp===null || ptp<0){ alert('نقاط الرحلة يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
       // Viability threshold (v25): an integer >= 1 — anything else aborts the
       // whole save like every other invalid field above.
       let vm=null;
-      if (f.viabilityMinSeats){ vm=num('viabilityMinSeats'); if (vm===null || vm<1){ alert('الحد الأدنى لمقاعد تأكيد انطلاق الرحلة يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return; } }
+      if (f.viabilityMinSeats){ vm=num('viabilityMinSeats'); if (vm===null || vm<1){ alert('الحد الأدنى لمقاعد تأكيد انطلاق الرحلة يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return null; } }
       /* v41 (Stage 9, PRD Phase 1): the Phase 1 knobs — seat cap
          (owner rule: an integer >= 1), the two sweep timers (integers
          >= 0), and the two content JSONs (FAQ / onboarding). Same
          discipline as every field above: ANY invalid value aborts
          the whole save. */
       let mps=null, bgm=null, atm=null, faqJson=null, obJson=null, bcm=null;
-      if (f.maxPassengerSeats){ mps=num('maxPassengerSeats'); if (mps===null || mps<1){ alert('الحد الأقصى لمقاعد الركاب يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return; } }
+      if (f.maxPassengerSeats){ mps=num('maxPassengerSeats'); if (mps===null || mps<1){ alert('الحد الأقصى لمقاعد الركاب يجب أن يكون رقماً 1 أو أكثر — لم يُحفظ أي تعديل'); return null; } }
       /* v43 (Stage 11, ب5): the booking close time — an integer >= 0;
          0 disables the cutoff. */
-      if (f.bookingCloseMinutes){ bcm=num('bookingCloseMinutes'); if (bcm===null || bcm<0){ alert('وقت إغلاق الحجز يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      if (f.bookingCloseMinutes){ bcm=num('bookingCloseMinutes'); if (bcm===null || bcm<0){ alert('وقت إغلاق الحجز يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
       /* v44 (Stage 12): the whole-car private booking price — a
          non-negative money value like every other; invalid aborts
          the whole save. */
       let pbp=null;
-      if (f.privateBookingPrice){ pbp=num('privateBookingPrice'); if (pbp===null || pbp<0){ alert('سعر حجز السيارة كاملة يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      if (f.privateBookingPrice){ pbp=num('privateBookingPrice'); if (pbp===null || pbp<0){ alert('سعر حجز السيارة كاملة يجب أن يكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
       /* v46 (Stage 14, s5): the classification radius — a positive
          number of kilometres; it steers classification ONLY, never
          pricing (the owner's fixed-pricing ruling). */
       let crk=null;
-      if (f.classifyRadiusKm){ crk=num('classifyRadiusKm'); if (crk===null || crk<=0){ alert('نصف قطر تصنيف الحي يجب أن يكون رقماً أكبر من صفر — لم يُحفظ أي تعديل'); return; } }
-      if (f.bookingExpiryGraceMinutes){ bgm=num('bookingExpiryGraceMinutes'); if (bgm===null || bgm<0){ alert('مهلة سماح انتهاء الحجز يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
-      if (f.acceptanceTimeoutMinutes){ atm=num('acceptanceTimeoutMinutes'); if (atm===null || atm<0){ alert('مهلة قبول السائق يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return; } }
+      if (f.classifyRadiusKm){ crk=num('classifyRadiusKm'); if (crk===null || crk<=0){ alert('نصف قطر تصنيف الحي يجب أن يكون رقماً أكبر من صفر — لم يُحفظ أي تعديل'); return null; } }
+      if (f.bookingExpiryGraceMinutes){ bgm=num('bookingExpiryGraceMinutes'); if (bgm===null || bgm<0){ alert('مهلة سماح انتهاء الحجز يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
+      if (f.acceptanceTimeoutMinutes){ atm=num('acceptanceTimeoutMinutes'); if (atm===null || atm<0){ alert('مهلة قبول السائق يجب أن تكون رقماً غير سالب — لم يُحفظ أي تعديل'); return null; } }
       const parseJsonList = (el, keys, label) => {
         if (!el) return null;
         try {
@@ -4799,8 +4801,14 @@
           return v;
         } catch(e){ alert(label + ' ليست JSON صالحاً بالشكل المطلوب — لم يُحفظ أي تعديل'); return undefined; }
       };
-      faqJson = parseJsonList(f.faqItems, ['q','a'], 'الأسئلة الشائعة'); if (faqJson === undefined) return;
-      obJson = parseJsonList(f.onboardingSlides, ['title','text'], 'شرائح التعريف'); if (obJson === undefined) return;
+      faqJson = parseJsonList(f.faqItems, ['q','a'], 'الأسئلة الشائعة'); if (faqJson === undefined) return null;
+      obJson = parseJsonList(f.onboardingSlides, ['title','text'], 'شرائح التعريف'); if (obJson === undefined) return null;
+      return { vals, tiers, wp, ptp, vm, mps, bgm, atm, bcm, pbp, crk, faqJson, obJson };
+    },
+    savePricing(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
+      const f=ev.target;
+      const parsed=this.pricingFormValues(f); if (!parsed) return;
+      const { vals, tiers, wp, ptp, vm, mps, bgm, atm, bcm, pbp, crk, faqJson, obJson }=parsed;
       /* v34 (Stage 2): after cutover the form writes the TABLES, not the
          blob — the settings row (PATCH /settings?id=eq.1, CliQ columns
          included: the table is admin-only) and route_pricing (upsert the
