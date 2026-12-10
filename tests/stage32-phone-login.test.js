@@ -55,6 +55,6 @@ test('S32-5: the function fails uniformly and never returns the email', () => {
 });
 
 test('S32-6: version stamps at 69', () => {
-  assert.ok(INDEX.includes('الإصدار 69'), 'footer reads version 69');
-  assert.ok(SW.includes('barq-v69'), 'cache barq-v69');
+  assert.ok(INDEX.includes('الإصدار 70'), 'footer reads version 69');
+  assert.ok(SW.includes('barq-v70'), 'cache barq-v70');
 });
