@@ -2724,9 +2724,15 @@
        and says so. The scan loop is session machinery, not state. */
     scanTicket(){
       const slot = document.getElementById('vf-scan');
-      const hasLib = typeof window !== 'undefined' && typeof window.jsQR === 'function';
       const hasCam = typeof navigator !== 'undefined' && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function';
-      if (!hasLib || !hasCam){ alert('المسح بالكاميرا غير متاح على هذا الجهاز — أدخل رمز التذكرة أو رقم الحجز يدوياً'); return; }
+      if (!hasCam){ alert('المسح بالكاميرا غير متاح على هذا الجهاز — أدخل رمز التذكرة أو رقم الحجز يدوياً'); return; }
+      /* v79 (stage 4): jsQR (257KB) loads lazily on first scan only. */
+      if (typeof window.jsQR !== 'function'){
+        const sc = document.createElement('script'); sc.src = 'js/vendor/jsQR.js';
+        sc.onload = () => A.scanTicket();
+        sc.onerror = () => alert('تعذّر تحميل مكتبة المسح — أدخل رمز التذكرة أو رقم الحجز يدوياً');
+        document.head.appendChild(sc); return;
+      }
       if (!slot) return;
       A.stopTicketScan();
       slot.innerHTML = `<video id="vf-video" playsinline style="width:100%;max-width:360px;border-radius:12px;background:#000"></video>
