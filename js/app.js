@@ -217,11 +217,6 @@
     else if (p.status!==target && !(p.status==='paid_to_driver' && target==='confirmed')) p.status = target;
     if (p && target==='confirmed' && !p.confirmedAt){ p.confirmedAt = b.paymentDriverConfirmedAt || nowISO(); p.confirmedBy = b.driverId ? userName(b.driverId) : ''; }
   }
-  /* v38 (Stage 6): nothing is persisted locally — every durable write
-     already went to its table/RPC inside the handler that made it, and
-     the in-memory overlays were refreshed from the server. save() stays
-     as the handlers' familiar commit call and is now a no-op. */
-  function save(){}
 
   /* ----- Supabase data layer (v38, Stage 6) -----
      Plain fetch only (no supabase-js). The blob bridge that used to
@@ -1581,7 +1576,7 @@
      one wall-clock shape (Asia/Amman naive, via tzNaive): every local
      stamp it writes (notifications, proofs, warnings, live location,
      payment marks) and every comparison it feeds (advanceOf against
-     Amman-naive trip datetimes, boardUpcomingTrips' «today») was
+     Amman-naive trip datetimes, the board's «today») was
      silently 2–3 hours off while it returned UTC. */
   function nowISO(){ return tzNaive(new Date().toISOString()); }
   /* v31: a PROPOSED departure time must never be in the past. Every default
@@ -1652,7 +1647,6 @@
     if (!isFinite(lat) || !isFinite(lng)) return false;
     const u = me(); if (!u || !u.driver) return false;
     u.driver.liveLocation = { lat, lng, at: nowISO() };
-    save(); // persist + sync push — deliberately NO render (never yank the driver's screen)
     return true;
   }
   function startLocationWatch(){
@@ -2519,12 +2513,12 @@
       if (u.favorites.length>=FAVORITES_MAX){ alert(`وصلت للحد الأقصى (${FAVORITES_MAX} عناوين مفضلة)`); return; }
       u.favorites.push({ id:uid('fav'), label, address });
       idPatchUserFields(u.id, { favorites: u.favorites }); // v35: dual-write
-      audit(u.name, `إضافة عنوان مفضل «${label}»`); save(); render(); },
+      audit(u.name, `إضافة عنوان مفضل «${label}»`); render(); },
     deleteFavorite(id){ const u=me(); if(!u || !Array.isArray(u.favorites)) return;
       const i=u.favorites.findIndex(x=>x.id===id); if (i<0) return;
       const gone=u.favorites.splice(i,1)[0];
       idPatchUserFields(u.id, { favorites: u.favorites }); // v35: dual-write
-      audit(u.name, `حذف عنوان مفضل «${gone.label}»`); save(); render(); },
+      audit(u.name, `حذف عنوان مفضل «${gone.label}»`); render(); },
     useFavorite(id){ const u=me(); if(!u) return;
       const fav=(u.favorites||[]).find(x=>x.id===id); if(!fav) return;
       const v=bookFormValues(); v.pickupAddress=fav.address; ui.bookPrice=null;
@@ -2562,7 +2556,7 @@
       if (field!=='email') idPatchUserFields(u.id, { [field]: field==='dob' ? (v || null) : v });
       ui.profileEdit = null;
       audit(u.name, `تعديل المعلومات الشخصية (${field}) من شاشة الملف الشخصي`);
-      save(); render(); },
+      render(); },
     /* Profile photo (v25): same storage pattern as the driver photo — an
        image data URL validated for type and size — but on the USER record
        (u.photo) and capped at ~200KB; the file input downscales to 256px on
@@ -2577,11 +2571,11 @@
         uploadIdentityImage('profile', url).then(path => {
           u.photo = 'storage:barq-identity/' + path;
           idPatchUserFields(u.id, { photo_path: path });
-          audit(u.name, 'تحديث الصورة الشخصية'); save(); render();
+          audit(u.name, 'تحديث الصورة الشخصية'); render();
         }).catch(() => { alert('تعذّر رفع الصورة إلى التخزين — تحقق من الاتصال وحاول مجدداً'); });
         return true;
       }
-      u.photo = url; audit(u.name, 'تحديث الصورة الشخصية'); save(); render(); return true; },
+      u.photo = url; audit(u.name, 'تحديث الصورة الشخصية'); render(); return true; },
     profilePhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url) => { A.attachProfilePhoto(url); }, 256); },
     /* Opening the notifications tab marks all of the user's notifications read
@@ -2589,7 +2583,6 @@
     setTab(t){ ui.tab=t;
       if (t==='notifs'){ const u=me(); let changed=false;
         (state.notifications||[]).forEach(n=>{ if (u && n.userId===u.id && !n.read){ n.read=true; changed=true; } });
-        if (changed) save();
         /* v37 (Stage 5): the read state also lands server-side through
            mark_all_notifications_read when the notifications table is
            loaded. The blob mark above already happened, so a failed RPC
@@ -2603,7 +2596,7 @@
        whatever the RPC does — same sticky-merge reasoning as setTab. */
     markNotifRead(appId){ const u=me(); if (!u) return;
       const n=(state.notifications||[]).find(x=>x.tableAppId===appId || x.id===appId); if(!n || n.userId!==u.id || n.read) return;
-      n.read = true; save(); render();
+      n.read = true; render();
       if (notifsLoaded() && n.tableAppId)
         tmCall('mark_notification_read', { p_notification: n.tableAppId }, { ok: ()=>{}, reject: ()=>{}, fallback: ()=>{} });
     },
@@ -2669,7 +2662,7 @@
           b.status = 'boarded';
           ui.verify = { booking: b, server: res, scanned: true };
           audit(u.name, `مسح تذكرة وصعود راكب الحجز ${b.id}`);
-          save(); render();
+          render();
           tmRefresh();
         },
         reject: (e) => {
@@ -2737,7 +2730,7 @@
         releaseTripSeats(b);
         b.status = 'no_show';
         audit(u.name, `تسجيل عدم حضور راكب الحجز ${id}`);
-        save(); render();
+        render();
         if (serverRes){ tmRefresh();
           /* v44 (Stage 12): freed seats may wake the waitlist. */
           sbRpc('run_waitlist_notifications', {}).catch(() => null);
@@ -2764,7 +2757,7 @@
         b.status = 'boarded';
         if (ui.verify && ui.verify.booking && ui.verify.booking.id === id) ui.verify.booking = b;
         audit(u.name, `تأكيد صعود راكب الحجز ${id}`);
-        save(); render();
+        render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -2786,7 +2779,7 @@
       const finish = (serverRes) => {
         t.startedAt = new Date().toISOString();
         audit(u.name, `بدء الرحلة المنشورة ${tripId}`);
-        save(); render();
+        render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -2808,7 +2801,7 @@
       const finish = (serverRes) => {
         ui.tripIssueFor = null;
         audit(u.name, `بلاغ مشكلة (${kind}) على الرحلة ${tripId}`);
-        save(); render();
+        render();
         alert('تم إرسال البلاغ — أُعلمت الإدارة وركاب الرحلة.');
         if (serverRes) tmRefresh();
       };
@@ -2836,7 +2829,7 @@
         state.bookings.forEach(b => { if (b.tripId === tripId && ['accepted', 'awaiting_driver', 'assigned'].includes(b.status)) b.status = 'cancelled'; });
         ui.cancelTripFor = null;
         audit(u.name, `إلغاء الرحلة المنشورة ${tripId}: ${reason}`);
-        save(); render();
+        render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -2874,10 +2867,10 @@
     exportReportPdf(){ const model = reportModel(); const blob = buildReportPdfBlob(model);
       if (!blob){ alert('تعذّر إنشاء ملف PDF على هذا الجهاز'); return; }
       audit(me().name, `تصدير تقرير الرحلات والإيرادات (PDF) — الفترة: ${model.periodLabel} — الكابتن: ${model.driverLabel}`);
-      save(); shareFileBlob(blob, 'barq-report-' + chatDateStr(new Date()) + '.pdf'); },
+      shareFileBlob(blob, 'barq-report-' + chatDateStr(new Date()) + '.pdf'); },
     exportReportExcel(){ const model = reportModel(); const csv = buildReportCsv(model);
       audit(me().name, `تصدير تقرير الرحلات والإيرادات (Excel/CSV) — الفترة: ${model.periodLabel} — الكابتن: ${model.driverLabel}`);
-      save(); shareFileBlob(new Blob([csv], { type:'text/csv;charset=utf-8' }), 'barq-report-' + chatDateStr(new Date()) + '.csv'); },
+      shareFileBlob(new Blob([csv], { type:'text/csv;charset=utf-8' }), 'barq-report-' + chatDateStr(new Date()) + '.csv'); },
 
     /* ---------- Passenger booking (method 1) ---------- */
     /* Any field change: capture the live values and invalidate the advisory preview
@@ -3172,7 +3165,7 @@
         audit(u.name, `حجز جديد ${b.id} (بالمحادثة): ${centerName(c.fromId)} ← ${centerName(c.toId)} — منطقة أبعد من 30 كم — الحالة pending_quote (تسعيرة تقديرية بانتظار اعتماد الإدارة)`);
         c.step='done'; c.doneBookingId=b.id;
         chatPush(c,'bot','تم استلام طلبك ✔ منطقتك أبعد من 30 كم — ستتواصل معك الإدارة بسعر معتمد قبل التأكيد. تجد حجزك في «حجوزاتي».');
-        save(); render(); alert(QUOTE_MSG);
+        render(); alert(QUOTE_MSG);
       };
       const finishNormal = (serverRes) => {
         if (serverRes && serverRes.booking_app_id) b.tableAppId = serverRes.booking_app_id;
@@ -3184,7 +3177,7 @@
         chatPush(c,'bot', b.status==='no_driver'
           ? 'تم استلام طلبك ✔ لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في «حجوزاتي».'
           : 'تم تأكيد حجزك ✔ تجد تفاصيله في «حجوزاتي» — سنعلمك فور قبول سائق لطلبك.');
-        save(); render();
+        render();
       };
       if (tmLoaded()){
         tmCall('request_booking', { p_from:c.fromId, p_to:c.toId, p_pz: pp ? null : baseZoneId(c.fromId), p_dz: baseZoneId(c.toId), p_pk: pp ? pp.key : null, p_dk: null, p_addr: '', p_seats: c.seats, p_pay: c.paymentMethod, p_dt: c.datetime, p_now: !!c.immediate, p_key: b.clientKey }, {
@@ -3194,18 +3187,6 @@
         return;
       }
       connFail(); },
-    /* v26: the price preview IS the search — it computes the request fare
-       (division distance, the only booking method now) and opens the ranked
-       results view, whose request card carries the price box. */
-    previewBook(){
-      const cur = captureBookForm(); // capture FIRST — render() restores from ui.bookForm, nothing typed is lost
-      const pp = statePath(cur, 'pickup'), dp = statePath(cur, 'delivery');
-      cur.pickupPathKey = pp ? pp.key : null; cur.deliveryPathKey = dp ? dp.key : null;
-      ui.bookPrice = priceForBooking(cur, { fromId:cur.fromId, toId:cur.toId, seats:parseInt(cur.seats,10)||1 },
-        pp ? null : zoneById(cur.pickupZoneId), dp ? null : zoneById(cur.dropoffZoneId));
-      ui.tab = 'results';
-      render();
-    },
     submitBook(ev){ ev.preventDefault(); const f=ev.target, u=me();
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended passengers cannot create bookings
       const from=f.fromId.value, to=f.toId.value;
@@ -3256,7 +3237,7 @@
         b.status='pending_quote'; b.price_snapshot=null; b.requiresQuote=true;
         state.bookings.unshift(b);
         audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — منطقة أبعد من 30 كم — الحالة pending_quote (تسعيرة تقديرية بانتظار اعتماد الإدارة — لا سعر تلقائي، لا توزيع بعد)`);
-        save(); ui.tab='mybookings'; render();
+        ui.tab='mybookings'; render();
         alert(QUOTE_MSG);
       };
       const finishNormal = (serverRes) => {
@@ -3265,7 +3246,7 @@
         runDispatch(b); state.bookings.unshift(b);
         if (b.paymentMethod==='cliq'){ addPayment('booking', b.id, price.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
         audit(u.name, `حجز جديد ${b.id}: ${centerName(from)} ← ${centerName(to)} — ${price.total} د.أ — الحالة ${b.status}${isNow?' —  طلب فوري (الآن)':''}${b.paymentMethod==='cliq'?' — دفع CliQ إلى السائق مباشرة: pending_driver_confirmation (بانتظار تأكيد السائق)':''}`);
-        save(); ui.tab='mybookings'; render();
+        ui.tab='mybookings'; render();
         if (b.paymentMethod==='cliq') alert('تم حفظ حجزك بدفع CliQ — الأجرة تُحوَّل مباشرة إلى سائقك (لا تصل إلى المنصة) وحالتها: بانتظار تأكيد السائق.\n'+driverCliqInstructions(b));
         if (b.status==='no_driver') alert('تم استلام طلبك لكن لا يوجد سائق متاح حالياً لهذا المسار/الموعد — سيبقى ظاهراً في حجوزاتك.');
       };
@@ -3316,7 +3297,7 @@
         b.requiresQuote=false; b.status='pending_dispatch';
         if (b.paymentMethod==='cliq'){ b.paymentStatus='pending_driver_confirmation'; addPayment('booking', b.id, P.round2(amount), 'cliq', 'pending_driver_confirmation', 'passenger_to_driver'); }
         runDispatch(b);
-        audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${prevStatus}`); save(); render();
+        audit(me().name, `اعتماد تسعيرة تقديرية لحجز ${id}: ${P.round2(amount)} د.أ — لقطة سعر مجمّدة — الحالة: pending_dispatch ← ${prevStatus}`); render();
       };
       if (tmLoaded()){
         tmCall('admin_set_quote', { p_booking: b.tableAppId || b.id, p_total: P.round2(amount) }, {
@@ -3346,7 +3327,7 @@
         else { const count = d.ratingCount||0, newCount = count+1;
           d.rating = Math.round((((d.rating||0)*count + stars)/newCount)*10)/10; d.ratingCount = newCount; }
         audit(u.name, `تقييم السائق ${drv.name} بـ ${stars}/5 عن حجز ${id} — متوسط تقييمه الآن ${d.rating} (من ${d.ratingCount} تقييم)`);
-        save(); render();
+        render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -3382,23 +3363,6 @@
       ui.bookPrice = null; ui.tab = !b.tripId ? 'request' : (ui.mode==='driver' ? 'book' : 'home'); render();
       const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
     },
-    /* Reverse repeat (v23 home last-trip card «عكس المسار»): the same prefill as
-       repeatBooking with from/to SWAPPED — route centres, zones and cascade
-       paths all swap sides; the typed exact address does NOT carry over (it
-       belonged to the old pickup point). */
-    repeatBookingReverse(id){ const b=state.bookings.find(x=>x.id===id); const u=me();
-      if (!b || !u || b.passengerId!==u.id) return;
-      ui.bookForm = Object.assign(defaultBookForm(), { fromId:b.toId, toId:b.fromId,
-        pickupZoneId:b.dropoffZoneId, dropoffZoneId:b.pickupZoneId, pickupAddress:'',
-        pickupGov:b.deliveryPath?b.deliveryPath.gov:'', pickupLiwa:b.deliveryPath?b.deliveryPath.liwa:'',
-        pickupArea:b.deliveryPath?b.deliveryPath.area:'', pickupLocality:b.deliveryPath?b.deliveryPath.locality:'',
-        deliveryGov:b.pickupPath?b.pickupPath.gov:'', deliveryLiwa:b.pickupPath?b.pickupPath.liwa:'',
-        deliveryArea:b.pickupPath?b.pickupPath.area:'', deliveryLocality:b.pickupPath?b.pickupPath.locality:'',
-        pickupPathKey:b.deliveryPath?(b.deliveryPath.key||null):null, deliveryPathKey:b.pickupPath?(b.pickupPath.key||null):null,
-        seats:b.seats, paymentMethod:b.paymentMethod||'cash', when:'later' });
-      ui.bookPrice = null; ui.tab = ui.mode==='driver' ? 'book' : 'home'; render();
-      const el = document.getElementById('bk-from'); if (el && el.scrollIntoView) el.scrollIntoView();
-    },
     /* v32 (audit C2/D5): ownership + status gate. Only the booking's OWNER
        (its passenger) or an admin may cancel, and only from a live status —
        pre-v32 any signed-in user could cancel ANY booking from the console,
@@ -3414,7 +3378,7 @@
          seat counts from the table on the refresh below. */
       const finish = (serverRes) => {
         releaseTripSeats(b);
-        b.status='cancelled'; audit(u.name, `إلغاء حجز ${id}`); save(); render();
+        b.status='cancelled'; audit(u.name, `إلغاء حجز ${id}`); render();
         if (serverRes){ tmRefresh();
           /* v44 (Stage 12): the freed seats may wake the trip's
              waitlist — fire the pass now instead of waiting for the
@@ -3576,7 +3540,7 @@
         if (payM==='cliq') addPayment('booking', bk.id, bk.price_snapshot.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
         delete ui.tripConfirm[tripId];
         ui.confirm = null;
-        audit(u.name, `حجز ${seats} مقعد في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
+        audit(u.name, `حجز ${seats} مقعد في رحلة منشورة ${t.id}`); ui.tab='mybookings'; render();
       };
       if (tmLoaded()){
         tmCall('book_trip_seats', { p_trip: t.tableAppId || t.id, p_seats: seats, p_pay: payM, p_key: bk.clientKey, p_seat_numbers: selSeats.length ? selSeats : null, p_board: segBoard, p_alight: segAlight }, {
@@ -3587,7 +3551,6 @@
       }
       connFail();
     },
-    cancelTripBooking(tripId){ delete ui.tripConfirm[tripId]; if (ui.confirm && ui.confirm.kind==='trip' && ui.confirm.tripId===tripId) ui.confirm=null; if (ui.confirm && ui.confirm.kind==='private' && ui.confirm.tripId===tripId) ui.confirm=null; render(); },
     /* ---------- v44 (Stage 12): whole-car private booking + waitlist ----------
        The two owner-approved additions (backend/stage12). The private
        booking books the trip's ENTIRE car at the flat admin price
@@ -3631,7 +3594,7 @@
         state.bookings.unshift(bk);
         if (payM==='cliq') addPayment('booking', bk.id, bk.price_snapshot.total, 'cliq', 'pending_driver_confirmation', 'passenger_to_driver');
         ui.confirm = null;
-        audit(u.name, `حجز خاص (سيارة كاملة) في رحلة منشورة ${t.id}`); save(); ui.tab='mybookings'; render();
+        audit(u.name, `حجز خاص (سيارة كاملة) في رحلة منشورة ${t.id}`); ui.tab='mybookings'; render();
       };
       if (tmLoaded()){
         tmCall('book_trip_private', { p_trip: t.tableAppId || t.id, p_pay: payM, p_key: bk.clientKey }, {
@@ -3740,13 +3703,13 @@
                 { driver_id: row.id, kind: 'other', number: null, expiry_date: null, file_ref: paths.insurance || null, status: 'pending' }
               ].map(d => sbRest('POST', 'documents', d).catch(()=>null)))).catch(()=>{});
           }
-          audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
+          audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); render();
         });
         return;
       }
       if (uploads.photo) u.driver.photo = uploads.photo;
       u.driver.docs.images = { license: uploads.license||'', vehicleLicense: uploads.vehicleLicense||'', insurance: uploads.insurance||'' };
-      audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); save(); render();
+      audit(u.name,'تقديم طلب تسجيل سائق (قيد التحقق)'); render();
     },
     publishTrip(ev){ ev.preventDefault(); const f=ev.target, u=me();
       if (iAmSuspended()){ alert(SUSP_MSG); return; } // suspended drivers cannot publish trips
@@ -3791,7 +3754,7 @@
         stopLabels: stops.map(id => centerName(id)).concat(locName ? [locName] : []),
         acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
       hideClientKey(trip, trip.clientKey);
-      const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); save(); ui.tab='mytrips'; render(); };
+      const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); ui.tab='mytrips'; render(); };
       if (tmLoaded()){
         tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey, p_stops: rpcStops.length ? rpcStops : null }, {
           ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
@@ -3815,7 +3778,7 @@
          the first eligible driver wins; the loser is rejected server-side
          and the blob is untouched. */
       const finish = () => { b.driverId=u.id; b.status='accepted';
-        audit(u.name, `قبول حجز ${id} — أول قبول في التوزيع المفتوح (أصبح الحجز لهذا السائق واختفى من قوائم البقية)`); save(); render(); };
+        audit(u.name, `قبول حجز ${id} — أول قبول في التوزيع المفتوح (أصبح الحجز لهذا السائق واختفى من قوائم البقية)`); render(); };
       if (tmLoaded()){
         tmCall('accept_booking', { p_booking: b.tableAppId || b.id }, {
           ok: finish,
@@ -3833,7 +3796,7 @@
     approveTripBooking(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b||!u) return;
       if (iAmSuspended()){ alert(SUSP_MSG); return; }
       if (b.status!=='awaiting_driver' || b.driverId!==u.id){ alert('هذا الحجز ليس بانتظار موافقتك'); render(); return; }
-      const finish = () => { b.status='accepted'; audit(u.name, `موافقة على حجز رحلة منشورة ${id}`); save(); render(); tmRefresh(); };
+      const finish = () => { b.status='accepted'; audit(u.name, `موافقة على حجز رحلة منشورة ${id}`); render(); tmRefresh(); };
       if (tmLoaded()){
         tmCall('approve_trip_booking', { p_booking: b.tableAppId || b.id }, {
           ok: finish,
@@ -3847,7 +3810,7 @@
        transaction; the mirror frees them locally like cancel does. */
     declineTripBooking(id){ const b=state.bookings.find(x=>x.id===id); const u=me(); if(!b||!u) return;
       if (b.status!=='awaiting_driver' || b.driverId!==u.id){ alert('هذا الحجز ليس بانتظار موافقتك'); render(); return; }
-      const finish = () => { b.status='cancelled'; releaseTripSeats(b); audit(u.name, `رفض حجز رحلة منشورة ${id} — عادت المقاعد إلى الرحلة`); save(); render(); tmRefresh(); };
+      const finish = () => { b.status='cancelled'; releaseTripSeats(b); audit(u.name, `رفض حجز رحلة منشورة ${id} — عادت المقاعد إلى الرحلة`); render(); tmRefresh(); };
       if (tmLoaded()){
         tmCall('decline_trip_booking', { p_booking: b.tableAppId || b.id }, {
           ok: finish,
@@ -3867,7 +3830,7 @@
         b.triedDriverIds=[...(b.triedDriverIds||[]), me().id];
         if (b.status==='pending_dispatch' || b.status==='assigned'){ b.driverId=null; if (serverStatus) b.status=serverStatus; else runDispatch(b); }
         // Rejected by ALL eligible drivers -> the passenger is told in-app.
-        audit(me().name, `رفض حجز ${id} — استُبعد الرافض فقط وبقي الطلب مفتوحاً للبقية: ${b.status}`); save(); render();
+        audit(me().name, `رفض حجز ${id} — استُبعد الرافض فقط وبقي الطلب مفتوحاً للبقية: ${b.status}`); render();
       };
       if (tmLoaded()){
         const ranked = D.rankDrivers(dispatchPool(), dispatchRequest(b), [...(b.triedDriverIds||[]), me().id]);
@@ -3913,7 +3876,7 @@
         // (awardPoints guards by refId). Parcels never earn trip points.
         const tp = Number(S().pointsPerTrip)||0;
         if (serverRes && serverRes.points_awarded && tp>0) awardPoints(b.passengerId, tp, 'رحلة مكتملة', b.id, { skipRpc:true });
-        audit(u.name, b.isPrivate ? `إكمال حجز خاص ${id} (السيارة كاملة — بدون عمولة)` : `إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); save(); render();
+        audit(u.name, b.isPrivate ? `إكمال حجز خاص ${id} (السيارة كاملة — بدون عمولة)` : `إكمال حجز ${id} وتسجيل عمولة ${commAmt} د.أ (${b.seats||1} راكب × ${S().commissionPerPassenger} د.أ)`); render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -3939,7 +3902,7 @@
         b.paymentPassengerMarkedAt = nowISO();
         b.paymentStatus = 'pending_driver_confirmation';
         audit(u.name, `الراكب أكّد دفع أجرة حجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ':'نقداً'}) — الحالة: بانتظار تأكيد السائق`);
-        save(); render();
+        render();
       };
       if (tmLoaded()){
         tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'mark_paid' }, {
@@ -3967,7 +3930,7 @@
         b.paymentStatus = 'confirmed';
         syncBookingPaymentRecord(b);
         audit(u.name, `تأكيد استلام دفع الراكب لحجز ${id} (${b.price_snapshot.total} د.أ — ${b.paymentMethod==='cliq'?'CliQ إلى اسم CliQ الخاص بالسائق':'نقداً'}) — دفع راكب ← سائق مُسوّى`);
-        save(); render();
+        render();
       };
       if (tmLoaded()){
         tmCall('confirm_fare_payment', { p_booking: b.tableAppId || b.id, p_step: 'confirm' }, {
@@ -3977,15 +3940,11 @@
         return;
       }
       connFail(); },
-    /* Backward-compatible alias: the pre-v23 CliQ-only driver confirmation now
-       routes through the unified handshake (identical effect for CliQ, and it
-       also covers cash). Kept so older rendered buttons/links keep working. */
-    confirmDriverCliq(id){ A.confirmPaymentReceived(id); },
     /* Driver enters/edits HIS OWN CliQ alias — this is what his passengers see after assignment */
     saveDriverCliq(ev){ ev.preventDefault(); const u=me(); const v=ev.target.driverCliq.value.trim();
       u.driver.driverCliqAlias=v;
       idPatchDriverProfile(u.id, { cliq_alias: v }); // v35: dual-write (the driver's own row; passenger reads keep the blob mirror until Stage 4)
-      audit(u.name, `تحديث اسم CliQ الخاص بالسائق ${u.name}: ${v||'(حُذف)'}`); save(); render();
+      audit(u.name, `تحديث اسم CliQ الخاص بالسائق ${u.name}: ${v||'(حُذف)'}`); render();
       alert('تم حفظ اسم CliQ الخاص بك — سيظهر لركّابك بعد قبول طلباتهم ليحوّلوا لك الأجرة مباشرة.'); },
     /* Driver declares he transferred his platform dues (commissions) to the platform CliQ.
        INLINE amount entry on the dues card (the old version used native prompt(),
@@ -4015,7 +3974,7 @@
         const p = state.payments[0];
         if (p){ p.providerRef = providerRef || null; p.forSubscription = forSubscription; if (serverRes){ p.id = serverRes.payment_app_id; p.tableAppId = serverRes.payment_app_id; } }
         ui.duesMode = null;
-        audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); save(); render();
+        audit(u.name, `إعلان تحويل مستحقات برق عبر CliQ: ${P.round2(amount)} د.أ إلى CliQ الإدارة/المنصة — الحالة pending_admin_confirmation (بانتظار تأكيد الإدارة)`); render();
         alert('تم تسجيل إعلان التحويل — سيظهر «مؤكداً» بعد أن تؤكد الإدارة استلامه.');
       };
       if (tmLoaded()){
@@ -4029,7 +3988,7 @@
          Tables-not-loaded now fails honestly via connFail(), like
          every other handler. */
       connFail(); },
-    toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; idPatchDriverProfile(u.id, { accepting: u.driver.accepting }); save(); render(); },
+    toggleAccepting(){ const u=me(); u.driver.accepting=!u.driver.accepting; idPatchDriverProfile(u.id, { accepting: u.driver.accepting }); render(); },
     /* v32 (audit F2/D14): renewal is a DECLARATION, not a self-grant.
        Pre-v32 one click recorded a paid month as 'received' — no money, no
        proof, no admin step — and it also SHORTENED an active subscription
@@ -4087,7 +4046,7 @@
       // Final price ALWAYS computed here from the actual submitted values — preview is advisory only.
       const price = P.computeParcelPrice({ fromId:f.fromId.value, toId:f.toId.value, size:f.size.value, weightKg:parseFloat(f.weightKg.value)||0, settings:S() });
       ui.parcelPrice=null;
-      const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (attachParcelPhoto)
+      const pf = parcelFormValues(); // uploaded photo lives in the preserved form state (parcelPhotoInput)
       // v17: cascade paths are stored on the parcel like on bookings (parcel
       // PRICING itself stays size/weight-based, as before — zones/paths are
       // location data for dispatch and display, not price inputs, for parcels).
@@ -4124,7 +4083,7 @@
         // rule the intake lists use; the sender himself is never notified.
         state.users.filter(x=>x.id!==u.id && driverCanClaimParcel(x, created)).forEach(d=>
           notify(d.id, ` طلب أمانة جديد ضمن مناطق عملك: ${centerName(created.fromId)} ← ${centerName(created.toId)} — الأجرة ${created.price_snapshot.total} د.أ — تولَّه من «طلبات أمانات جديدة» في رئيسية السائق`));
-        audit(u.name, 'طلب أمانة جديد'); save(); ui.tab='parcels'; render();
+        audit(u.name, 'طلب أمانة جديد'); ui.tab='parcels'; render();
         /* v40 (Stage 8): the codes alert reads serverRes — it is only
            reachable with a real server response (the tables-not-loaded
            tail below is connFail now), and it stays guarded so a null
@@ -4188,7 +4147,7 @@
               /* v37: deliver_parcel notifies the sender server-side — no
                  local duplicate (see parcelClaim). */
             }
-            audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); tmRefresh();
+            audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); render(); tmRefresh();
           },
           reject: () => { if (errEl) errEl.textContent='تعذّر التحقق من الرمز — تحقق من حالة الأمانة وحاول مجدداً'; },
           fallback: connFail });
@@ -4202,7 +4161,7 @@
         /* v37 (Stage 5): mark_parcel_in_transit moves picked_up ->
            in_transit server-side; the refresh brings the table status
            back (the overlay no longer has a transit exception). */
-        const finish = (serverRes) => { p.status='in_transit'; audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); save(); render(); if (serverRes) tmRefresh(); };
+        const finish = (serverRes) => { p.status='in_transit'; audit(u.name, `تحديث أمانة ${id} ← ${p.status}`); render(); if (serverRes) tmRefresh(); };
         if (tmLoaded()){
           tmCall('mark_parcel_in_transit', { p_parcel: p.tableAppId || p.id }, {
             ok: res => finish(res),
@@ -4228,7 +4187,7 @@
       const finish = (serverOk) => { p.driverId=u.id; if (serverOk) p.status='assigned';
         /* v37/v38: claim_parcel notifies the sender server-side — no
            local duplicate. */
-        audit(u.name,`استلام مهمة أمانة ${id}`); save(); render(); };
+        audit(u.name,`استلام مهمة أمانة ${id}`); render(); };
       if (tmLoaded()){
         tmCall('claim_parcel', { p_parcel: p.tableAppId || p.id }, {
           ok: () => finish(true),
@@ -4241,7 +4200,6 @@
        the file inputs feed readImageFile (canvas downscale to ~800px JPEG) and call
        these with the resulting data URL; anything that is not an image data URL of a
        sane size is rejected and nothing is stored. */
-    attachParcelPhoto(url, name){ if (!storeParcelPhoto(url, name)){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); return false; } return true; },
     parcelPhotoInput(ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url, name) => { if (storeParcelPhoto(url, name)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
     clearParcelPhoto(){ const v = parcelFormValues(); v.photoData=''; v.photoName=''; render(); },
@@ -4254,9 +4212,7 @@
       u.driver.sharingLocation = !u.driver.sharingLocation;
       if (u.driver.sharingLocation) startLocationWatch(); else stopLocationWatch();
       audit(u.name, u.driver.sharingLocation ? ' تفعيل مشاركة الموقع الحي أثناء الرحلة' : 'إيقاف مشاركة الموقع الحي');
-      save(); render(); },
-    /* Testable/watch entry point for a single location fix. */
-    updateMyLocation(lat, lng){ return applyMyLocation(lat, lng); },
+      render(); },
     attachDriverDoc(kind, url){ if (!storeDriverDoc(kind, url)){ alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); return false; } return true; },
     driverDocInput(kind, ev){ const file = ev.target && ev.target.files && ev.target.files[0];
       readImageFile(file, (url) => { if (storeDriverDoc(kind, url)) render(); else alert('تعذّر حفظ الصورة — تأكد أنها صورة (jpg/png) وبحجم معقول'); }); },
@@ -4281,7 +4237,7 @@
          the same rejection twice. */
       const finish = (serverRes) => {
         p.status='rejected_suspicious'; p.rejectReason=reason; p.rejectedBy=u.name; p.rejectedAt=nowISO();
-        audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); save(); render();
+        audit(u.name, `رفض أمانة ${id} — أمانة مشبوهة: ${reason}`); render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -4315,7 +4271,7 @@
         if (serverRes && serverRes.complaint_app_id) c.tableAppId = serverRes.complaint_app_id;
         state.complaints.unshift(c);
         audit(u.name, ` إرسال بلاغ طوارئ عن حجز ${id} — أُشعرت الإدارة فوراً داخل التطبيق`);
-        save(); render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911');
+        render(); alert('تم إرسال بلاغ الطوارئ إلى إدارة برق. في الحالات الخطرة اتصل فوراً بالطوارئ: 911');
         if (serverRes) loadComplaints();
       };
       if (tmLoaded()){
@@ -4352,7 +4308,7 @@
       if (f.maxParcelWeight) { const w = parseFloat(f.maxParcelWeight.value); u.driver.maxParcelWeightKg = (isNaN(w) || w<=0) ? null : w; }
       idPatchDriverProfile(u.id, { base_center_id: u.driver.baseCenterId, zones_served: u.driver.zonesServed, localities_served: u.driver.localitiesServed, max_parcel_size: u.driver.maxParcelSize, max_parcel_weight_kg: u.driver.maxParcelWeightKg }); // v35: dual-write
       audit(u.name, `تحديث مناطق عمل السائق ${u.name}: المركز الأساسي ${centerName(u.driver.baseCenterId)} — المناطق المخدومة: ${zones.length?zones.map(zoneName).join('، '):'لا شيء'}${locsNote} — حدود الأمانات: حتى حجم ${PARCEL_SIZE_AR[u.driver.maxParcelSize]||'كبير'}${u.driver.maxParcelWeightKg?(' ووزن '+u.driver.maxParcelWeightKg+'كغ'):''}`);
-      save(); render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
+      render(); alert('تم حفظ مناطق عملك — تُستخدم فوراً في توزيع الطلبات عليك.');
     },
     /* Parcel opt-in toggle (item 12): when off, parcel tasks disappear from the
        driver's lists and parcelClaim refuses — bookings are unaffected. */
@@ -4360,7 +4316,7 @@
       u.driver.acceptsParcels = u.driver.acceptsParcels===false ? true : false;
       idPatchDriverProfile(u.id, { accepts_parcels: u.driver.acceptsParcels }); // v35: dual-write
       audit(u.name, `السائق ${u.name} ${u.driver.acceptsParcels?'فعّل':'أوقف'} استقبال الأمانات`);
-      save(); render(); },
+      render(); },
 
     /* ---------- Complaints ---------- */
     submitComplaint(ev){ ev.preventDefault(); const u=me();
@@ -4374,7 +4330,7 @@
         const c = { id:uid('complaint'), userId:u.id, userName:u.name, text, status:'open', at:nowISO() };
         if (serverRes && serverRes.complaint_app_id) c.tableAppId = serverRes.complaint_app_id;
         state.complaints.unshift(c);
-        save(); render(); alert('تم إرسال الشكوى — شكراً لك');
+        render(); alert('تم إرسال الشكوى — شكراً لك');
         if (serverRes) loadComplaints();
       };
       if (tmLoaded()){
@@ -4408,7 +4364,7 @@
         if (ok) u.driver.accepting = true;
         /* v37: admin_approve_driver notifies the user server-side — the
            local notify() runs ONLY on the blob fallback (see parcelClaim). */
-        audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); save(); render();
+        audit(me().name, `${ok?'اعتماد':'رفض'} سائق: ${u.name}${ok?' — بلا شهر مجاني تلقائي: الاشتراك مستحق وفق القاعدة العادية (قرار المالك v28)':''}`); render();
       };
       if (tmLoaded()){
         tmCall('admin_approve_driver', { p_app_user_id: id, p_approve: !!ok, p_grant_free_month: false }, {
@@ -4431,7 +4387,7 @@
       const note=el ? el.value.trim() : '';
       if (!note){ alert('اكتب ما الذي ينقص السائق أولاً — الملاحظة إلزامية وتصله كما هي'); return; }
       const finish = () => { u.driver.verification='needs_completion'; u.driver.completionNote=note; ui.completionFor=null;
-        audit(me().name, `طلب استكمال وثائق سائق: ${u.name} — ${note}`); save(); render(); };
+        audit(me().name, `طلب استكمال وثائق سائق: ${u.name} — ${note}`); render(); };
       if (tmLoaded()){
         tmCall('admin_request_completion', { p_app_user_id: id, p_note: note }, {
           ok: finish,
@@ -4443,7 +4399,7 @@
     resubmitDocs(){ const u=me(); if(!u||!u.driver) return;
       if (u.driver.verification!=='needs_completion'){ alert('حالتك الحالية لا تنتظر استكمالاً'); return; }
       const finish = () => { u.driver.verification='pending'; u.driver.completionNote=null;
-        audit(u.name, 'إعادة رفع الوثائق بعد طلب الاستكمال'); save(); render(); alert('تمت إعادة الإرسال — طلبك بانتظار مراجعة الإدارة من جديد.'); };
+        audit(u.name, 'إعادة رفع الوثائق بعد طلب الاستكمال'); render(); alert('تمت إعادة الإرسال — طلبك بانتظار مراجعة الإدارة من جديد.'); };
       if (tmLoaded()){
         tmCall('driver_resubmit_documents', {}, {
           ok: finish,
@@ -4487,7 +4443,7 @@
              period keeps its status. Mirror the same distinction. */
           setSubscriptionMirror(userId, serverRes.subscription_end, 0, { adminGrant:true, ...(serverRes.new_period ? { status:'trial' } : {}) });
           audit(me().name, ` منح شهر مجاني للسائق ${u.name} — منحة إدارة: الاشتراك مجاني حتى ${String(serverRes.subscription_end).slice(0,10)}`);
-          save(); render(); tmRefresh();
+          render(); tmRefresh();
         }
       };
       if (tmLoaded()){
@@ -4523,7 +4479,7 @@
       sbRpc('notify_user', { p_app_user_id: id, p_text: text }).catch(()=>{});
       notify(id, text);
       audit(me().name, ` إشعار إداري للسائق ${x.name}: ${text}`);
-      save(); render();
+      render();
     },
     setCommissionExemption(userId){ if (me().role!=='admin'){ alert('صلاحية غير كافية: الإعفاء من العمولة للمدير فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver) return;
@@ -4535,7 +4491,7 @@
       const finish = (serverRes) => {
         if (serverRes && serverRes.exempt_until){ u.driver.commissionExemptUntil = serverRes.exempt_until; }
         audit(me().name, ` إعفاء السائق ${u.name} من عمولات المنصة حتى ${until} — مكافأة إدارة`);
-        save(); render(); tmRefresh();
+        render(); tmRefresh();
       };
       if (tmLoaded()){
         tmCall('admin_set_commission_exemption', { p_app_user_id: userId, p_until: until }, {
@@ -4551,7 +4507,7 @@
       const finish = () => {
         u.driver.commissionExemptUntil = '';
         audit(me().name, ` إلغاء إعفاء السائق ${u.name} من العمولات — يعود لاستحقاق العمولة من الآن`);
-        save(); render(); tmRefresh();
+        render(); tmRefresh();
       };
       if (tmLoaded()){
         tmCall('admin_set_commission_exemption', { p_app_user_id: userId, p_until: null }, {
@@ -4725,7 +4681,7 @@
         sbRest('PATCH', 'geo_localities?id=eq.' + item.id, { distance_km: v, distance_estimated: false })
           .then(() => { item.km = v; item.estimated = false;
             if (REF.geo && REF.geo.localityKm) REF.geo.localityKm[item.key] = v;
-            audit(me().name, auditText); save(); render(); })
+            audit(me().name, auditText); render(); })
           .catch(() => { alert('تعذّر حفظ المسافة في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
@@ -4738,7 +4694,7 @@
         sbRest('PATCH', 'geo_localities?id=eq.' + item.id, { distance_km: seedKm, distance_estimated: true })
           .then(() => { item.km = seedKm; item.estimated = true;
             if (REF.geo && REF.geo.localityKm) REF.geo.localityKm[item.key] = seedKm;
-            audit(me().name, auditText); save(); render(); })
+            audit(me().name, auditText); render(); })
           .catch(() => { alert('تعذّر إعادة المسافة للتقديرية في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
@@ -4767,7 +4723,7 @@
           { Prefer: 'resolution=merge-duplicates, return=representation' })
           .then(() => { REF.routeOverrides[from + '|' + to] = P.round2(fare);
             if (REF.settings) REF.settings.routeOverrides = Object.assign({}, REF.routeOverrides);
-            audit(me().name, auditText); save(); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
+            audit(me().name, auditText); render(); alert('تم حفظ تجاوز المسار. يطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
           .catch(() => { alert('تعذّر حفظ تجاوز المسار في قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
@@ -4785,14 +4741,14 @@
         sbRest('DELETE', 'route_pricing?from_center=eq.' + encodeURIComponent(ab[0]) + '&to_center=eq.' + encodeURIComponent(ab[1]))
           .then(() => { delete REF.routeOverrides[key];
             if (REF.settings) delete REF.settings.routeOverrides[key];
-            audit(me().name, 'حذف تجاوز أجرة مسار: ' + key); save(); render(); })
+            audit(me().name, 'حذف تجاوز أجرة مسار: ' + key); render(); })
           .catch(() => { alert('تعذّر حذف تجاوز المسار من قاعدة البيانات — تحقق من الاتصال وإعدادات المرحلة 2'); });
         return;
       }
       connFail();
     },
     savePricing(ev){ ev.preventDefault(); if (me().role!=='admin'){ alert('صلاحية غير كافية: تعديل الأسعار للمدير فقط'); return; }
-      const f=ev.target, s=state.settings;
+      const f=ev.target;
       // Validation (v23 «إعدادات التسعير والنقاط»): every money/points value must
       // be a non-negative number and the distance-tier boundaries strictly
       // ascending. ANY invalid field aborts the whole save — settings stay as-is.
@@ -4890,7 +4846,7 @@
             return sbRest('DELETE', 'route_pricing?from_center=eq.' + encodeURIComponent(ab[0]) + '&to_center=eq.' + encodeURIComponent(ab[1])); })))
           .then(() => { REF._promise = null; REF.loaded = false; return loadReferenceData(); })
           .then(() => { REF.adminLoaded = false; REF.adminSettings = null; return loadAdminSettings(); })
-          .then(() => { audit(me().name, auditText); save(); render(); alert('تم حفظ الإعدادات. الأسعار الجديدة تطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
+          .then(() => { audit(me().name, auditText); render(); alert('تم حفظ الإعدادات. الأسعار الجديدة تطبق على الحجوزات الجديدة فقط — الحجوزات المؤكدة تحتفظ بلقطة سعرها.'); })
           .catch(() => { alert('تعذّر إتمام حفظ الإعدادات في قاعدة البيانات — تحقق مما حُفظ من لوحة الإعدادات وأعد المحاولة.'); });
         return;
       }
@@ -4904,7 +4860,7 @@
     setSubStatus(userId, status){ if (!isAdmin()){ alert('صلاحية غير كافية: إدارة الاشتراكات لمدير النظام فقط'); return; }
       const u=state.users.find(x=>x.id===userId); if(!u||!u.driver||!u.driver.subscription) return;
       const finish = () => { u.driver.subscription.status = status;
-        audit(me().name, `حالة اشتراك ${u.name}: ${statusAr(status)}`); save(); render(); tmRefresh(); };
+        audit(me().name, `حالة اشتراك ${u.name}: ${statusAr(status)}`); render(); tmRefresh(); };
       if (tmLoaded()){
         tmCall('admin_set_subscription_status', { p_app_user_id: userId, p_status: status }, {
           ok: finish,
@@ -4924,7 +4880,7 @@
         if (serverRes && serverRes.subscription_end){
           setSubscriptionMirror(userId, serverRes.subscription_end, (serverRes.amount!=null ? Number(serverRes.amount) : S().subscriptionPrice));
         }
-        audit(me().name,'تمديد اشتراك: '+u.name); save(); render();
+        audit(me().name,'تمديد اشتراك: '+u.name); render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -4974,7 +4930,7 @@
           audit(me().name, `تأكيد استلام اشتراك CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) وتفعيل اشتراكه`); }
         else {
           audit(me().name, `تأكيد استلام مستحقات CliQ من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ) بعد التحقق من التحويل إلى CliQ الإدارة/المنصة`); }
-        save(); render();
+        render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded() && isServerPayment(p)){
@@ -5002,7 +4958,7 @@
          and every commission stays owed — the blob mirror is the same. */
       const finish = () => {
         p.status='rejected'; p.rejectedAt=nowISO(); p.rejectedBy=me().name;
-        audit(me().name, `رفض إعلان تحويل من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ): بقي المبلغ ضمن مستحقاته المستحقة`); save(); render();
+        audit(me().name, `رفض إعلان تحويل من السائق ${userName(p.refId)} — دفعة ${p.id} (${p.amount} د.أ): بقي المبلغ ضمن مستحقاته المستحقة`); render();
       };
       if (tmLoaded() && p.kind==='dues' && isServerPayment(p)){
         tmCall('reject_dues', { p_payment: p.tableAppId || p.id, p_reason: '' }, {
@@ -5020,7 +4976,7 @@
          that exists only in the blob (never reached the table) is rejected
          server-side ('no complaint'): alert, no blob change — the seam's
          rule. The refresh re-reads the queue. */
-      const finish = (serverRes) => { c.status='resolved'; audit(me().name,'حل شكوى '+id); save(); render(); if (serverRes) loadComplaints(); };
+      const finish = (serverRes) => { c.status='resolved'; audit(me().name,'حل شكوى '+id); render(); if (serverRes) loadComplaints(); };
       if (tmLoaded()){
         tmCall('resolve_complaint', { p_complaint: c.tableAppId || c.id, p_note: null }, {
           ok: res => finish(res),
@@ -5054,7 +5010,7 @@
         if (suspend){ x.suspended = { at:nowISO(), reason:(x.suspended&&x.suspended.reason)||'' }; }
         else { x.suspended = null; }
         audit(me().name, `${suspend?' إيقاف حساب (مخالفة)':'✔ إعادة تفعيل حساب'}: ${x.name} (${x.email})`);
-        save(); render();
+        render();
       };
       /* v35 (Stage 3): status/suspended_* are admin-only columns (the
          privileged-columns trigger) — written here by the admin directly,
@@ -5092,7 +5048,7 @@
       sbRpc('notify_user', { p_app_user_id: id, p_text: ` أنذرتك إدارة برق (إنذار رقم ${x.warnings.length}): ${reason}` }).catch(()=>{});
       notify(id, ` أنذرتك إدارة برق (إنذار رقم ${x.warnings.length}): ${reason}`);
       audit(me().name, ` إضافة إنذار رقم ${x.warnings.length} للمستخدم ${x.name} (${x.email}): ${reason}${x.warnings.length>=3?' — وصل للحد (3 إنذارات) — بانتظار قرار الإدارة، لا إيقاف تلقائياً':''}`);
-      save(); render(); },
+      render(); },
     /* Account deletion (v28): HARD removal of the user record, admin only,
        protected for admin accounts and self, with the app's inline two-step
        arm/confirm (no native dialogs). There is NO anonymise pattern in this
@@ -5123,7 +5079,7 @@
       }
       state.users = state.users.filter(u=>u.id!==id);
       audit(me().name, ` حذف حساب المستخدم ${x.name} (${x.email}) نهائياً — تبقى سجلاته التاريخية (رحلات/حجوزات/أمانات/عمولات) منسوبة لاسمه كما هي`);
-      save(); render(); },
+      render(); },
     /* v32 (audit A5/C2/D7): admin-only + null guard (A15) + the seat release
        the passenger path always did — pre-v32 this leaked the trip's seats
        and crashed on an unknown id. Same live-status gate as cancelBooking:
@@ -5138,7 +5094,7 @@
          so the admin path must use the RPC as well). */
       const finish = (serverRes) => {
         releaseTripSeats(b);
-        b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); save(); render();
+        b.status='cancelled'; audit(me().name,'إلغاء إداري لحجز '+id); render();
         if (serverRes) tmRefresh();
       };
       if (tmLoaded()){
@@ -5790,8 +5746,7 @@
      tappable rows (label + value or «غير مضاف» + chevron) for الاسم الكامل /
      البريد الإلكتروني / رقم الهاتف / تاريخ الميلاد / الجنس. Tapping a row
      opens its INLINE editor (the app's quote/dues pattern: ui.profileEdit +
-     an input under the row + حفظ/إلغاء) — saving validates and syncs through
-     the normal save(). The driver sees this same screen from his «القائمة»;
+     an input under the row + حفظ/إلغاء) — saving validates and syncs to the server. The driver sees this same screen from his «القائمة»;
      his vehicle/work editing stays in «ملف السائق وسيارتي». */
   function profileEditorHtml(field, u){
     let input = '';
@@ -5868,7 +5823,6 @@
      chat's matching-trip offer and the v26 results view. */
   function tripPricePerSeat(t){ return P.computeTripPrice({ fromId:t.fromId, toId:t.toId, seats:1, pickupZone:zoneById(baseZoneId(t.fromId)), dropoffZone:zoneById(baseZoneId(t.toId)), settings:S() }); }
   function tripViable(t){ const min = Math.max(1, parseInt(S().viabilityMinSeats, 10) || 2); return (t.bookedSeats||0) >= min; }
-  function boardUpcomingTrips(){ const today = nowISO().slice(0,10); return state.trips.filter(t=>t.status==='open' && String(t.datetime).slice(0,10) >= today); }
   /* ================= v42 (Stage 10, Bundle 1 — أ1): the trips screen as
      a TIMETABLE BOARD (the design images IMG_0626/0627/0630: an airport
      departures board — the owner's flight-app vision). Published trips
@@ -7025,7 +6979,7 @@
      «القائمة» → «ملف السائق وسيارتي» — a summary card over the existing
      driver data, then the CliQ card and the work-settings card, verbatim. */
   function driverProfileView(u){
-    const d=u.driver, days=subDaysLeft(d.subscription);
+    const d=u.driver;
     return `    <div class="card">${viewHeadHtml(' ملف السائق وسيارتي')}
     <p class="muted">${d.photo?parcelThumb({photo:d.photo})+' ':''}المركبة: ${esc(d.vehicle.make)} — لوحة ${esc(d.vehicle.plate)} — سنة ${esc(d.vehicle.year||'—')} — سعة ${d.vehicle.capacity} | المركز الأساسي: ${esc(centerName(d.baseCenterId))}</p>
     <p>التقييم: ${d.rating?`★ ${d.rating} (من ${d.ratingCount||0} تقييم)`:'لا تقييمات بعد'} — حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')):'لا اشتراك بعد'}</p></div>
