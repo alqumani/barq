@@ -70,7 +70,7 @@ button:active{transform:scale(.98)}
 .btn-cta{flex:1;min-height:54px;font-size:16.5px;font-weight:800;border-radius:16px}
 .btn-ghost{background:#fff;border:1px solid var(--line);color:var(--text)}
 .btn-ok{background:var(--ok);color:#fff}.btn-bad{background:var(--bad);color:#fff}
-.btn-sm{padding:6px 12px;font-size:12.5px;border-radius:var(--r-sm);min-height:38px}
+.btn-sm{padding:6px 12px;font-size:13px;border-radius:var(--r-sm);min-height:44px}
 main{max-width:1080px;margin:0 auto;padding:var(--sp-4)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:var(--radius);padding:20px;margin-bottom:var(--sp-4);box-shadow:var(--shadow)}
 /* v25 micro-interactions: views fade-slide in on every render (150–250ms) */
@@ -231,7 +231,7 @@ body:has(.bottom-nav) footer{padding-bottom:100px}
 footer{color:var(--muted);text-align:center;font-size:12px;padding:20px}
 /* ----- v25 components: filter chips, departure board, chat booking,
    profile screen, empty states, skeleton loading ----- */
-.fchip{background:#fff;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;min-height:38px;font-size:13px;font-weight:700}
+.fchip{background:#fff;border:1px solid var(--line);color:var(--text);border-radius:999px;padding:7px 14px;min-height:44px;font-size:13px;font-weight:700}
 .fchip.active{background:var(--brand);color:var(--ink);border-color:var(--brand)}
 .board-filters{margin-bottom:var(--sp-2)}
 .board-filters label{display:flex;align-items:center;gap:6px;margin:0;color:var(--text);font-size:13px;font-weight:700}
