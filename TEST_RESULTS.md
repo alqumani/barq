@@ -1693,3 +1693,7 @@ The owner caught (2026-12-07 22:30) that Stage 29 (v66) was a CSS token layer on
 - `backend/rebuild/` builds a fresh local database from zero: prereqs (roles/extensions/auth stub), production schema snapshot 2026-12-08 (grants + RLS, secret-scanned), item-2 delta (login_attempts + email_for_phone revoke), item-3 delta (maintenance internals/wrappers, corrected sweep), reference seed only (no users). `run.sh` refuses to target the kept restore DB.
 - Verified by two from-scratch runs: 35 tables, 96 functions, 72 RLS policies, 17 public triggers, 8 views; `run_scheduled_maintenance()` locally `{"failed": []}`; bookings/trips columns match the 2026-12-10 production inventory exactly.
 - Declared gaps (GAPS.md): pg_cron unavailable locally (job registration is a documented manual step), auth/storage schemas not rebuilt (stub only), Edge Functions/secrets/project settings outside SQL, no user data by design. Stage-file inventory in STAGE-FILES.md (15 core table definitions absent from repo — snapshot is the source of truth).
+
+## §78 — Audit batch 4: savePricing decomposition, v72 (2026-12-10)
+
+- Extracted pricing-form validation from `savePricing` into `pricingFormValues(f)` (returns parsed values or null after the same alert on the first invalid field); `savePricing` keeps payload assembly and the REST save chain unchanged. No behavior, wording, or pricing change. Tests 554/554 with version re-pins 71→72.
