@@ -87,6 +87,7 @@ input:focus,select:focus,textarea:focus{outline:2px solid rgba(244,196,48,.55);b
 textarea{resize:vertical;min-height:0}
 table{width:100%;border-collapse:collapse;font-size:13px;background:#fff} th,td{padding:10px 8px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top}
 th{color:var(--ink);font-weight:700;background:var(--brand-tint)}
+.badge.info{background:var(--brand-tint);color:var(--brand-text)}
 .badge{display:inline-block;padding:2px 10px;border-radius:999px;font-size:11.5px;background:var(--brand-tint);color:var(--brand-text);line-height:1.7}
 .badge.ok{background:var(--ok-bg);color:#0a5c41}.badge.bad{background:var(--bad-bg);color:#8f2438}.badge.warn{background:var(--warn-bg);color:#7a5205}.badge.demo{background:#eef1f5;color:#5b6a7d}
 .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px}
@@ -396,7 +397,7 @@ tr.warn-limit td{background:var(--warn-bg)}
    padding would otherwise distort the mockup's header/buttons. */
 .bqdash{
   --bg:#F5F5F5; --surface:#ffffff; --ink:#111111; --muted:#5F5F5F; --line:#E3E3E3;
-  --brand:#111111; --brand-soft:#FBF3D3; --head:#111111; --head-ink:#ffffff;
+  --dash-ink:#111111; --brand-soft:#FBF3D3; --head:#111111; --head-ink:#ffffff;
   --good:#0e8a5d; --good-soft:#dff5ec; --warn:#a85f00; --warn-soft:#fff0d6;
   --shadow:0 1px 2px rgba(17,17,17,.05),0 6px 18px rgba(17,17,17,.05);
   --font:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif;
@@ -429,7 +430,7 @@ body.bq-admin-mode > header.top, body.bq-admin-mode > footer{display:none}
 body.bq-admin-mode > main{max-width:none;padding:0}
 /* safe-area strip (the mockup's body::before, scoped) */
 .bqdash::before{content:"";position:fixed;inset:0 0 auto;height:env(safe-area-inset-top,0px);background:var(--head);z-index:40}
-.bqdash :focus-visible{outline:3px solid var(--brand);outline-offset:2px;border-radius:10px}
+.bqdash :focus-visible{outline:3px solid var(--dash-ink);outline-offset:2px;border-radius:10px}
 .bqdash button{font:inherit;color:inherit;padding:0} /* padding:0 = bridge reset (app-global button padding) */
 .bqdash .wrap{max-width:1080px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
 .bqdash main{padding-top:0;padding-bottom:0}
@@ -463,7 +464,7 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .bqdash .kpi{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:14px;box-shadow:var(--shadow);display:flex;flex-direction:column;gap:10px;min-width:0}
 .bqdash .kpi .row{display:flex;align-items:center;justify-content:space-between;gap:8px}
-.bqdash .chip{width:38px;height:38px;border-radius:11px;background:var(--brand-soft);color:var(--brand);display:grid;place-items:center}
+.bqdash .chip{width:38px;height:38px;border-radius:11px;background:var(--brand-soft);color:var(--dash-ink);display:grid;place-items:center}
 .bqdash .chip.money{background:var(--good-soft);color:var(--good)}
 .bqdash .chip.alert{background:var(--warn-soft);color:var(--warn)}
 .bqdash .val{font-family:var(--num);font-size:30px;font-weight:700;line-height:1;font-variant-numeric:tabular-nums;direction:ltr;text-align:right;display:flex;align-items:baseline;justify-content:flex-end;gap:6px}
@@ -481,14 +482,14 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .ok strong{display:block;color:var(--ink);font-size:15px;margin-bottom:2px}
 .bqdash .quick{display:flex;flex-wrap:wrap;gap:8px}
 .bqdash .quick button{display:flex;align-items:center;gap:8px;padding:10px 14px;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--bg);font-weight:500;font-size:14px;transition:border-color .15s,background .15s}
-.bqdash .quick button:hover{border-color:var(--brand);background:var(--brand-soft)}
-.bqdash .quick svg.i{width:18px;height:18px;color:var(--brand)}
+.bqdash .quick button:hover{border-color:var(--dash-ink);background:var(--brand-soft)}
+.bqdash .quick svg.i{width:18px;height:18px;color:var(--dash-ink)}
 
 /* bottom nav */
 .bqdash .bnav{position:fixed;inset:auto 0 0;z-index:25;background:var(--surface);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
 .bqdash .bnav .wrap{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;padding-top:6px;padding-bottom:6px}
 .bqdash .bnav button{border:0;background:none;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 4px;min-height:52px;border-radius:12px;font-size:12px;font-weight:500;color:var(--muted)}
-.bqdash .bnav button[aria-current="page"]{color:var(--brand);background:var(--brand-soft);font-weight:600}
+.bqdash .bnav button[aria-current="page"]{color:var(--dash-ink);background:var(--brand-soft);font-weight:600}
 
 /* drawer */
 .bqdash .scrim{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50;opacity:0;pointer-events:none;transition:opacity .2s}
@@ -504,8 +505,8 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .bqdash .item{width:100%;display:flex;align-items:center;gap:12px;padding:11px 12px;border:0;background:none;border-radius:12px;text-align:start;font-size:15px;min-height:46px}
 .bqdash .item svg.i{color:var(--muted)}
 .bqdash .item:hover{background:var(--bg)}
-.bqdash .item[aria-current="page"]{background:var(--brand-soft);color:var(--brand);font-weight:600}
-.bqdash .item[aria-current="page"] svg.i{color:var(--brand)}
+.bqdash .item[aria-current="page"]{background:var(--brand-soft);color:var(--dash-ink);font-weight:600}
+.bqdash .item[aria-current="page"] svg.i{color:var(--dash-ink)}
 .bqdash .dfoot{padding:12px;border-top:1px solid var(--line)}
 .bqdash .dfoot .item{color:var(--warn)}
 
