@@ -1687,3 +1687,9 @@ The owner caught (2026-12-07 22:30) that Stage 29 (v66) was a CSS token layer on
 - Sessions revoked via official `POST /auth/v1/logout?scope=global` for u102 (pilot), u101, driver1 — refresh tokens rejected immediately (`refresh_token_not_found`), sessions zero. Driver2's password is owner-held, so its 2 sessions remain; direct `auth.sessions` deletion is the plan's owner-gated fallback and was NOT used.
 - Open test trips cancelled via `admin_cancel_trip` (8/8 cancelled); both drivers suspended via `admin_suspend_user` with documented reason (status suspended + suspended_at + audit).
 - All four Auth users banned ~100 years (dashboard maximum; until 2126) — new logins verified failing. Owner account untouched; no user or data deleted; commissions 2 / payments 3+3 unchanged. Campaign token files deleted.
+
+## §77 — Item 5: local DB rebuild package (2026-12-10)
+
+- `backend/rebuild/` builds a fresh local database from zero: prereqs (roles/extensions/auth stub), production schema snapshot 2026-12-08 (grants + RLS, secret-scanned), item-2 delta (login_attempts + email_for_phone revoke), item-3 delta (maintenance internals/wrappers, corrected sweep), reference seed only (no users). `run.sh` refuses to target the kept restore DB.
+- Verified by two from-scratch runs: 35 tables, 96 functions, 72 RLS policies, 17 public triggers, 8 views; `run_scheduled_maintenance()` locally `{"failed": []}`; bookings/trips columns match the 2026-12-10 production inventory exactly.
+- Declared gaps (GAPS.md): pg_cron unavailable locally (job registration is a documented manual step), auth/storage schemas not rebuilt (stub only), Edge Functions/secrets/project settings outside SQL, no user data by design. Stage-file inventory in STAGE-FILES.md (15 core table definitions absent from repo — snapshot is the source of truth).
