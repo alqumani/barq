@@ -1813,8 +1813,8 @@ test('R8: dead code is gone — seed fixture moved, legacy schema + API plan del
   assert.ok(!configSrc.includes('appStateId'), 'js/config.js no longer carries appStateId');
   assert.ok(!appSrc.includes('appStateId'), 'js/app.js carries no appStateId reference');
   assert.ok(!appSrc.includes('backend/schema.sql'), 'no stale comment points at the deleted legacy schema');
-  assert.ok(idxSrc.includes('الإصدار 76'), 'the footer reads version 40');
-  assert.ok(swSrc.includes("const CACHE = 'barq-v76'"), 'the service worker cache is barq-v76');
+  assert.ok(idxSrc.includes('الإصدار 77'), 'the footer reads version 40');
+  assert.ok(swSrc.includes("const CACHE = 'barq-v77'"), 'the service worker cache is barq-v77');
   assert.ok(configSrc.includes('STAGE 7'), 'the config header records the Stage 7 change');
   assert.ok(contractSrc.includes('Rollback'), 'the contract spells out the rollback');
 });
