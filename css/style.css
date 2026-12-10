@@ -42,6 +42,7 @@
 body{margin:0;font-family:"IBM Plex Sans Arabic","Segoe UI",Tahoma,Arial,sans-serif;background:var(--bg);color:var(--text);line-height:1.65;font-size:15px;min-height:100vh;min-height:100dvh;overflow-x:hidden;overflow-x:clip}
 a{color:var(--brand-text)}
 header.top{background:var(--ink);color:#fff;padding:12px 16px;padding-top:calc(12px + env(safe-area-inset-top));display:flex;align-items:center;gap:12px;position:sticky;top:0;z-index:20;box-shadow:0 4px 18px rgba(17,17,17,.25)}
+header.top .logo{margin-inline-end:auto}
 /* Stage 27 (v64, queue item 6): the yellow ring around the header logo is
    gone — the logo symbol alone remains, no box around it. */
 .logo{font-size:22px;font-weight:900;letter-spacing:.5px;font-family:"Cairo","IBM Plex Sans Arabic",sans-serif} /* v52: wordmark in Cairo Black — the heavy geometric style of the owner's reference wordmark */
@@ -436,7 +437,8 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 
 /* header */
 .bqdash .top{position:sticky;top:env(safe-area-inset-top,0px);z-index:30;background:var(--head);color:var(--head-ink);padding:0;box-shadow:none} /* padding/box-shadow resets = bridge (app-global header.top) */
-.bqdash .top .wrap{display:flex;align-items:center;gap:12px;height:64px}
+.bqdash .top .wrap{display:flex;align-items:center;gap:12px;height:64px;width:100%;box-sizing:border-box}
+.bqdash .top .brand{margin-inline-end:auto}
 .bqdash .iconbtn{width:44px;height:44px;border-radius:12px;border:0;background:rgba(255,255,255,.14);color:#fff;display:grid;place-items:center;transition:background .15s}
 .bqdash .iconbtn:hover{background:rgba(255,255,255,.24)}
 .bqdash .top :focus-visible{outline-color:#fff}
