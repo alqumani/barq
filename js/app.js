@@ -1547,8 +1547,15 @@
     if (!CFG || !authSession || !session) return;
     if (typeof document !== 'undefined' && document.hidden) return; // v75: no polling while hidden
     if (userIsTyping()) return; // never yank a form out from under the user
-    REF._promise = null; REF.identity._promise = null; REF.tripsMoney._promise = null;
-    REF.complaints._promise = null; REF.notifs._promise = null; REF.centersZones._promise = null;
+    /* v76 (stage 1): narrow polling — trips/money + notifications every
+       cycle; identity/complaints/centers/reference only every 4th cycle
+       (~100s). Cuts steady-state load by roughly two thirds. */
+    REF._pollCycle = (REF._pollCycle || 0) + 1;
+    REF.tripsMoney._promise = null; REF.notifs._promise = null;
+    if (REF._pollCycle % 4 === 0){
+      REF._promise = null; REF.identity._promise = null;
+      REF.complaints._promise = null; REF.centersZones._promise = null;
+    }
     loadAllTables().then(() => { try { render(); } catch(e){ logError('poll-render', e); } });
   }
   /* v75 (neutral audit): toast notifications replace blocking alert()
