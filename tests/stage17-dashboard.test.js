@@ -12,7 +12,7 @@
        toggle + A.setAdminTab untouched + old chrome gone
    D7) scoped CSS: variables (light + dark, both dark hooks), breakpoints,
        admin-mode chrome hiding
-   D8) fonts link + version stamps (footer 50 / cache barq-v81) */
+   D8) fonts link + version stamps (footer 50 / cache barq-v82) */
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -176,7 +176,7 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
   // approved identity — the variable VALUES below are the identity mapping;
   // the mockup's structure and the remaining pins are unchanged.
   for (const v of ['--bg:#F5F5F5', '--surface:#ffffff', '--ink:#111111', '--muted:#5F5F5F', '--line:#E3E3E3',
-    '--brand:#111111', '--brand-soft:#FBF3D3', '--head:#111111', '--good:#0e8a5d', '--warn:#a85f00',
+    '--dash-ink:#111111', '--brand-soft:#FBF3D3', '--head:#111111', '--good:#0e8a5d', '--warn:#a85f00',
     '--font:"IBM Plex Sans Arabic","Segoe UI",Tahoma,sans-serif',
     '--num:"Space Grotesk","IBM Plex Sans Arabic",sans-serif'])
     assert.ok(s17.includes(v), `light variable verbatim: ${v}`);
@@ -190,7 +190,7 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
   assert.ok(s17.includes('.bqdash .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))'), 'KPI grid: 2 cols on mobile');
   assert.ok(s17.includes('@media (min-width:640px)') && s17.includes('repeat(4,minmax(0,1fr))'), 'KPI grid: 4 cols ≥640px');
   assert.ok(s17.includes('@media (min-width:960px)') && s17.includes('.bqdash .bnav{display:none}'), 'bottom bar hidden ≥960px');
-  assert.ok(s17.includes('.bqdash :focus-visible{outline:3px solid var(--brand)'), 'visible focus state (owner point 6)');
+  assert.ok(s17.includes('.bqdash :focus-visible{outline:3px solid var(--dash-ink)'), 'visible focus state (owner point 6)');
   assert.ok(s17.includes('.bqdash.menu-open .drawer{transform:none}'), 'drawer opens via the menu-open class');
   assert.ok(!/(^|\n)(header\.top|\.top|\.grid|\.kpi|\.chip|button)\s*\{/.test(s17),
     'no unscoped mockup selector leaks into the app stylesheet');
@@ -199,6 +199,6 @@ test('D7: scoped CSS — mockup variables (light + dark), breakpoints, chrome hi
 test('D8: fonts link extended; version stamps at 49', () => {
   assert.ok(index.includes('IBM+Plex+Sans+Arabic:wght@400;500;600;700'), 'Plex Arabic 400/500/600/700');
   assert.ok(index.includes('family=Space+Grotesk:wght@500;700'), 'Space Grotesk for numerals');
-  assert.ok(index.includes('برق — الإصدار 81'), 'footer stamp «الإصدار 81»');
-  assert.ok(sw.includes("const CACHE = 'barq-v81'"), 'service worker cache barq-v81');
+  assert.ok(index.includes('برق — الإصدار 82'), 'footer stamp «الإصدار 82»');
+  assert.ok(sw.includes("const CACHE = 'barq-v82'"), 'service worker cache barq-v82');
 });

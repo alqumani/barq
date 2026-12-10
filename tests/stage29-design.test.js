@@ -111,7 +111,7 @@ test('S29-5: placement + no-regression anchors (Stages 24 / 25 / 27 / 28)', () =
 
 test('S29-6: logic untouched — the stage is CSS-only; behaviour wiring stands byte-identical', () => {
   assert.ok(!APP_JS.includes('Stage 29'), 'no Stage 29 edit exists in app.js — the stage touched no markup or logic');
-  assert.ok(!INDEX.replace('الإصدار 81', '').includes('Stage 29'), 'index.html carries no Stage 29 change beyond the version stamp');
+  assert.ok(!INDEX.replace('الإصدار 82', '').includes('Stage 29'), 'index.html carries no Stage 29 change beyond the version stamp');
   assert.ok(APP_JS.includes("boardSet(field, value){ const f = boardFilters(); f[field] = field === 'seats' ? (parseInt(value, 10) || 1) : value; render(); }"),
     'board behaviour wiring byte-untouched');
   assert.ok(APP_JS.includes('boardReset(){ ui.board = null; render(); }'), 'board reset byte-untouched');
@@ -121,8 +121,8 @@ test('S29-6: logic untouched — the stage is CSS-only; behaviour wiring stands 
 });
 
 test('S29-7: version stamps — v68 everywhere, no v67 stamp left in the suite', () => {
-  assert.ok(INDEX.includes('برق — الإصدار 81'), 'the footer reads v66');
-  assert.ok(SW.includes("const CACHE = 'barq-v81'"), 'the service-worker cache is barq-v81');
+  assert.ok(INDEX.includes('برق — الإصدار 82'), 'the footer reads v66');
+  assert.ok(SW.includes("const CACHE = 'barq-v82'"), 'the service-worker cache is barq-v82');
   // The v66 stamps are built dynamically so this file itself carries
   // no literal v66 stamp.
   const oldFooter = 'الإصدار ' + '67', oldCache = 'barq-v' + '67';
