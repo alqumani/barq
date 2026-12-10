@@ -482,7 +482,7 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF._promise) return REF._promise;
     REF._promise = Promise.all([
-      sbRest('GET', 'public_config?select=*'),
+      sbRest('GET', 'public_config?select=*&limit=1000'),
       sbRest('GET', 'geo_govs?select=*&order=id'),
       sbRest('GET', 'geo_liwas?select=*&order=id'),
       sbRest('GET', 'geo_areas?select=*&order=id'),
@@ -1102,32 +1102,32 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF.tripsMoney._promise) return REF.tripsMoney._promise;
     REF.tripsMoney._promise = Promise.all([
-      sbRest('GET', 'trips?select=*'),
-      sbRest('GET', 'bookings?select=*'),
-      sbRest('GET', 'parcels?select=*'),
-      sbRest('GET', 'commissions?select=*'),
-      sbRest('GET', 'payments?select=*'),
-      sbRest('GET', 'published_trips?select=*'),
-      sbRest('GET', 'parcel_codes?select=*').catch(() => null),
+      sbRest('GET', 'trips?select=*&limit=1000'),
+      sbRest('GET', 'bookings?select=*&limit=1000'),
+      sbRest('GET', 'parcels?select=*&limit=1000'),
+      sbRest('GET', 'commissions?select=*&limit=1000'),
+      sbRest('GET', 'payments?select=*&limit=1000'),
+      sbRest('GET', 'published_trips?select=*&limit=1000'),
+      sbRest('GET', 'parcel_codes?select=*&limit=1000').catch(() => null),
       /* v40 (Stage 8, audit L4): the pool view — unassigned pending
          parcels WITHOUT recipient columns, for the driver claim list.
          Failure-tolerant like parcel_codes: a missing view (pre-
          cutover server) degrades to "no pool rows", never a failed
          load. */
-      sbRest('GET', 'parcels_pool?select=*').catch(() => null),
+      sbRest('GET', 'parcels_pool?select=*&limit=1000').catch(() => null),
       /* v41 (Stage 9, PRD §5.6): the bookings pool view — unassigned
          pending_dispatch bookings (plus the caller's own
          awaiting_driver rows) WITHOUT passenger contact columns, for
          the driver incoming list. Failure-tolerant like parcels_pool:
          a missing view (pre-cutover server) degrades to "no pool
          rows", never a failed load. */
-      sbRest('GET', 'bookings_pool?select=*').catch(() => null),
+      sbRest('GET', 'bookings_pool?select=*&limit=1000').catch(() => null),
       /* v44 (Stage 12): the trip waitlist (trip_waitlist, s3) — RLS
          shapes it per caller: a passenger gets ONLY his own entries,
          a driver the entries on HIS trips, an admin all. Failure-
          tolerant like the pool views: a missing table (pre-cutover
          server) degrades to "no entries", never a failed load. */
-      sbRest('GET', 'trip_waitlist?select=*').catch(() => null),
+      sbRest('GET', 'trip_waitlist?select=*&limit=1000').catch(() => null),
       /* v45 (Stage 13): the Bundle 3 reads — trip stops (أ5), the
          numbered seats of bookings the caller is a party to
          (booking_seats, أ3) and the PUBLIC seat occupancy for the
@@ -1138,9 +1138,9 @@
          load; seatMapOk records whether the occupancy read really
          answered, so the confirm screen only draws a map it can
          stand behind. */
-      sbRest('GET', 'trip_stops?select=*').catch(() => null),
-      sbRest('GET', 'booking_seats?select=*').catch(() => null),
-      sbRest('GET', 'trip_seat_map?select=*').catch(() => null)
+      sbRest('GET', 'trip_stops?select=*&limit=1000').catch(() => null),
+      sbRest('GET', 'booking_seats?select=*&limit=1000').catch(() => null),
+      sbRest('GET', 'trip_seat_map?select=*&limit=1000').catch(() => null)
     ]).then(([trips, bookings, parcels, commissions, payments, board, parcelCodes, poolParcels, poolBookings, waitlist, tripStops, bookingSeats, seatMap]) => {
       if (!Array.isArray(trips) || !Array.isArray(bookings) || !Array.isArray(parcels) || !Array.isArray(commissions) || !Array.isArray(payments))
         throw new Error('trips-money empty');
@@ -1290,7 +1290,7 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF.complaints._promise) return REF.complaints._promise;
     REF.complaints._promise = Promise.all([
-      sbRest('GET', 'complaints?select=*'),
+      sbRest('GET', 'complaints?select=*&limit=1000'),
       REF.identity._promise || Promise.resolve(null)
     ]).then(([rows]) => {
       if (!Array.isArray(rows)) throw new Error('complaints empty');
@@ -1330,7 +1330,7 @@
     if (!CFG || !authSession) return Promise.resolve(false);
     if (REF.notifs._promise) return REF.notifs._promise;
     REF.notifs._promise = Promise.all([
-      sbRest('GET', 'notifications?select=*'),
+      sbRest('GET', 'notifications?select=*&limit=1000'),
       REF.identity._promise || Promise.resolve(null)
     ]).then(([rows]) => {
       if (!Array.isArray(rows)) throw new Error('notifications empty');
