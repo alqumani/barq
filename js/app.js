@@ -1583,6 +1583,16 @@
     setTimeout(() => { el.remove(); }, 4200);
   }
   if (typeof window !== 'undefined') window.alert = toast;
+  /* v78 (stage 3): delegated clicks for literal-arg actions — first
+     step toward dropping unsafe-inline from CSP. */
+  if (typeof document !== 'undefined' && document.addEventListener){
+    document.addEventListener('click', (ev) => {
+      const el = ev.target.closest && ev.target.closest('[data-act]');
+      if (!el) return;
+      const fn = window.A && window.A[el.dataset.act];
+      if (typeof fn === 'function') fn(el.dataset.arg);
+    });
+  }
   function bootSync(){
     /* v41 (Stage 9): splash lifetime — ~1.2s over the first paint. */
     if (ui.splash && typeof setTimeout === 'function'){
@@ -2720,7 +2730,7 @@
       if (!slot) return;
       A.stopTicketScan();
       slot.innerHTML = `<video id="vf-video" playsinline style="width:100%;max-width:360px;border-radius:12px;background:#000"></video>
-      <p class="row"><button class="btn-sm btn-ghost" onclick="A.stopTicketScan()">إيقاف الكاميرا</button></p>`;
+      <p class="row"><button class="btn-sm btn-ghost" data-act="stopTicketScan">إيقاف الكاميرا</button></p>`;
       const video = document.getElementById('vf-video');
       navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } }).then(stream => {
         ui.scanStream = stream; video.srcObject = stream;
@@ -5348,8 +5358,8 @@
     return `<div class="card" style="max-width:520px;margin:40px auto;text-align:center">
       <h2>تعذّر الاتصال بخادم برق</h2>
       <p class="muted">لم تصل بيانات حسابك من الخادم، ولا توجد نسخة محلية تُعرض بدلاً عنها. تحقق من اتصالك بالإنترنت ثم حاول مجدداً.</p>
-      <p><button class="btn" onclick="A.retryBoot()">إعادة المحاولة</button>
-      <button class="btn btn-ghost" onclick="A.logout()">تسجيل الخروج</button></p></div>`;
+      <p><button class="btn" data-act="retryBoot">إعادة المحاولة</button>
+      <button class="btn btn-ghost" data-act="logout">تسجيل الخروج</button></p></div>`;
   }
   function render(){
     const app=document.getElementById('app'); const u=me();
@@ -5575,7 +5585,7 @@
       ${sharing
         ? `<p class="notice ok"> مشاركة موقعك مفعّلة — يراك الراكب على الخريطة الآن.${hasLoc ? ` آخر موقع مسجّل ${esc(minsAgoText(loc.at))}.` : ''}</p>`
         : `<p class="notice warn"> مشاركة موقعك متوقفة — فعّلها ليتمكّن الراكب من تتبّعك أثناء الرحلة.</p>`}
-      <p><button class="btn-sm ${sharing ? 'btn-ghost' : ''}" onclick="A.toggleLocationShare()">${sharing ? 'إيقاف مشاركة موقعي' : ' تفعيل مشاركة موقعي'}</button></p>`;
+      <p><button class="btn-sm ${sharing ? 'btn-ghost' : ''}" data-act="toggleLocationShare">${sharing ? 'إيقاف مشاركة موقعي' : ' تفعيل مشاركة موقعي'}</button></p>`;
     } else if (!b.driverId || !drv){
       panel = `<p class="notice warn">بانتظار قبول سائق لهذا الطلب — ستظهر خريطة التتبّع هنا فور قبول سائق.</p>`;
     } else {
@@ -5603,7 +5613,7 @@
      password is set on Supabase's hosted page), so it needs no toggle.
      Field names and the four A.* handlers are unchanged. */
   function loginView(){ return `<div class="login-wrap"><div class="card auth-card">
-    <div class="tabs auth-tabs" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب جديد"><button type="button" role="tab" aria-selected="${ui.authTab!=='register'}" class="auth-tab${ui.authTab!=='register'?' active':''}" onclick="A.setAuthTab('login')">تسجيل الدخول</button><button type="button" role="tab" aria-selected="${ui.authTab==='register'}" class="auth-tab${ui.authTab==='register'?' active':''}" onclick="A.setAuthTab('register')">حساب جديد</button></div>
+    <div class="tabs auth-tabs" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب جديد"><button type="button" role="tab" aria-selected="${ui.authTab!=='register'}" class="auth-tab${ui.authTab!=='register'?' active':''}" data-act="setAuthTab" data-arg="login">تسجيل الدخول</button><button type="button" role="tab" aria-selected="${ui.authTab==='register'}" class="auth-tab${ui.authTab==='register'?' active':''}" data-act="setAuthTab" data-arg="register">حساب جديد</button></div>
     ${ui.authTab==='register' ? `<h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
     <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" placeholder="الاسم الكامل" autocomplete="name" required>
     <label>الهاتف</label><input name="phone" type="tel" inputmode="tel" placeholder="رقم الهاتف" autocomplete="tel" required><label>البريد</label><input name="email" type="email" placeholder="البريد الإلكتروني" autocomplete="email" required>
@@ -5666,7 +5676,7 @@
      or in-flow at the head of a sub-screen (default variant). It always runs
      A.goBack, i.e. the v25 history mechanism (browser Back parity). */
   function backBtnHtml(variant){
-    return `<button type="button" class="back-btn${variant==='map'?' map-back':''}" onclick="A.goBack()" aria-label="رجوع">${ic('back')}</button>`;
+    return `<button type="button" class="back-btn${variant==='map'?' map-back':''}" data-act="goBack" aria-label="رجوع">${ic('back')}</button>`;
   }
   /* In-flow header row for sub-screens: back button + heading (RTL: the first
      child renders at the RIGHT — the owner's top-right placement). */
@@ -5796,7 +5806,7 @@
     else if (field==='phone') input = `<input id="pf-phone" value="${esc(u.phone||'')}" placeholder="رقم الهاتف">`;
     else if (field==='dob') input = `<input id="pf-dob" type="date" value="${esc(u.dob||'')}">`;
     else if (field==='gender') input = `<select id="pf-gender"><option value="" ${!u.gender?'selected':''}>غير مضاف</option><option value="ذكر" ${u.gender==='ذكر'?'selected':''}>ذكر</option><option value="أنثى" ${u.gender==='أنثى'?'selected':''}>أنثى</option></select>`;
-    return `<div class="pf-editor">${input}<p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ok" onclick="A.profileSaveField('${field}')">حفظ</button><button type="button" class="btn-sm btn-ghost" onclick="A.profileCancelEdit()">إلغاء</button></p></div>`;
+    return `<div class="pf-editor">${input}<p class="row" style="margin-bottom:0"><button type="button" class="btn-sm btn-ok" onclick="A.profileSaveField('${field}')">حفظ</button><button type="button" class="btn-sm btn-ghost" data-act="profileCancelEdit">إلغاء</button></p></div>`;
   }
   function profileView(u){
     const avatar = imgSrc(u.photo)
@@ -5836,7 +5846,7 @@
     return `<div class="card"><h2> مساعد برق</h2>
     <p class="muted">أجيبك من بيانات برق الحقيقية (الرحلات المنشورة والأسعار الثابتة وحجوزاتك). لا أستطيع إنشاء حجز بنفسي — أرشدك للخطوات داخل التطبيق.</p>
     <div class="as-msgs">${bubbles}${st.busy ? '<div class="as-row"><div class="as-bubble bot">…جارٍ التفكير</div></div>' : ''}</div>
-    <div class="as-compose"><input id="as-input" placeholder="اكتب سؤالك هنا…" ${st.busy ? 'disabled' : ''}><button class="btn" onclick="A.assistantSend()" ${st.busy ? 'disabled' : ''}>إرسال</button></div>
+    <div class="as-compose"><input id="as-input" placeholder="اكتب سؤالك هنا…" ${st.busy ? 'disabled' : ''}><button class="btn" data-act="assistantSend" ${st.busy ? 'disabled' : ''}>إرسال</button></div>
     </div>`;
   }
 
@@ -5972,8 +5982,8 @@
       return `<button type="button" class="fchip${active ? ' active' : ''}" onclick="A.bookDateChip(${days})">${label}</button>`;
     };
     return `<div class="switch book-seg">
-    <button type="button" class="${!later ? 'active' : ''}" onclick="A.bookWhenSet('now')">الآن</button>
-    <button type="button" class="${later ? 'active' : ''}" onclick="A.bookWhenSet('later')">لاحقاً</button></div>
+    <button type="button" class="${!later ? 'active' : ''}" data-act="bookWhenSet" data-arg="now">الآن</button>
+    <button type="button" class="${later ? 'active' : ''}" data-act="bookWhenSet" data-arg="later">لاحقاً</button></div>
     ${later ? `<div class="chiprow date-chips">${dayChip(0, 'اليوم')}${dayChip(1, 'غداً')}${dayChip(2, 'بعد غد')}</div>
     <div><label>التاريخ والوقت</label><input name="datetime" id="bk-dt" type="datetime-local" value="${esc(v.datetime || '')}" onchange="A.bookFieldChange()"></div>`
     : `<div class="notice info"> طلب فوري — سيُرسل للسائقين الآن ويُختم بوقت الانطلاق الحالي عند التأكيد</div>`}
@@ -5988,8 +5998,8 @@
     </div>`}
     <div class="loc-row static"><span class="loc-lb">المقاعد</span><span class="stepper"><button type="button" class="step-btn" aria-label="إنقاص مقعد" onclick="A.bookSeatsStep(-1)" ${seats <= 1 ? 'disabled' : ''}>−</button><b class="step-val" id="bk-seats-val">${seats}</b><button type="button" class="step-btn" aria-label="زيادة مقعد" onclick="A.bookSeatsStep(1)" ${seats >= seatCap() ? 'disabled' : ''}>+</button></span></div>
     ${opts && opts.direct ? `<div id="bk-pricebox">${priceBox(resultsPrice(v))}</div>
-    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.openConfirmRequest()"> أرسل الطلب للسائقين</button></p>`
-    : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta book-search" onclick="A.bookSearch()"> ابحث عن رحلات</button></p>`}`;
+    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" data-act="openConfirmRequest"> أرسل الطلب للسائقين</button></p>`
+    : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta book-search" data-act="bookSearch"> ابحث عن رحلات</button></p>`}`;
   }
   /* v68 (Stage 31): the home booking card is the HERO ROUTE CARD —
      the prototype's map-card composition translated: a black route
@@ -6004,7 +6014,7 @@
      heading, plus the existing link to his bookings. */
   function bookView(u){
     return `<div class="card book-card"><h2>حجز رحلة</h2>${bookingCardInner(u)}</div>
-    <p class="row"><button class="btn-ghost" onclick="A.setTab('mybookings')"> حجوزاتي</button></p>`;
+    <p class="row"><button class="btn-ghost" data-act="setTab" data-arg="mybookings"> حجوزاتي</button></p>`;
   }
   /* v47 (Stage 15 — PRD Phase 4, item 4.1): «اطلب سيارة» — the direct
      vehicle request as a first-class SECONDARY flow. The scheduled
@@ -6025,7 +6035,7 @@
     const atm = Number(S().acceptanceTimeoutMinutes) || 0;
     return `<div class="card"><h2> اطلب سيارة</h2>
     <div class="notice info">خدمة ثانوية في برق — الأساس عندنا هو <b>الرحلات المنشورة</b> بمواعيدها المعلنة. هنا طلبك يُبثّ لكل السائقين المؤهلين على مسارك <b>بسعر المنصة الثابت</b> الظاهر لك قبل التأكيد، والدفع للسائق مباشرة (نقداً أو CliQ). القبول ليس مضموناً: إن لم يقبل أي سائق طلبك${atm ? ` خلال ${atm} دقيقة` : ''} يُغلق الطلب تلقائياً — تجد نتيجته في «حجوزاتي»، ويمكنك إعادة الطلب أو حجز مقعد في رحلة مجدولة.</div>
-    <p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.setTab('trips')"> تصفح الرحلات المنشورة أولاً</button></p></div>
+    <p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="trips"> تصفح الرحلات المنشورة أولاً</button></p></div>
     <div class="card book-card">${bookingCardInner(u, { direct:true })}</div>`;
   }
   /* Passenger home (v26): greeting hero + points chip, the ONE booking card,
@@ -6040,10 +6050,10 @@
     </div>
     ${bookingCardHtml(u)}
     <div class="tiles cmp-svcs">
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.goHomeCard('parcel')"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.setTab('chat')"><span class="tile-visual">💬</span><b>احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.setTab('request')"><span class="tile-visual">🚗</span><b>اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.setTab('assistant')"><span class="tile-visual">🤖</span><b>مساعد برق</b><span>اسألني عن الرحلات والأسعار وحجوزاتك — أجيبك من بيانات برق الحقيقية</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="goHomeCard" data-arg="parcel"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="chat"><span class="tile-visual">💬</span><b>احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="request"><span class="tile-visual">🚗</span><b>اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="assistant"><span class="tile-visual">🤖</span><b>مساعد برق</b><span>اسألني عن الرحلات والأسعار وحجوزاتك — أجيبك من بيانات برق الحقيقية</span></div>
     </div>`;
   }
 
@@ -6141,10 +6151,10 @@
     return `<div class="sheet-overlay" onclick="if(event.target===this)A.sheetClose()">
     <div class="sheet" role="dialog" aria-label="اختيار الموقع">
     <div class="cmp-grab"></div>
-    <div class="sheet-head"><span class="row">${backBtnHtml()}<b>${d.which === 'pickup' ? 'نقطة الاستلام' : 'الوجهة'}</b></span><button type="button" class="btn-sm btn-ghost" onclick="A.sheetClose()">✕ إغلاق</button></div>
+    <div class="sheet-head"><span class="row">${backBtnHtml()}<b>${d.which === 'pickup' ? 'نقطة الاستلام' : 'الوجهة'}</b></span><button type="button" class="btn-sm btn-ghost" data-act="sheetClose">✕ إغلاق</button></div>
     ${shortcuts}
     <div class="sheet-gps">
-    <button type="button" class="btn" onclick="A.sheetLocate()" ${d.gpsBusy ? 'disabled' : ''}> ${d.gpsBusy ? 'جارٍ تحديد موقعك…' : 'حدد موقعي'}</button>
+    <button type="button" class="btn" data-act="sheetLocate" ${d.gpsBusy ? 'disabled' : ''}> ${d.gpsBusy ? 'جارٍ تحديد موقعك…' : 'حدد موقعي'}</button>
     ${d.gpsNote ? `<div class="notice warn" style="margin:6px 0 0">${esc(d.gpsNote)}</div>` : ''}
     ${d.gps ? `<div class="notice info" id="sheet-gps-label" style="margin:6px 0 0">${esc(d.gps.label)}</div>
     <div class="barq-map-slot barq-map sheet-map" data-kind="pin" data-pin-for="sheet" data-lat="${d.gps.lat}" data-lng="${d.gps.lng}"></div>
@@ -6155,8 +6165,8 @@
     <input id="sheet-search" type="search" placeholder="ابحث بالاسم…" value="${esc(d.search || '')}" oninput="A.sheetSearch(this.value)">
     <div class="sheet-list" id="sheet-list">${sheetListHtml(d)}</div>
     ${d.which === 'pickup'
-      ? `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.sheetConfirm()" ${full ? '' : 'disabled'}>تأكيد المكان</button></p>${full ? '' : '<p class="muted" style="margin-bottom:0">أكمل الاختيار حتى الحي / التجمع السكني لتأكيد نقطة الاستلام</p>'}`
-      : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.sheetConfirm()" ${d.gov ? '' : 'disabled'}>اختيار ${esc(deepest || 'المحافظة')} كوجهة</button></p><p class="muted" style="margin-bottom:0">يمكنك التوقف عند أي مستوى — أو أكمل حتى الحي لتحديد أدق</p>`}
+      ? `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" data-act="sheetConfirm" ${full ? '' : 'disabled'}>تأكيد المكان</button></p>${full ? '' : '<p class="muted" style="margin-bottom:0">أكمل الاختيار حتى الحي / التجمع السكني لتأكيد نقطة الاستلام</p>'}`
+      : `<p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" data-act="sheetConfirm" ${d.gov ? '' : 'disabled'}>اختيار ${esc(deepest || 'المحافظة')} كوجهة</button></p><p class="muted" style="margin-bottom:0">يمكنك التوقف عند أي مستوى — أو أكمل حتى الحي لتحديد أدق</p>`}
     </div></div>`;
   }
 
@@ -6228,10 +6238,10 @@
     <div class="card"><h3 style="margin-top:0">ما لقيت المناسب؟ اطلب رحلة جديدة</h3>
     <div id="bk-pricebox">${priceBox(price)}</div>
     <label>طريقة الدفع</label>
-    <div class="chat-chips"><button type="button" class="fchip${v.paymentMethod !== 'cliq' ? ' active' : ''}" onclick="A.resultPay('cash')">نقداً للسائق</button><button type="button" class="fchip${v.paymentMethod === 'cliq' ? ' active' : ''}" onclick="A.resultPay('cliq')">CliQ للسائق</button></div>
+    <div class="chat-chips"><button type="button" class="fchip${v.paymentMethod !== 'cliq' ? ' active' : ''}" data-act="resultPay" data-arg="cash">نقداً للسائق</button><button type="button" class="fchip${v.paymentMethod === 'cliq' ? ' active' : ''}" data-act="resultPay" data-arg="cliq">CliQ للسائق</button></div>
     <label>عنوان الاستلام الدقيق / ملاحظات (اختياري)</label>
     <input id="bk-addr" value="${esc(v.pickupAddress || '')}" onchange="A.bookFieldChange()" placeholder="مثال: مغير السرحان – الشارع الرئيسي، منزل 12">
-    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.openConfirmRequest()">✔ تأكيد الطلب</button></p></div>`;
+    <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" data-act="openConfirmRequest">✔ تأكيد الطلب</button></p></div>`;
   }
 
   /* ---------- Booking confirmation screen (v28 — owner's Uber/Careem order) ----------
@@ -6351,7 +6361,7 @@
     ${driverHtml}
     <div id="bk-pricebox">${priceBox(price)}</div>
     <label>طريقة الدفع</label>
-    <div class="chat-chips"><button type="button" class="fchip${c.paymentMethod !== 'cliq' ? ' active' : ''}" onclick="A.confirmPay('cash')">نقداً للسائق</button><button type="button" class="fchip${c.paymentMethod === 'cliq' ? ' active' : ''}" onclick="A.confirmPay('cliq')">CliQ للسائق</button></div>
+    <div class="chat-chips"><button type="button" class="fchip${c.paymentMethod !== 'cliq' ? ' active' : ''}" data-act="confirmPay" data-arg="cash">نقداً للسائق</button><button type="button" class="fchip${c.paymentMethod === 'cliq' ? ' active' : ''}" data-act="confirmPay" data-arg="cliq">CliQ للسائق</button></div>
     <p style="margin-bottom:0"><button type="button" class="btn-accent btn-cta confirm-cta" onclick="${btnAction}">${btnLabel}</button></p>
     </div></div>`;
   }
@@ -6408,14 +6418,14 @@
     ${sel('chat-liwa','لواء الاستلام', s.liwa, liwas.map(l=>l.name), !s.gov, 'اختر اللواء')}
     ${sel('chat-area','منطقة الاستلام', s.area, areas.map(a=>a.name), !s.liwa, 'اختر المنطقة')}
     ${sel('chat-loc','حي الاستلام', s.locality, locs, !s.area, 'اختر الحي / التجمع')}
-    </div><p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.chatSkipPickup()">تخطي — أحدد نقطة الاستلام لاحقاً بالاتصال</button></p>`;
+    </div><p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="chatSkipPickup">تخطي — أحدد نقطة الاستلام لاحقاً بالاتصال</button></p>`;
   }
   function chatFareHtml(c){
     const price = chatPrice(c);
-    if (price.requiresQuote) return `<div class="notice warn"> ${QUOTE_MSG}</div><p class="row" style="margin-bottom:0"><button type="button" class="btn-accent" onclick="A.chatConfirm()">إرسال الطلب للإدارة</button></p>`;
+    if (price.requiresQuote) return `<div class="notice warn"> ${QUOTE_MSG}</div><p class="row" style="margin-bottom:0"><button type="button" class="btn-accent" data-act="chatConfirm">إرسال الطلب للإدارة</button></p>`;
     return `${priceBox(price)}
     <div class="chat-chips"><button type="button" class="fchip${c.paymentMethod==='cash'?' active':''}" onclick="A.chatAnswer('pay','cash')">نقداً للسائق</button><button type="button" class="fchip${c.paymentMethod==='cliq'?' active':''}" onclick="A.chatAnswer('pay','cliq')">CliQ للسائق</button></div>
-    <p class="row" style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" onclick="A.chatConfirm()">✔ تأكيد الحجز</button></p>`;
+    <p class="row" style="margin-bottom:0"><button type="button" class="btn-accent btn-cta" data-act="chatConfirm">✔ تأكيد الحجز</button></p>`;
   }
   function chatResultHtml(u, c){
     const t = chatMatchTrip(c);
@@ -6431,15 +6441,15 @@
     else if (c.step==='to') input = chips(state.centers.filter(x=>x.active && x.id!==c.fromId).map(x=>[esc(x.name), `A.chatAnswer('to','${x.id}')`]));
     else if (c.step==='when') input = chips([['الآن', "A.chatAnswer('when','now')"], ['اليوم لاحقاً', "A.chatAnswer('when','today')"], ['غداً', "A.chatAnswer('when','tomorrow')"], ['تاريخ آخر', "A.chatAnswer('when','date')"]]);
     else if (c.step==='time') input = chips(['06:00','07:00','08:00','09:00','12:00','15:00','18:00','20:00'].map(t=>[t, `A.chatAnswer('time','${t}')`]));
-    else if (c.step==='datetime') input = `<div class="chat-inputs"><div class="grid g2"><div><label>التاريخ</label><input type="date" id="chat-date" value="${defDT.slice(0,10)}"></div><div><label>الوقت</label><input type="time" id="chat-time" value="${defDT.slice(11,16)}"></div></div><p style="margin-bottom:0"><button type="button" class="btn" onclick="A.chatSetDateTime()">متابعة</button></p></div>`;
+    else if (c.step==='datetime') input = `<div class="chat-inputs"><div class="grid g2"><div><label>التاريخ</label><input type="date" id="chat-date" value="${defDT.slice(0,10)}"></div><div><label>الوقت</label><input type="time" id="chat-time" value="${defDT.slice(11,16)}"></div></div><p style="margin-bottom:0"><button type="button" class="btn" data-act="chatSetDateTime">متابعة</button></p></div>`;
     else if (c.step==='seats') input = chips(Array.from({length: seatCap()}, (_,i)=>i+1).map(n=>[n + (n===1?' مقعد':' مقاعد'), `A.chatAnswer('seats',${n})`]));
     else if (c.step==='pickup') input = chatPickupHtml(c);
     else if (c.step==='result') input = chatResultHtml(u, c);
     return `<div class="card chat-card cmp-chat">${viewHeadHtml(' احجز بالمحادثة')}
     <div class="chat-log">${c.msgs.map(m=>`<div class="chat-msg ${m.from}">${esc(m.text)}</div>`).join('')}</div>
     ${input}
-    ${c.step==='done'?`<p class="row"><button type="button" class="btn" onclick="A.setTab('mybookings')"> عرض حجوزاتي</button></p>`:''}
-    <p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.chatReset()">↺ البدء من جديد</button></p></div>`;
+    ${c.step==='done'?`<p class="row"><button type="button" class="btn" data-act="setTab" data-arg="mybookings"> عرض حجوزاتي</button></p>`:''}
+    <p style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="chatReset">↺ البدء من جديد</button></p></div>`;
   }
 
   /* In-app notifications list (newest first — state.notifications is unshift-ordered).
@@ -6546,14 +6556,14 @@
     <div class="bf-field"><label>إلى</label><select id="bd-to" onchange="A.boardSet('toId', this.value)">${centerOpts(f.toId)}</select></div>
     <div class="bf-field"><label>التاريخ</label><input id="bd-date" type="date" value="${esc(f.date || '')}" onchange="A.boardSet('date', this.value)"></div>
     <div class="bf-field"><label>عدد المقاعد</label><select id="bd-seats" onchange="A.boardSet('seats', this.value)">${Array.from({ length: seatCap() }, (_, i) => i + 1).map(n => `<option value="${n}" ${n === (parseInt(f.seats, 10) || 1) ? 'selected' : ''}>${n} ${n === 1 ? 'مقعد' : 'مقاعد'}</option>`).join('')}</select></div>
-    <button type="button" class="btn bf-reset" onclick="A.boardReset()">إعادة تعيين الفلاتر</button>
+    <button type="button" class="btn bf-reset" data-act="boardReset">إعادة تعيين الفلاتر</button>
     </div>
     ${list.length ? days.map(g => `<h3 class="board-day">${esc(boardDayLabel(g.day))}</h3><div class="cmp-trips">${g.trips.map(t => boardCardHtml(u, t)).join('')}</div>`).join('')
       : emptyStateHtml('bus', 'لا رحلات منشورة مطابقة — جرّب تعديل الفلاتر أو تصفح كل الرحلات', 'عرض كل الرحلات', "A.boardReset()")}
     </div>
     <div class="card"><h3 style="margin-top:0">ما وجدت رحلة مناسبة في اللوحة؟</h3>
     <p class="muted">الرحلات المنشورة هي أساس برق والخيار الأضمن. عند الحاجة يمكنك إرسال «طلب سيارة» يُبثّ للسائقين بسعر المنصة الثابت — قبول سائق له ليس مضموناً، ويُغلق تلقائياً إن لم يقبله أحد ضمن مهلة القبول.</p>
-    <p style="margin-bottom:0"><button type="button" class="btn-ghost" onclick="A.setTab('request')"> اطلب سيارة</button></p></div>`;
+    <p style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="request"> اطلب سيارة</button></p></div>`;
   }
 
   /* ================= v42 (Stage 10, Bundle 1 — أ2): trip details =================
@@ -6565,7 +6575,7 @@
      fee; payment to the driver directly), and the booking action. */
   function tripDetailsView(u){
     const t = state.trips.find(x => x.id === ui.tripDetailId);
-    if (!t) return `<div class="card">${viewHeadHtml('تفاصيل الرحلة')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع إلى لوحة الرحلات واختر رحلة أخرى.</p><p><button class="btn-ghost" onclick="A.setTab('trips')"> لوحة الرحلات</button></p></div>`;
+    if (!t) return `<div class="card">${viewHeadHtml('تفاصيل الرحلة')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع إلى لوحة الرحلات واختر رحلة أخرى.</p><p><button class="btn-ghost" data-act="setTab" data-arg="trips"> لوحة الرحلات</button></p></div>`;
     const drv = state.users.find(x => x.id === t.driverId); const dv = (drv && drv.driver) || {};
     const price = tripPricePerSeat(t);
     const dt = String(t.datetime).replace('T', ' ');
@@ -6580,7 +6590,7 @@
     <div id="bk-pricebox">${priceBox(price)}</div>
     <p class="muted">السعر ثابت من إدارة برق ولا يتغير بعد تأكيد الحجز. عند حجز أكثر من مقعد يُحتسب الإجمالي على شاشة التأكيد قبل الإتمام.</p>
     <div class="notice info">↩ <b>سياسة الإلغاء:</b> يمكنك إلغاء حجزك في أي وقت من «حجوزاتي» دون أي رسوم. الدفع للسائق مباشرة عند الصعود — نقداً أو عبر CliQ إلى حساب السائق نفسه.</div>
-    <p class="row" style="margin-bottom:0">${t.driverId !== u.id ? tripActionCell(t) : '<span class="badge">رحلتك</span>'} <button type="button" class="btn-sm btn-ghost" onclick="A.setTab('trips')"> كل الرحلات</button></p>
+    <p class="row" style="margin-bottom:0">${t.driverId !== u.id ? tripActionCell(t) : '<span class="badge">رحلتك</span>'} <button type="button" class="btn-sm btn-ghost" data-act="setTab" data-arg="trips"> كل الرحلات</button></p>
     </div>`;
   }
 
@@ -6653,7 +6663,7 @@
   function ticketView(u){
     const b = state.bookings.find(x => x.id === ui.ticketId);
     if (!b || b.passengerId !== u.id || !ticketEligible(b))
-      return `<div class="card">${viewHeadHtml(' تذكرة الرحلة')}<p class="muted">لا توجد تذكرة لعرضها — التذاكر تظهر لحجوزاتك المؤكدة من «حجوزاتي».</p><p><button class="btn-ghost" onclick="A.setTab('mybookings')"> حجوزاتي</button></p></div>`;
+      return `<div class="card">${viewHeadHtml(' تذكرة الرحلة')}<p class="muted">لا توجد تذكرة لعرضها — التذاكر تظهر لحجوزاتك المؤكدة من «حجوزاتي».</p><p><button class="btn-ghost" data-act="setTab" data-arg="mybookings"> حجوزاتي</button></p></div>`;
     const dt = String(b.datetime).replace('T', ' ');
     const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 9) : '';
     return `<div class="card ticket-card">${viewHeadHtml(' تذكرة رحلة')}
@@ -6672,7 +6682,7 @@
     </table>
     <div class="ticket-qr"><div class="cmp-qrbox">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}</div><p style="margin:10px 0 0">هذه تذكرتك الرسمية — وجّه الرمز لكاميرا السائق عند الصعود، وارفع إضاءة الشاشة ليسهل مسحه.</p><p style="margin:4px 0 0">أو أعطِ السائق رقم الحجز <b style="font-size:22px;letter-spacing:1px">${esc(ticketCodeOf(b))}</b></p></div>
     <p class="muted">هذه التذكرة مرتبطة بهذا الحجز فقط ولا تصلح لرحلة أخرى. الإلغاء مجاني في أي وقت من «حجوزاتي».</p>
-    <p class="row" style="margin-bottom:0"><button class="btn-ghost" onclick="A.setTab('mybookings')"> حجوزاتي</button></p>
+    <p class="row" style="margin-bottom:0"><button class="btn-ghost" data-act="setTab" data-arg="mybookings"> حجوزاتي</button></p>
     </div>`;
   }
 
@@ -6721,8 +6731,8 @@
     return `<div class="card"><h2> التحقق من تذكرة عند الصعود</h2>
     <p class="muted">امسح رمز QR على تذكرة الراكب بالكاميرا — بمجرد المسح يُسجَّل صعود الراكب رسمياً في النظام. أو أدخل رقم الحجز (BRK-…) يدوياً — التحقق يتم على حجوزاتك أنت فقط، ومن السيرفر مباشرة.</p>
     <div class="row"><input id="vf-code" type="text" placeholder="رمز التذكرة أو رقم الحجز" value="${esc(ui.verifyInput || '')}" style="flex:1">
-    <button class="btn" onclick="A.verifyTicket()">تحقق</button>
-    <button class="btn-ghost" onclick="A.scanTicket()"> مسح بالكاميرا</button></div>
+    <button class="btn" data-act="verifyTicket">تحقق</button>
+    <button class="btn-ghost" data-act="scanTicket"> مسح بالكاميرا</button></div>
     <div id="vf-scan"></div>
     <div id="vf-result">${verifyResultHtml(u)}</div></div>`;
   }
@@ -6800,7 +6810,7 @@
     ${b.status==='pending_dispatch'?'<p class="muted"> نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
     ${poolOutcomeHtml(b)}
     ${ticketEligible(b)?`<p style="margin:0 0 8px"><button class="btn ticket-open-btn" onclick="A.openTicket('${b.id}')">إظهار التذكرة — امسح الـ QR عند الصعود</button></p>`:''}
-    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')"> تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')"> كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')"> أعد الطلب</button><button class="btn-sm btn-ghost" onclick="A.setTab('trips')"> الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
+    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')"> تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')"> كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')"> أعد الطلب</button><button class="btn-sm btn-ghost" data-act="setTab" data-arg="trips"> الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the
@@ -6810,7 +6820,7 @@
   function parcelTaskActionsHtml(p, u, claimLabel){
     return `${!p.driverId?`<button class="btn-sm btn" onclick="A.parcelClaim('${p.id}')">${claimLabel||'تولّي المهمة'}</button>`:''}
     ${['pending','assigned'].includes(p.status)&&p.driverId===u.id?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14">
-    <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')"> رفض — أمانة مشبوهة</button>`):''}
+    <button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" data-act="cancelRejectParcel">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')"> رفض — أمانة مشبوهة</button>`):''}
     ${['pending','assigned'].includes(p.status)&&p.driverId===u.id?`<span class="row"><input id="pp-${p.id}" placeholder="رمز إثبات الاستلام" size="10" inputmode="numeric">
     <button class="btn-sm btn-cyan" onclick="A.parcelProof('${p.id}','pickup')">تأكيد الاستلام</button></span>
     <div id="ppe-${p.id}" style="color:#c0392b;font-weight:600"></div>`:''}
@@ -6870,13 +6880,13 @@
     <div><label>الوزن التقريبي (كغ)</label><input name="weightKg" id="pc-weight" type="number" step="0.5" min="0" value="${esc(v.weightKg)}" onchange="A.parcelFieldChange()"></div>
     <div><label>وصف المحتويات (تُرفض المواد المحظورة تلقائياً)</label><input name="description" id="pc-desc" required value="${esc(v.description||'')}" onchange="A.parcelFieldChange()" placeholder="مثال: ملابس وكتب"></div>
     <div><label>نوع الأمانة</label><select name="category" id="pc-category" onchange="A.parcelFieldChange()">${PARCEL_CATEGORIES.map(c=>`<option value="${c}" ${v.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
-    <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" onclick="A.clearParcelPhoto()">إزالة الصورة</button>`:''}</div>
+    <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" data-act="clearParcelPhoto">إزالة الصورة</button>`:''}</div>
     <div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
     <div><label>هاتف المستلم</label><input name="recipientPhone" id="pc-rphone" required value="${esc(v.recipientPhone||'')}" onchange="A.parcelFieldChange()"></div></div>
     <p class="muted">المرسل: ${esc(u.name)} — ${esc(u.phone)} (بيانات حسابك — تظهر للسائق الذي يتولّى أمانتك)</p>
     <div class="notice warn"> <b>مواد ممنوعة من النقل:</b> ${PROHIBITED_ITEMS.join('، ')}. أي أمانة مشبوهة تُرفض من السائق أو الإدارة مع بيان السبب للمرسل.</div>
     <p><label><input type="checkbox" name="ackProhibited" id="pc-ack" style="width:auto" ${v.ack?'checked':''} onchange="A.parcelFieldChange()"> أقرّ أن الأمانة لا تحتوي أي مواد ممنوعة *</label></p>
-    <p class="row"><button type="button" class="btn-ghost" onclick="A.previewParcel()"> معاينة السعر</button><button class="btn-accent">تأكيد طلب الأمانة</button></p></form>
+    <p class="row"><button type="button" class="btn-ghost" data-act="previewParcel"> معاينة السعر</button><button class="btn-accent">تأكيد طلب الأمانة</button></p></form>
     <div id="pc-pricebox">${priceBox(ui.parcelPrice)}</div></div>
     <div class="card"><h2>أماناتي</h2>${mine.length?mine.map(p=>`<div class="bk-card cmp-item">
     <div class="bk-head cmp-item-top"><div><span class="bk-route">${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</span><br>
@@ -6912,7 +6922,7 @@
       <p><button class="btn-accent">إرسال الطلب للاعتماد</button></p></form></div>`;
     }
     if (u.driver.verification==='pending') return `<div class="card"><div class="notice warn"> طلبك كسائق قيد التحقق من الإدارة. لن تستقبل حجوزات قبل الاعتماد.</div></div>`;
-    if (u.driver.verification==='needs_completion') return `<div class="card"><div class="notice warn"> طلبت الإدارة استكمال وثائقك قبل الاعتماد${u.driver.completionNote?`: <b>${esc(u.driver.completionNote)}</b>`:''}. حدّث وثائقك من «القائمة» ← «ملف السائق وسيارتي» ثم أعد الإرسال.</div><p><button class="btn-accent" onclick="A.resubmitDocs()">أعدت رفع الوثائق — إعادة الإرسال للمراجعة</button></p></div>`;
+    if (u.driver.verification==='needs_completion') return `<div class="card"><div class="notice warn"> طلبت الإدارة استكمال وثائقك قبل الاعتماد${u.driver.completionNote?`: <b>${esc(u.driver.completionNote)}</b>`:''}. حدّث وثائقك من «القائمة» ← «ملف السائق وسيارتي» ثم أعد الإرسال.</div><p><button class="btn-accent" data-act="resubmitDocs">أعدت رفع الوثائق — إعادة الإرسال للمراجعة</button></p></div>`;
     if (u.driver.verification==='rejected') return `<div class="card"><div class="notice err"> تم رفض طلب السائق. تواصل مع الدعم.</div></div>`;
     return driverHomeView(u);
   }
@@ -6949,9 +6959,9 @@
     <div class="kpi"><b>${driverEarningsToday(u.id).toFixed(2)} د.أ</b><span> أرباحي اليوم (رحلات وأمانات اكتملت اليوم)</span></div>
     <div class="kpi"><b>${d.subscription?days+' يوم':'—'}</b><span>متبقٍ على الاشتراك ${d.subscription?('('+d.subscription.start+' ← '+d.subscription.end+')'+(d.subscription.founding?' — شهر مؤسس مجاني ':'')+(d.subscription.adminGrant?' —  شهر مجاني (منحة إدارة)':'')):''}</span></div>
     <div class="kpi"><b>${myComm.toFixed(2)} د.أ</b><span>عمولات مستحقة للمنصة (0.50/راكب أو أمانة مكتملة)</span></div>
-    <div class="kpi"><b>${d.accepting?' يستقبل':' متوقف'}</b><span>قبول الطلبات <button class="btn-sm btn-ghost" onclick="A.toggleAccepting()">تبديل</button></span></div></div>
-    ${days!==null && days<=5?`<div class="notice warn"> اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" onclick="A.renewSub()">تجديد الاشتراك (إعلان تحويل CliQ — يُفعَّل بتأكيد الإدارة)</button></div>`:''}
-    ${!subActive(d.subscription)?`<div class="notice err"> الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" onclick="A.renewSub()">تفعيل/تجديد الاشتراك (إعلان تحويل CliQ)</button></div>`:''}
+    <div class="kpi"><b>${d.accepting?' يستقبل':' متوقف'}</b><span>قبول الطلبات <button class="btn-sm btn-ghost" data-act="toggleAccepting">تبديل</button></span></div></div>
+    ${days!==null && days<=5?`<div class="notice warn"> اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" data-act="renewSub">تجديد الاشتراك (إعلان تحويل CliQ — يُفعَّل بتأكيد الإدارة)</button></div>`:''}
+    ${!subActive(d.subscription)?`<div class="notice err"> الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" data-act="renewSub">تفعيل/تجديد الاشتراك (إعلان تحويل CliQ)</button></div>`:''}
     </div>
     ${(() => { /* v43 (Stage 11, ج2 — IMG_0683): the driver's day summary,
        every number from real rows: trips completed TODAY (my completed
@@ -6968,11 +6978,11 @@
     ${mapsOn() && hasActiveTrip ? `<div class="card"><h2> مشاركة موقعي أثناء الرحلة</h2>
     <p class="muted">عند التفعيل يظهر موقعك الحي لراكب الحجز النشط فقط على خريطته، ويتحدّث تلقائياً كل ~15 ثانية. أوقفه في أي وقت.</p>
     <p class="row"><span class="badge ${d.sharingLocation?'ok':'warn'}">${d.sharingLocation?'المشاركة مفعّلة ':'المشاركة متوقفة '}</span>
-    <button class="btn-sm ${d.sharingLocation?'btn-bad':'btn-ok'}" onclick="A.toggleLocationShare()">${d.sharingLocation?'إيقاف مشاركة موقعي':' مشاركة موقعي أثناء الرحلة'}</button>
+    <button class="btn-sm ${d.sharingLocation?'btn-bad':'btn-ok'}" data-act="toggleLocationShare">${d.sharingLocation?'إيقاف مشاركة موقعي':' مشاركة موقعي أثناء الرحلة'}</button>
     ${d.liveLocation?`<span class="muted">آخر موقع مسجل: ${Number(d.liveLocation.lat).toFixed(5)}، ${Number(d.liveLocation.lng).toFixed(5)} — ${esc(String(d.liveLocation.at||'').replace('T',' '))}</span>`:'<span class="muted">لا موقع مسجل بعد</span>'}</p></div>` : ''}
     <div class="tiles cmp-svcs">
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.setTab('book')"><span class="tile-visual">🚗</span><b>احجز مقعداً</b><span>احجز رحلتك كراكب بنفس حسابك</span></div>
-    <div class="tile cmp-svc" role="button" tabindex="0" onclick="A.setTab('parcels')"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="book"><span class="tile-visual">🚗</span><b>احجز مقعداً</b><span>احجز رحلتك كراكب بنفس حسابك</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="parcels"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     </div>
     <div class="card"><h2>طلبات جديدة</h2>
     <p class="muted">الأجرة ظاهرة قبل القبول — أول سائق يقبل يأخذ الطلب، ورفضك يبقيه متاحاً للسائقين الآخرين.</p>
@@ -7008,7 +7018,7 @@
       : `<p><span class="badge">اشتراك</span> ${p.amount} د.أ — ${esc(String(p.at).replace('T',' '))}${p.status==='pending_admin_confirmation'?' — <span class="badge warn">بانتظار تأكيد الإدارة (لم يُفعَّل بعد)</span>':p.status==='rejected'?' — <span class="badge bad">رُفض من الإدارة</span>':p.status==='confirmed'?' — <span class="badge ok">مؤكد من الإدارة</span>':''}</p>`).join('')}
     <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
     ${ui.duesMode==='renew'?`<div class="notice info">تجديد اشتراك: حوّل ${S().subscriptionPrice} د.أ عبر CliQ إلى الإدارة ثم أعلن التحويل هنا مع مرجع العملية — يُفعَّل اشتراكك بعد تأكيد الإدارة.</div>`:''}
-    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)}" value="${(ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)).toFixed(2)}" style="width:130px" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}><label>مرجع تحويل CliQ</label><input id="dues-ref" placeholder="رقم العملية (إلزامي)" style="width:150px"><button class="btn-accent" onclick="A.declareDuesPaid()" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}>أعلن أني حوّلت</button></div>
+    <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)}" value="${(ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)).toFixed(2)}" style="width:130px" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}><label>مرجع تحويل CliQ</label><input id="dues-ref" placeholder="رقم العملية (إلزامي)" style="width:150px"><button class="btn-accent" data-act="declareDuesPaid" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}>أعلن أني حوّلت</button></div>
     ${state.payments.filter(p=>p.kind==='dues'&&p.refId===u.id).map(p=>`<p><span class="badge ${p.status==='confirmed'?'ok':p.status==='rejected'?'bad':'warn'}">${p.status==='confirmed'?'مؤكد من الإدارة':p.status==='rejected'?'رُفض من الإدارة — المبلغ ما زال مستحقاً عليك':'بانتظار تأكيد الإدارة'}</span> تحويل مستحقات ${p.amount} د.أ — ${esc(p.at)}</p>`).join('')}</div>
     ${awaitingConfirm.length?`<div class="card"><h2> دفعات رحلات بانتظار تأكيد استلامك</h2>
     <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
@@ -7042,7 +7052,7 @@
     <input name="maxParcelWeight" type="number" step="0.5" min="0" value="${d.maxParcelWeightKg||''}" placeholder="مثال: 10">
     <p><button class="btn-sm btn">حفظ مناطق عملي</button></p></form>
     <p class="row">نقل الأمانات: <span class="badge ${d.acceptsParcels!==false?'ok':'bad'}">${d.acceptsParcels!==false?'أقبل نقل الأمانات ✔':'لا أقبل الأمانات'}</span>
-    <button class="btn-sm btn-ghost" onclick="A.toggleParcels()">${d.acceptsParcels!==false?'إيقاف استقبال الأمانات':'تفعيل استقبال الأمانات'}</button>
+    <button class="btn-sm btn-ghost" data-act="toggleParcels">${d.acceptsParcels!==false?'إيقاف استقبال الأمانات':'تفعيل استقبال الأمانات'}</button>
     <span class="muted">عند الإيقاف تختفي مهام الأمانات من قوائمك ولا يمكنك تولّي مهام جديدة (الحجوزات لا تتأثر).</span></p>
     <p class="muted">وجهاتك المتاحة: تختارها لكل رحلة تنشرها بنفسك من نموذج «نشر رحلة جديدة» في تبويب «رحلاتي» (من ← إلى)، وتظهر للركاب في «الرحلات المنشورة».</p></div>`;
   }
@@ -7177,8 +7187,8 @@
     const last = i >= slides.length - 1;
     return `<div class="card" id="onboarding"><h3>${esc(s.title)}</h3><p>${esc(s.text)}</p>
     <p class="muted">شريحة ${i + 1} من ${slides.length}</p>
-    <p class="row">${last ? `<button class="btn-accent" onclick="A.obDone()">ابدأ الاستخدام</button>` : `<button class="btn-accent" onclick="A.obNext()">التالي</button>`}
-    <button class="btn-ghost" onclick="A.obDone()">تخطي</button></p></div>`;
+    <p class="row">${last ? `<button class="btn-accent" data-act="obDone">ابدأ الاستخدام</button>` : `<button class="btn-accent" data-act="obNext">التالي</button>`}
+    <button class="btn-ghost" data-act="obDone">تخطي</button></p></div>`;
   }
 
   /* ---------- Privacy + Terms (v37, Stage 5 — DRAFTS for the owner) ----------
@@ -7310,16 +7320,16 @@
       ${body}
     </main>
     <nav class="bnav" aria-label="التنقل السريع"><div class="wrap">
-      <button data-target="dashboard" onclick="A.setAdminTab('dashboard')"${cur('dashboard')}><svg class="i"><use href="#i-chart"/></svg>المؤشرات</button>
-      <button data-target="bookings" onclick="A.setAdminTab('bookings')"${cur('bookings')}><svg class="i"><use href="#i-ticket"/></svg>الحجوزات</button>
-      <button data-target="trips" onclick="A.setAdminTab('trips')"${cur('trips')}><svg class="i"><use href="#i-bus"/></svg>الرحلات</button>
+      <button data-target="dashboard" data-act="setAdminTab" data-arg="dashboard"${cur('dashboard')}><svg class="i"><use href="#i-chart"/></svg>المؤشرات</button>
+      <button data-target="bookings" data-act="setAdminTab" data-arg="bookings"${cur('bookings')}><svg class="i"><use href="#i-ticket"/></svg>الحجوزات</button>
+      <button data-target="trips" data-act="setAdminTab" data-arg="trips"${cur('trips')}><svg class="i"><use href="#i-bus"/></svg>الرحلات</button>
       <button class="bq-menu-btn" onclick="A.dashMenu(true)" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg>المزيد</button>
     </div></nav>
     <div class="scrim" onclick="A.dashMenu(false)"></div>
     <aside class="drawer" id="bqdrawer" aria-label="القائمة الرئيسية" aria-hidden="true">
       <div class="dhead"><strong>الأقسام</strong><button class="iconbtn bq-close-btn" onclick="A.dashMenu(false)" aria-label="إغلاق القائمة"><svg class="i"><use href="#i-close"/></svg></button></div>
       <div class="dbody">${ADMIN_GROUPS.map(g => `<div class="grp"><h2>${g[0]}</h2>${g[1].map(x => `<button class="item" data-target="${x[0]}" onclick="A.setAdminTab('${x[0]}')"${cur(x[0])}><svg class="i"><use href="#${x[2]}"/></svg>${x[1]}</button>`).join('')}</div>`).join('')}</div>
-      <div class="dfoot"><button class="item" onclick="A.logout()"><svg class="i"><use href="#i-logout"/></svg>تسجيل الخروج</button></div>
+      <div class="dfoot"><button class="item" data-act="logout"><svg class="i"><use href="#i-logout"/></svg>تسجيل الخروج</button></div>
     </aside>
     </div>`;
   }
@@ -7342,15 +7352,15 @@
     ].join('');
     const attention = (pendingApprovals === 0 && openComplaints === 0)
       ? `<div class="ok"><div class="chip"><svg class="i"><use href="#i-check"/></svg></div><div><strong>لا يوجد شيء معلّق الآن</strong><p>طلبات اعتماد السائقين والشكاوى المفتوحة تظهر هنا فور وصولها.</p></div></div>`
-      : `<div class="quick">${pendingApprovals ? `<button data-target="approvals" onclick="A.setAdminTab('approvals')"><svg class="i"><use href="#i-check"/></svg>طلبات اعتماد سائقين بانتظار المراجعة: ${pendingApprovals}</button>` : ''}${openComplaints ? `<button data-target="complaints" onclick="A.setAdminTab('complaints')"><svg class="i"><use href="#i-buoy"/></svg>شكاوى مفتوحة بانتظار المعالجة: ${openComplaints}</button>` : ''}</div>`;
+      : `<div class="quick">${pendingApprovals ? `<button data-target="approvals" data-act="setAdminTab" data-arg="approvals"><svg class="i"><use href="#i-check"/></svg>طلبات اعتماد سائقين بانتظار المراجعة: ${pendingApprovals}</button>` : ''}${openComplaints ? `<button data-target="complaints" data-act="setAdminTab" data-arg="complaints"><svg class="i"><use href="#i-buoy"/></svg>شكاوى مفتوحة بانتظار المعالجة: ${openComplaints}</button>` : ''}</div>`;
     return `<div class="grid cmp-adm-kpis">${cards}</div>
     <div class="panels">
       <div class="panel"><h2>يحتاج إلى إجراء</h2>${attention}</div>
       <div class="panel"><h2>اختصارات</h2><div class="quick">
-        <button data-target="approvals" onclick="A.setAdminTab('approvals')"><svg class="i"><use href="#i-check"/></svg>اعتماد السائقين</button>
-        <button data-target="pricing" onclick="A.setAdminTab('pricing')"><svg class="i"><use href="#i-tag"/></svg>الأسعار والعمولات</button>
-        <button data-target="complaints" onclick="A.setAdminTab('complaints')"><svg class="i"><use href="#i-buoy"/></svg>الشكاوى</button>
-        <button data-target="revenue" onclick="A.setAdminTab('revenue')"><svg class="i"><use href="#i-wallet"/></svg>تقرير الإيرادات</button>
+        <button data-target="approvals" data-act="setAdminTab" data-arg="approvals"><svg class="i"><use href="#i-check"/></svg>اعتماد السائقين</button>
+        <button data-target="pricing" data-act="setAdminTab" data-arg="pricing"><svg class="i"><use href="#i-tag"/></svg>الأسعار والعمولات</button>
+        <button data-target="complaints" data-act="setAdminTab" data-arg="complaints"><svg class="i"><use href="#i-buoy"/></svg>الشكاوى</button>
+        <button data-target="revenue" data-act="setAdminTab" data-arg="revenue"><svg class="i"><use href="#i-wallet"/></svg>تقرير الإيرادات</button>
       </div></div>
     </div>`;
   }
@@ -7400,7 +7410,7 @@
     <td><span class="badge ${x.status==='suspended'?'bad':'ok'}">${x.status==='suspended'?' موقوف':'فعّال'}</span>${x.status==='suspended'&&x.suspended&&x.suspended.reason?`<br><span class="muted">${esc(x.suspended.reason)}</span>`:''}</td>
     <td>${canAct ? `<span class="row">
       ${ui.warnFor===x.id
-        ? `<input id="${warnInputId(x.id, scope)}" placeholder="سبب الإنذار (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmWarn('${x.id}','${scope || 'users'}')">تأكيد الإنذار</button><button class="btn-sm btn-ghost" onclick="A.cancelWarn()">تراجع</button>`
+        ? `<input id="${warnInputId(x.id, scope)}" placeholder="سبب الإنذار (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmWarn('${x.id}','${scope || 'users'}')">تأكيد الإنذار</button><button class="btn-sm btn-ghost" data-act="cancelWarn">تراجع</button>`
         : `<button class="btn-sm btn-ghost" onclick="A.warnUser('${x.id}')"> إضافة إنذار</button>`}
       ${x.status==='suspended'
         ? `<button class="btn-sm btn-ok" onclick="A.setUserStatus('${x.id}',false)">✔ إعادة تفعيل</button>`
@@ -7436,7 +7446,7 @@
     ${list.map(b=>`<tr><td data-label="رقم">${esc(ticketCodeOf(b))}${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td data-label="الراكب">${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
     <td data-label="المسار">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${b.pickupPath?endpointText(b,'pickup'):(b.pickupType==='door'?' '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId)))}</span></td>
     <td data-label="الموعد">${esc(b.datetime.replace('T',' '))}</td><td data-label="مقاعد">${b.seats}</td><td data-label="السعر المثبت">${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td data-label="السائق والمركبة">${b.driverId?esc(userName(b.driverId))+(driverVehicleText(b.driverId)?'<br>'+driverVehicleText(b.driverId):''):'—'}</td><td data-label="الركاب معه">${b.tripId?esc(tripPassengerNames(b.tripId).join('، ') || '—'):'<span class="muted">طلب مباشر</span>'}</td>
-    <td data-label="الحالة">${statusTracksHtml(b)}</td><td class="row" data-label="إجراءات">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" onclick="A.cancelBookingQuote()">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table></div>`;
+    <td data-label="الحالة">${statusTracksHtml(b)}</td><td class="row" data-label="إجراءات">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" data-act="cancelBookingQuote">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table></div>`;
   }
   function adminBookings(){ return `<div class="card"><h2>إدارة الحجوزات</h2>${bookingRows(state.bookings)}</div>`; }
   function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><div class="tbl-wrap"><table><tr><th>رقم</th><th>السائق والمركبة</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الركاب معه</th><th>الحالة</th><th>إجراء</th></tr>
@@ -7445,7 +7455,7 @@
     ${state.parcels.map(p=>`<tr><td>${esc(parcelCodeText(p))}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
     <td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${esc(PARCEL_SIZE_AR[p.size]||p.size)} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted"> '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
     <td>${p.price_snapshot.total} د.أ</td><td>${statusAr(p.status)}</td><td class="muted">استلام: ${p.pickupProof?'✔ '+p.pickupProof.at:'—'}<br>تسليم: ${p.deliveryProof?'✔ '+p.deliveryProof.at:'—'}</td>
-    <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" onclick="A.cancelRejectParcel()">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')"> رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div></div>
+    <td>${!['delivered','rejected_suspicious'].includes(p.status)?(ui.rejectParcelId===p.id?`<span class="row"><input id="pr-${p.id}" placeholder="سبب الرفض (إلزامي)" size="14"><button class="btn-sm btn-bad" onclick="A.confirmRejectParcel('${p.id}')">تأكيد الرفض</button><button class="btn-sm btn-ghost" data-act="cancelRejectParcel">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.rejectParcel('${p.id}')"> رفض — أمانة مشبوهة</button>`):''}</td></tr>`).join('')}</table></div></div>
     ${parcelsByDriverCard()}`; }
   /* v61 (Stage 24 Part B): parcels aggregated per driver — how many each
      driver carried and the fare amounts that moved through him (all
@@ -7522,7 +7532,7 @@
         <div><label>خط الطول (Longitude)</label><input id="gc-lng" type="number" step="0.000001" value="${ed.lng != null ? ed.lng : ''}" placeholder="مثال: 35.8425"></div></div>
         <p class="muted" style="margin:4px 0">المصدر: ${ed.source === 'nominatim' ? 'اقتراح Nominatim — راجعه وصحّحه بسحب الدبوس أو بتعديل الأرقام قبل الاعتماد' : 'إدخال يدوي'} — لا يُحفظ شيء قبل «اعتماد وحفظ».</p>
         ${(ed.lat != null && ed.lng != null) ? `<div class="barq-map-slot barq-map sheet-map" data-kind="pin" data-pin-for="geocoord" data-lat="${ed.lat}" data-lng="${ed.lng}"></div>` : ''}
-        <p><button class="btn-sm btn-ok" onclick="A.geoCoordSave(${i})">✔ اعتماد وحفظ</button> <button class="btn-sm btn-ghost" onclick="A.geoCoordCancel()">إلغاء</button></p></div>`;
+        <p><button class="btn-sm btn-ok" onclick="A.geoCoordSave(${i})">✔ اعتماد وحفظ</button> <button class="btn-sm btn-ghost" data-act="geoCoordCancel">إلغاء</button></p></div>`;
       }
       return h;
     };
@@ -7702,7 +7712,7 @@
         <button class="btn-sm btn" onclick="A.openDriverNotify('${x.id}')"> إشعار</button>
         <button class="btn-sm btn" onclick="A.grantFreeMonth('${x.id}')"> منح شهر مجاني</button>
         <span class="row"><input type="date" id="exempt-until-${x.id}" value="${esc((x.driver.commissionExemptUntil||'').slice(0,10))}" aria-label="إعفاء العمولة حتى"><button class="btn-sm btn-accent" onclick="A.setCommissionExemption('${x.id}')"> حفظ الإعفاء</button>${x.driver.commissionExemptUntil?`<button class="btn-sm btn-ghost" onclick="A.clearCommissionExemption('${x.id}')">إلغاء الإعفاء</button>`:''}</span>
-        ${ui.notifyFor===x.id?`<span class="row"><input id="notify-text-${x.id}" placeholder="نص الإشعار للسائق…" size="26" maxlength="500"><button class="btn-sm btn-accent" onclick="A.notifyDriver('${x.id}')">إرسال الإشعار</button><button class="btn-sm btn-ghost" onclick="A.cancelDriverNotify()">إلغاء</button></span>`:''}
+        ${ui.notifyFor===x.id?`<span class="row"><input id="notify-text-${x.id}" placeholder="نص الإشعار للسائق…" size="26" maxlength="500"><button class="btn-sm btn-accent" onclick="A.notifyDriver('${x.id}')">إرسال الإشعار</button><button class="btn-sm btn-ghost" data-act="cancelDriverNotify">إلغاء</button></span>`:''}
       </td></tr>`;}).join('')}</table></div>` : '<p class="muted">لا سائقين معتمدين بعد.</p>'}</div>`;
   }
   /* ---------- Stage 24 (v60) — البحث برقم مرجعي (BRK) ----------
@@ -7732,7 +7742,7 @@
       : 'لم تُسجَّل عمولة');
     return `<div class="card"><h2>بحث برقم مرجعي (BRK)</h2>
     <p class="muted">أدخل الرقم المرجعي من تذكرة الراكب (مثال: BRK-388268) — الشرطات والمسافات لا تهم.</p>
-    <div class="row"><input id="ref-q" placeholder="BRK-…" value="${esc(ui.refQuery || '')}" style="flex:1;min-width:180px"><button class="btn btn-accent" onclick="A.refSearch()"> بحث</button><button class="btn btn-ghost" onclick="A.refClear()">مسح</button></div>
+    <div class="row"><input id="ref-q" placeholder="BRK-…" value="${esc(ui.refQuery || '')}" style="flex:1;min-width:180px"><button class="btn btn-accent" data-act="refSearch"> بحث</button><button class="btn btn-ghost" data-act="refClear">مسح</button></div>
     ${ui.refSearched && !b ? `<p class="muted">لا يوجد حجز بهذا الرقم المرجعي — تأكد من الرقم وحاول مجدداً.</p>` : ''}
     ${b ? `<div class="card"><h2> ${esc(ticketCodeOf(b))} — <span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></h2>
     <table>
@@ -8331,7 +8341,7 @@
     const byDriver = model.byDriver;
     return `<div class="card"><div class="report-head"><img src="logo-original.png" alt="بَرق | BARQ" class="report-logo"><div class="report-head-t"><div class="report-title">بَرق | BARQ — تقرير الرحلات والإيرادات</div>
     <div class="muted">الفترة: ${esc(model.periodLabel)} — الكابتن: ${esc(model.driverLabel)} — أُنشئ بتاريخ: ${esc(model.generatedText)}</div></div>
-    <span class="row"><button class="btn-sm btn" onclick="A.exportReportPdf()"> طباعة / PDF</button><button class="btn-sm btn" onclick="A.exportReportExcel()"> Excel</button></span></div>
+    <span class="row"><button class="btn-sm btn" data-act="exportReportPdf"> طباعة / PDF</button><button class="btn-sm btn" data-act="exportReportExcel"> Excel</button></span></div>
     <p class="muted">كل رحلة مكتملة بكابتنها وأجرتها وطريقة دفعها وحالة تسويتها، والأمانات المسلّمة وعمولاتها. الدفعة لا تُحتسب مُسوّاة إلا بعد موافقة السائق على الاستلام («موافق — استلمت الدفع»)؛ وما عداها يبقى «بانتظار التأكيد» مهما أكّد الراكب الدفع من جهته. التصدير (PDF / Excel) يحترم نفس التصفية المعروضة.</p>
     <div class="row">
     <label>الكابتن <select onchange="A.revenueFilter('driver', this.value)"><option value="">كل الكباتن</option>${drivers.map(d=>`<option value="${d.id}" ${drvSel===d.id?'selected':''}>${esc(d.name)}</option>`).join('')}</select></label>
