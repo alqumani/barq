@@ -1609,6 +1609,8 @@
     return s.slice(0,16); }
   function defaultDepartureDT(){ const d = new Date(); d.setHours(8,0,0,0); return ensureFutureDT(dtStrOf(d)); }
   function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+  /* Batch A (2026-12-11): dates/times render inside RTL Arabic text; without bidi isolation the chunks visually reorder (2026-12-09 read as 2016-12-09 in review screenshots). fmtDT isolates every displayed datetime LTR, unified YYYY-MM-DD HH:mm. */
+  function fmtDT(v){ return '<bdi dir="ltr">'+esc(String(v==null?'':v).replace('T',' ').slice(0,16))+'</bdi>'; }
   /* v32 (audit A7): attribute-safe image URL. Photo fields (driver photo,
      document scans, parcel photo, profile photo) are user-controlled and
      were interpolated RAW into <img src="..."> — a value like
@@ -2114,6 +2116,7 @@
      receipt; the passenger's mark alone shows «بانتظار تأكيد السائق». */
   function bookingPayHtml(b){
     if (!b || !b.price_snapshot) return '';
+    if (['cancelled','no_show','expired','rejected'].includes(b.status)) return '';
     const settled = paymentSettled(b);
     let badge;
     if (settled) badge = b.paymentMethod==='cliq'
@@ -2141,7 +2144,7 @@
       ? `راكب برق<br><span class="muted">تظهر بيانات التواصل بعد قبول الطلب</span>`
       : `${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span>`;
     return `<tr><td data-label="المسار">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}${b.immediate?'<br><span class="badge warn"> طلب فوري (الآن)</span>':''}${b.status==='pending_dispatch'&&b.dispatchHintDriverId===u.id?'<br><span class="badge ok"> الأفضل تطابقاً لك</span>':''}${b.status==='awaiting_driver'?'<br><span class="badge warn">بانتظار موافقتك على الحجز</span>':''}</td><td data-label="الراكب">${passengerCell}</td>
-    <td data-label="الاستلام الدقيق">${pickupLabel(b)}</td><td data-label="الموعد">${esc(b.datetime.replace('T',' '))}</td><td data-label="مقاعد">${seatNumbersLabel(b) || b.seats}</td><td data-label="الأجرة"><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span><br>${statusTracksHtml(b)}</td>
+    <td data-label="الاستلام الدقيق">${pickupLabel(b)}</td><td data-label="الموعد">${fmtDT(b.datetime)}</td><td data-label="مقاعد">${seatNumbersLabel(b) || b.seats}</td><td data-label="الأجرة"><span class="fare-big">${b.price_snapshot.total} د.أ</span><br><span class="muted">${b.paymentMethod==='cliq'?'CliQ — إلى اسم CliQ الخاص بك':'نقداً من الراكب'}</span><br>${statusTracksHtml(b)}</td>
     <td class="row" data-label="إجراء">${(b.status==='pending_dispatch'||b.status==='assigned')?`<span class="req-actions"><button class="btn-ok" onclick="A.driverAccept('${b.id}')">✔ قبول الطلب</button><button class="btn-bad" onclick="A.driverReject('${b.id}')">✖ رفض</button></span>`:''}
     ${b.status==='awaiting_driver'&&b.driverId===u.id?`<span class="req-actions"><button class="btn-ok" onclick="A.approveTripBooking('${b.id}')">✔ موافقة على الحجز</button><button class="btn-bad" onclick="A.declineTripBooking('${b.id}')">✖ رفض الحجز</button></span>`:''}
     ${['accepted','boarded'].includes(b.status)&&b.driverId===u.id?bookingTimeline(b, true):''}
@@ -5569,7 +5572,7 @@
         : `<p class="notice warn"> لم يشارك السائق موقعه بعد — سيظهر موقعه الحي على هذه الخريطة فور تفعيله المشاركة من شاشته.</p>`}`;
     }
     return `<div class="card">${viewHeadHtml(isDriverSide ? ' خريطة الرحلة' : ' تتبع الرحلة')}
-    <p class="confirm-route"><b>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</b><br><span class="muted"> ${esc(String(b.datetime).replace('T', ' '))} — الاستلام: ${pickupLabel(b)}</span></p>
+    <p class="confirm-route"><b>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</b><br><span class="muted"> ${fmtDT(b.datetime)} — الاستلام: ${pickupLabel(b)}</span></p>
     ${bookingTimeline(b)}
     ${trackMapSlotHtml(b, drv)}
     ${panel}
@@ -5904,8 +5907,8 @@
     const dt = String(t.datetime).replace('T', ' ');
     return `<div class="bk-card board-trip cmp-trip${left <= 0 ? ' board-full' : ''}">
     <div class="cmp-trip-top"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted"> ${esc(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}${(t.stops&&t.stops.length)?`<br> يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
-    <span class="cmp-time-pill"><span class="board-time">${esc(dt.slice(11, 16))}</span></span></div>
+    <span class="muted"> ${fmtDT(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}${(t.stops&&t.stops.length)?`<br> يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
+    <span class="cmp-time-pill"><span class="board-time">${fmtDT(dt.slice(11, 16))}</span></span></div>
     <div class="cmp-chips">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?'<span class="badge ok"> يقبل أمانات</span>':''}</div>
     <div class="cmp-trip-foot"><div class="cmp-price"><span class="bk-price">${price.total} د.أ</span><span class="muted">للمقعد الواحد</span></div>
     <div class="cmp-trip-actions"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</div></div></div>`;
@@ -6008,7 +6011,7 @@
   function requestCarView(u){
     const atm = Number(S().acceptanceTimeoutMinutes) || 0;
     return `<div class="card"><h2> اطلب سيارة</h2>
-    <div class="notice info">خدمة ثانوية في برق — الأساس عندنا هو <b>الرحلات المنشورة</b> بمواعيدها المعلنة. هنا طلبك يُبثّ لكل السائقين المؤهلين على مسارك <b>بسعر المنصة الثابت</b> الظاهر لك قبل التأكيد، والدفع للسائق مباشرة (نقداً أو CliQ). القبول ليس مضموناً: إن لم يقبل أي سائق طلبك${atm ? ` خلال ${atm} دقيقة` : ''} يُغلق الطلب تلقائياً — تجد نتيجته في «حجوزاتي»، ويمكنك إعادة الطلب أو حجز مقعد في رحلة مجدولة.</div>
+    <div class="notice info">طلب سيارة بديل ثانوي يُبثّ للسائقين بسعر المنصة الثابت، والدفع للسائق مباشرة. القبول ليس مضموناً${atm ? ` ويُغلق الطلب بعد ${atm} دقيقة دون قبول` : ''}.</div>
     <p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="trips"> تصفح الرحلات المنشورة أولاً</button></p></div>
     <div class="card book-card">${bookingCardInner(u, { direct:true })}</div>`;
   }
@@ -6023,7 +6026,7 @@
     <div class="chiprow" style="margin:0"><span class="info-chip"> نقاطي: ${pointsOf(u)}</span></div>
     </div>
     ${bookingCardHtml(u)}
-    <div class="tiles cmp-svcs">
+    <h2 class="muted" style="margin:16px 4px 8px">خدمات أخرى</h2><div class="tiles cmp-svcs">
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="goHomeCard" data-arg="parcel"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="chat"><span class="tile-visual">💬</span><b>احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="request"><span class="tile-visual">🚗</span><b>اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
@@ -6188,7 +6191,7 @@
     const left = Math.max(0, t.availableSeats);
     return `<div class="bk-card board-trip cmp-trip">
     <div class="cmp-trip-top"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span> <span class="badge ${label === 'مطابقة تماماً' ? 'ok' : 'warn'}">${label}</span><br>
-    <span class="muted"> ${esc(String(t.datetime).replace('T', ' '))} — ${esc(tripDriverName(t))}${dv.rating ? ` — ★ ${dv.rating}` : ''}${dv.vehicle ? `<br> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>` : ''}</span></div></div>
+    <span class="muted"> ${fmtDT(t.datetime)} — ${esc(tripDriverName(t))}${dv.rating ? ` — ★ ${dv.rating}` : ''}${dv.vehicle ? `<br> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>` : ''}</span></div></div>
     <div class="cmp-chips"><span class="badge ${left > 0 ? 'ok' : 'bad'}">متبقٍ ${left} مقاعد</span> <span class="badge">محجوز ${t.bookedSeats || 0} من ${(t.bookedSeats || 0) + (t.availableSeats || 0)}</span> ${tripViable(t) ? '<span class="badge ok">✔ رحلة مؤكدة الانطلاق</span>' : '<span class="badge warn">بانتظار اكتمال الحجز</span>'}${t.acceptsParcels ? '<span class="badge ok"> يقبل أمانات</span>' : ''}</div>
     <div class="cmp-trip-foot"><div class="cmp-price"><span class="bk-price">${price.total} د.أ</span><span class="muted">للمقعد الواحد</span></div>
     <div class="cmp-trip-actions">${tripActionCell(t)}</div></div></div>`;
@@ -6203,7 +6206,7 @@
       ? `<h3 class="res-group">${label}</h3>${items.slice(0, 10).map(x => resultsCardHtml(u, x.t, label)).join('')}` : '';
     return `<div class="card">${viewHeadHtml(' نتائج البحث')}
     <div class="cmp-route-line"><span class="bk-route">${esc(pathSummary(v, 'pickup'))} ← ${esc(pathSummary(v, 'delivery'))}</span><br>
-    <span class="muted">${v.when === 'now' ? 'الآن (طلب فوري)' : ' ' + esc(String(v.datetime || '').replace('T', ' '))} — ${parseInt(v.seats, 10) || 1} مقعد</span>
+    <span class="muted">${v.when === 'now' ? 'الآن (طلب فوري)' : ' ' + fmtDT(v.datetime || '')} — ${parseInt(v.seats, 10) || 1} مقعد</span>
     <button type="button" class="btn-sm btn-ghost" onclick="A.setTab('${backTab}')">تعديل البحث</button></div>
     ${total ? `<h3> رحلات منشورة مطابقة لهذا المسار — احجز مقعدك مباشرة</h3>
     ${groupHtml(groups.exact, 'مطابقة تماماً')}${groupHtml(groups.near, 'قريبة بالوقت')}${groupHtml(groups.day, 'نفس المسار — يوم قريب')}`
@@ -6296,7 +6299,7 @@
          while one exists. */
       fromId = c.board || t.fromId; toId = c.alight || t.toId;
       fromText = centerName(fromId); toText = centerName(toId);
-      dtText = esc(String(t.datetime).replace('T', ' '));
+      dtText = fmtDT(t.datetime);
       seats = (c.seatNumbers && c.seatNumbers.length) ? c.seatNumbers.length : c.seats; price = c.price;
       driverHtml = tripDriverCard(t) + segmentPickerHtml(t, c) + seatMapHtml(t, c);
       btnLabel = 'تأكيد حجز المقعد'; btnAction = `A.confirmTripBooking('${t.id}')`;
@@ -6308,7 +6311,7 @@
       if (!t) return `<div class="card">${viewHeadHtml('أكّد التفاصيل')}<p class="muted">هذه الرحلة لم تعد متاحة — ارجع واختر رحلة أخرى.</p></div>`;
       fromId = t.fromId; toId = t.toId;
       fromText = centerName(t.fromId); toText = centerName(t.toId);
-      dtText = esc(String(t.datetime).replace('T', ' '));
+      dtText = fmtDT(t.datetime);
       seats = c.seats; price = c.price;
       driverHtml = tripDriverCard(t);
       btnLabel = 'تأكيد حجز السيارة كاملة'; btnAction = `A.confirmPrivateBooking('${t.id}')`;
@@ -6317,7 +6320,7 @@
       fromId = v.fromId; toId = v.toId;
       fromText = pathSummary(v, 'pickup'); toText = pathSummary(v, 'delivery');
       fromPath = pathFullText(v, 'pickup'); toPath = pathFullText(v, 'delivery');
-      dtText = v.when === 'now' ? 'الآن (طلب فوري)' : esc(String(v.datetime || '').replace('T', ' '));
+      dtText = v.when === 'now' ? 'الآن (طلب فوري)' : fmtDT(v.datetime || '');
       seats = parseInt(v.seats, 10) || 1;
       price = resultsPrice(v);
       btnLabel = 'تأكيد الحجز'; btnAction = 'A.confirmExecute()';
@@ -6433,9 +6436,9 @@
      unread dot, the text, then time + the mark-read action. The
      badge, the text, the time and the action are unchanged. */
   function notifView(u){
-    const mine = (state.notifications||[]).filter(n=>n.userId===u.id);
+    const seen=new Set(); const mine = (state.notifications||[]).filter(n=>n.userId===u.id).filter(n=>{const k=String(n.text)+'|'+String(n.at).slice(0,16); if(seen.has(k))return false; seen.add(k); return true;});
     return `<div class="card"><h2> إشعاراتي</h2>
-    ${mine.length? mine.map(n=>`<div class="cmp-notif">${n.read?'':'<span class="cmp-notif-dot"></span>'}<div class="cmp-notif-tx">${n.read?'':'<span class="badge warn">جديد</span> '}${esc(n.text)}<br><span class="muted">${esc(String(n.at).replace('T',' '))}</span>${n.read?'':` <button type="button" class="btn-sm btn-ghost" onclick="A.markNotifRead('${n.tableAppId||n.id}')">تحديد كمقروء</button>`}</div></div>`).join('') : emptyStateHtml('bell','لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك','تصفح الرحلات المنشورة',"A.setTab('trips')")}</div>`;
+    ${mine.length? mine.map(n=>`<div class="cmp-notif">${n.read?'':'<span class="cmp-notif-dot"></span>'}<div class="cmp-notif-tx">${n.read?'':'<span class="badge warn">جديد</span> '}${esc(String(n.text).replace(/[0-9a-f]{8}-[0-9a-f-]{27,}/gi,'').trim())}<br><span class="muted">${fmtDT(n.at)}</span>${n.read?'':` <button type="button" class="btn-sm btn-ghost" onclick="A.markNotifRead('${n.tableAppId||n.id}')">تحديد كمقروء</button>`}</div></div>`).join('') : emptyStateHtml('bell','لا إشعارات بعد — ستظهر هنا تحديثات حجوزاتك وأماناتك واعتماد حسابك','تصفح الرحلات المنشورة',"A.setTab('trips')")}</div>`;
   }
 
   /* v17 cascading location selects (محافظة ← لواء ← منطقة ← حي/تجمع سكني):
@@ -6536,7 +6539,7 @@
       : emptyStateHtml('bus', 'لا رحلات منشورة مطابقة — جرّب تعديل الفلاتر أو تصفح كل الرحلات', 'عرض كل الرحلات', "A.boardReset()")}
     </div>
     <div class="card"><h3 style="margin-top:0">ما وجدت رحلة مناسبة في اللوحة؟</h3>
-    <p class="muted">الرحلات المنشورة هي أساس برق والخيار الأضمن. عند الحاجة يمكنك إرسال «طلب سيارة» يُبثّ للسائقين بسعر المنصة الثابت — قبول سائق له ليس مضموناً، ويُغلق تلقائياً إن لم يقبله أحد ضمن مهلة القبول.</p>
+    <p class="muted">الرحلات المنشورة هي الأساس. «طلب سيارة» بديل عند الحاجة، وقبوله غير مضمون.</p>
     <p style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="request"> اطلب سيارة</button></p></div>`;
   }
 
@@ -6554,8 +6557,8 @@
     const price = tripPricePerSeat(t);
     const dt = String(t.datetime).replace('T', ' ');
     return `<div class="card">${viewHeadHtml(' تفاصيل الرحلة')}
-    <p style="margin-top:0"><span class="board-time">${esc(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted"> ${esc(boardDayLabel(dt.slice(0, 10)))} — ${esc(dt.slice(0, 10))}</span>${(t.stops&&t.stops.length)?`<br><span class="muted"> يمر بـ: ${esc(tripStopsLabel(t))} — يمكنك الصعود أو النزول عند أي محطة على المسار، ومقعدك يُحجز على مقطعك فقط.</span>`:''}</p>
+    <p style="margin-top:0"><span class="board-time">${fmtDT(dt.slice(11, 16))}</span> <span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
+    <span class="muted"> ${esc(boardDayLabel(dt.slice(0, 10)))} — ${fmtDT(dt.slice(0, 10))}</span>${(t.stops&&t.stops.length)?`<br><span class="muted"> يمر بـ: ${esc(tripStopsLabel(t))} — يمكنك الصعود أو النزول عند أي محطة على المسار، ومقعدك يُحجز على مقطعك فقط.</span>`:''}</p>
     ${tripDriverCard(t) || (t.driverName ? `<div class="captain"><span class="avatar">${esc((t.driverName || '؟').trim().charAt(0))}</span><div class="cinfo"><div class="cname">${esc(t.driverName)} <span class="badge ok">سائق الرحلة</span></div>
     <div class="cmeta">${t.driverRating != null ? `★ ${t.driverRating}` : 'سائق جديد — لا تقييمات بعد'}${t.vehicleMake ? ` —  ${esc(t.vehicleMake)} — لوحة ${esc(t.vehiclePlate || '')}` : ''}</div></div></div>` : '')}
     ${dv.vehicle ? `<p> <b>المركبة:</b> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>${dv.vehicle.year ? ` — موديل ${esc(dv.vehicle.year)}` : ''} — سعة ${esc(dv.vehicle.capacity)} مقاعد ركاب</p>` : (t.vehicleMake ? `<p> <b>المركبة:</b> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate || '')}</span>${t.vehicleYear ? ` — موديل ${esc(t.vehicleYear)}` : ''} — سعة ${esc(t.vehicleCapacity)} مقاعد ركاب</p>` : '')}
@@ -6642,7 +6645,7 @@
     const qr = (typeof window !== 'undefined' && window.BARQ_QR) ? window.BARQ_QR.svg(ticketPayload(b), 9) : '';
     return `<div class="card ticket-card">${viewHeadHtml(' تذكرة رحلة')}
     <div class="ticket-head"><span class="ticket-brand">برق</span><span class="badge ${b.status === 'completed' || b.status === 'boarded' ? 'ok' : b.status === 'accepted' || b.status === 'assigned' ? 'ok' : 'warn'}">${bookingStatusAr(b.status)}</span></div>
-    <div class="ticket-route"><div><div class="ticket-time">${esc(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow"> ←</div><div><div class="ticket-time">${esc(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
+    <div class="ticket-route"><div><div class="ticket-time">${fmtDT(dt.slice(11, 16))}</div><div>${esc(centerName(b.fromId))}</div></div><div class="ticket-arrow"> ←</div><div><div class="ticket-time">${fmtDT(dt.slice(0, 10))}</div><div>${esc(centerName(b.toId))}</div></div></div>
     <table class="price-sum ticket-rows">
     <tr><td>رقم الحجز</td><td><b>${esc(ticketCodeOf(b))}</b></td></tr>
     <tr><td>الراكب</td><td>${esc(u.name || '')}</td></tr>
@@ -6691,7 +6694,7 @@
     const settled = paymentSettled(b);
     return `${v.scanned ? `<div class="notice ok">✔ <b>${v.server && v.server.duplicate ? 'سبق تأكيد صعود هذا الراكب بالمسح' : 'تم تأكيد الصعود بالمسح — سُجّل رسمياً في النظام'}</b> — ${esc(ticketCodeOf(b))}</div>` : `<div class="notice ok">✔ <b>تذكرة صالحة</b> — ${esc(ticketCodeOf(b))}</div>`}
     <div class="bk-card cmp-item"><div class="bk-head cmp-item-top"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
-    <span class="muted"> ${esc(String(b.datetime).replace('T', ' '))} — ${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}${b.isPrivate ? ' —  حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
+    <span class="muted"> ${fmtDT(b.datetime)} — ${seatNumbersLabel(b) || `${b.seats} ${b.seats === 1 ? 'مقعد' : 'مقاعد'}`}${b.isPrivate ? ' —  حجز خاص (السيارة كاملة)' : ''} — الاستلام: ${pickupLabel(b)}</span><br>
     <span>الراكب: <b>${esc(b.passengerName || '—')}</b>${b.passengerPhone ? ` — ${esc(b.passengerPhone)}` : ''}</span></div>
     <div><span class="bk-price">${b.price_snapshot ? b.price_snapshot.total : '—'} د.أ</span><br>${statusTracksHtml(b)}</div></div>
     <p style="margin:8px 0 0">${b.price_snapshot ? (settled ? `<span class="badge ok">الدفع: أكدتَ الاستلام ✔</span>` : `<span class="badge warn">الدفع (${b.paymentMethod === 'cliq' ? 'CliQ' : 'نقداً'}): لم تُسوَّ بعد</span>`) : ''}</p>
@@ -6734,7 +6737,7 @@
     return `<div class="card"><h2> نقاطي</h2>
     <div class="cmp-points-strip"><p>رصيد نقاطك الحالي: <b style="font-size:19px;color:var(--royal)">${pointsOf(u)} نقطة</b></p>
     <p class="muted">كل رحلة تكملها تربح معنا نقطة</p></div>
-    ${hist.length?hist.map(e=>`<p class="cmp-hist-row"><span class="badge ${e.delta>=0?'ok':'warn'}">${e.delta>=0?'+':''}${e.delta}</span> ${esc(e.reason)} <span class="muted">${esc(String(e.at).replace('T',' '))}</span></p>`).join(''):'<p class="muted">لا حركات نقاط بعد — أكمل رحلتك الأولى لتبدأ الجمع</p>'}</div>`;
+    ${hist.length?hist.map(e=>`<p class="cmp-hist-row"><span class="badge ${e.delta>=0?'ok':'warn'}">${e.delta>=0?'+':''}${e.delta}</span> ${esc(e.reason)} <span class="muted">${fmtDT(e.at)}</span></p>`).join(''):'<p class="muted">لا حركات نقاط بعد — أكمل رحلتك الأولى لتبدأ الجمع</p>'}</div>`;
   }
   /* v44 (Stage 12): the passenger's own waitlist entries in «حجوزاتي» —
      the queue places he holds (RLS gives him only his own rows). A
@@ -6748,7 +6751,7 @@
       if (!t) return '';
       const canBook = w.status === 'notified' && t.status === 'open' && (t.availableSeats || 0) >= w.seats;
       return `<div class="bk-card cmp-item"><div class="bk-head cmp-item-top"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-      <span class="muted"> ${esc(String(t.datetime).replace('T',' '))} — ${w.seats} ${w.seats === 1 ? 'مقعد' : 'مقاعد'}</span></div>
+      <span class="muted"> ${fmtDT(t.datetime)} — ${w.seats} ${w.seats === 1 ? 'مقعد' : 'مقاعد'}</span></div>
       <div><span class="badge ${w.status === 'notified' ? 'ok' : 'info'}">${w.status === 'notified' ? ' توفرت مقاعد' : 'في الانتظار'}</span></div></div>
       <p class="row" style="margin:8px 0 0">${canBook ? `<button class="btn-sm btn" onclick="A.openTrip('${t.id}')">احجز الآن</button>` : ''}<button class="btn-sm btn-ghost" onclick="A.leaveWaitlist('${t.id}')">إلغاء الانتظار</button></p></div>`;
     }).join('')}</div>`;
@@ -6770,9 +6773,9 @@
   function myBookings(u){
     const mine = state.bookings.filter(b=>b.passengerId===u.id);
     if (!mine.length) return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${emptyStateHtml('ticket','لا حجوزات بعد — احجز رحلتك الأولى وستظهر هنا بكل تفاصيلها','احجز رحلتك الأولى',"A.goHomeCard('book')")}</div>`+myWaitlistHtml(u);
-    return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${mine.map(b=>`<div class="bk-card cmp-item">
+    const card=b=>`<div class="bk-card cmp-item">
     <div class="bk-head cmp-item-top"><div><span class="bk-route">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</span><br>
-    <span class="muted"> ${b.immediate?esc(b.datetime.replace('T',' ')):`<b>${esc(b.datetime.replace('T',' '))}</b>`} — ${seatNumbersLabel(b) || (b.seats + ' مقعد')} — الاستلام: ${pickupLabel(b)}</span></div>
+    <span class="muted"> ${b.immediate?fmtDT(b.datetime):`<b>${fmtDT(b.datetime)}</b>`} — ${seatNumbersLabel(b) || (b.seats + ' مقعد')} — الاستلام: ${pickupLabel(b)}</span></div>
     <div class="cmp-item-side">${b.price_snapshot?`<span class="bk-price">${b.price_snapshot.total} د.أ</span>`:`<span class="badge warn">تسعيرة تقديرية</span>`}<span class="cmp-ref">${esc(ticketCodeOf(b))}</span></div></div>
     <p style="margin:8px 0 0">${statusTracksHtml(b)} ${b.immediate?'<span class="badge warn"> طلب فوري</span>':'<span class="badge"> حجز مسبق</span>'}${b.isPrivate?'<span class="badge info"> حجز خاص — السيارة كاملة</span>':''}</p>
     ${bookingTimeline(b)}
@@ -6784,7 +6787,10 @@
     ${b.status==='pending_dispatch'?'<p class="muted"> نبحث لك عن سائق — سيظهر هنا فور قبول أحدهم طلبك</p>':''}
     ${poolOutcomeHtml(b)}
     ${ticketEligible(b)?`<p style="margin:0 0 8px"><button class="btn ticket-open-btn" onclick="A.openTicket('${b.id}')">إظهار التذكرة — امسح الـ QR عند الصعود</button></p>`:''}
-    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')"> تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')"> كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')"> أعد الطلب</button><button class="btn-sm btn-ghost" data-act="setTab" data-arg="trips"> الرحلات المنشورة</button>`:''}</p></div>`).join('')}</div>`+myWaitlistHtml(u);
+    <p class="row" style="margin-bottom:0">${['pending_dispatch','pending_quote','assigned','accepted'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.cancelBooking('${b.id}')">إلغاء</button>`:''}${b.driverId&&['assigned','accepted'].includes(b.status)?`<button class="btn-sm" onclick="A.openTrack('${b.id}')"> تتبع الرحلة</button>`:''}${b.status==='completed'&&b.driverId?(b.rating?`<span class="badge ok">تقييمك: ${'★'.repeat(b.rating)}${'☆'.repeat(5-b.rating)}</span>`:`<span class="row">قيّم السائق: ${[1,2,3,4,5].map(n=>`<button class="btn-sm btn-ghost" title="${n}/5" onclick="A.rateBooking('${b.id}',${n})">★${n}</button>`).join('')}</span>`):''} ${sosBtns(b)} ${shareTripHtml(b)} ${['completed','cancelled'].includes(b.status)?`<button class="btn-sm btn-ghost" onclick="A.repeatBooking('${b.id}')"> كرر الحجز</button>`:''}${['no_driver','expired'].includes(b.status)?`<button class="btn-sm btn" onclick="A.repeatBooking('${b.id}')"> أعد الطلب</button><button class="btn-sm btn-ghost" data-act="setTab" data-arg="trips"> الرحلات المنشورة</button>`:''}</p></div>`;
+    const active=mine.filter(b=>!['cancelled','no_driver','expired','no_show','completed'].includes(b.status));
+    const archive=mine.filter(b=>['cancelled','no_driver','expired','no_show','completed'].includes(b.status));
+    return pointsCardHtml(u)+`<div class="card"><h2>حجوزاتي</h2>${active.length?active.map(card).join(''):'<p class="muted">لا حجوزات نشطة حالياً.</p>'}${archive.length?`<details><summary>السجل السابق (${archive.length})</summary>${archive.map(card).join('')}</details>`:''}</div>`+myWaitlistHtml(u);
   }
 
   /* The driver's action controls for ONE parcel task (v27: extracted from the
@@ -6845,17 +6851,17 @@
       ? state.parcels.filter(p=>!['delivered','rejected_suspicious'].includes(p.status) && (p.driverId===u.id || driverCanClaimParcel(u, p))) : [];
     const v = parcelFormValues(); // preserved form state — survives preview re-renders
     return `<div class="card">${viewHeadHtml('إرسال أمانة / طرد')}
-    <form onsubmit="A.submitParcel(event)"><div class="grid g2">
+    <form onsubmit="A.submitParcel(event)"><h3>١) المسار والاستلام والتسليم</h3><div class="grid g2">
     <div><label>من مركز</label><select name="fromId" id="pc-from" onchange="A.parcelRouteChange('from')">${centerOptions(v.fromId)}</select></div>
     <div><label>إلى مركز</label><select name="toId" id="pc-to" onchange="A.parcelRouteChange('to')">${centerOptions(v.toId)}</select></div>
     ${geoOn() ? cascadeHtml('pc','pickup',v) + cascadeHtml('pc','delivery',v) : `<div><label>منطقة الاستلام</label><select name="pickupZoneId" id="pc-pzone" onchange="A.parcelFieldChange()">${zoneOptions(v.fromId, v.pickupZoneId)}</select></div>
     <div><label>منطقة التسليم</label><select name="deliveryZoneId" id="pc-dzone" onchange="A.parcelFieldChange()">${zoneOptions(v.toId, v.deliveryZoneId)}</select></div>`}
-    <div><label>الحجم</label><select name="size" id="pc-size" onchange="A.parcelFieldChange()"><option value="small" ${v.size==='small'?'selected':''}>صغير (×1)</option><option value="medium" ${v.size==='medium'?'selected':''}>متوسط (×1.5)</option><option value="large" ${v.size==='large'?'selected':''}>كبير (×2.25)</option></select></div>
+    </div><h3>٢) تفاصيل الطرد</h3><div class="grid g2"><div><label>الحجم</label><select name="size" id="pc-size" onchange="A.parcelFieldChange()"><option value="small" ${v.size==='small'?'selected':''}>صغير (×1)</option><option value="medium" ${v.size==='medium'?'selected':''}>متوسط (×1.5)</option><option value="large" ${v.size==='large'?'selected':''}>كبير (×2.25)</option></select></div>
     <div><label>الوزن التقريبي (كغ)</label><input name="weightKg" id="pc-weight" type="number" step="0.5" min="0" value="${esc(v.weightKg)}" onchange="A.parcelFieldChange()"></div>
     <div><label>وصف المحتويات (تُرفض المواد المحظورة تلقائياً)</label><input name="description" id="pc-desc" required value="${esc(v.description||'')}" onchange="A.parcelFieldChange()" placeholder="مثال: ملابس وكتب"></div>
     <div><label>نوع الأمانة</label><select name="category" id="pc-category" onchange="A.parcelFieldChange()">${PARCEL_CATEGORIES.map(c=>`<option value="${c}" ${v.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
     <div><label>صورة الأمانة (تُصغَّر وتُرفع مع الطلب)</label><input type="file" name="photoFile" accept="image/*" onchange="A.parcelPhotoInput(event)">${v.photoData?`<br>${parcelThumb({photo:v.photoData})} <button type="button" class="btn-sm btn-ghost" data-act="clearParcelPhoto">إزالة الصورة</button>`:''}</div>
-    <div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
+    </div><h3>٣) المستلم والإقرار</h3><div class="grid g2"><div><label>اسم المستلم</label><input name="recipientName" id="pc-rname" required value="${esc(v.recipientName||'')}" onchange="A.parcelFieldChange()"></div>
     <div><label>هاتف المستلم</label><input name="recipientPhone" id="pc-rphone" required value="${esc(v.recipientPhone||'')}" onchange="A.parcelFieldChange()"></div></div>
     <p class="muted">المرسل: ${esc(u.name)} — ${esc(u.phone)} (بيانات حسابك — تظهر للسائق الذي يتولّى أمانتك)</p>
     <div class="notice warn"> <b>مواد ممنوعة من النقل:</b> ${PROHIBITED_ITEMS.join('، ')}. أي أمانة مشبوهة تُرفض من السائق أو الإدارة مع بيان السبب للمرسل.</div>
@@ -6934,6 +6940,7 @@
     <div class="kpi"><b>${d.subscription?days+' يوم':'—'}</b><span>متبقٍ على الاشتراك ${d.subscription?('('+d.subscription.start+' ← '+d.subscription.end+')'+(d.subscription.founding?' — شهر مؤسس مجاني ':'')+(d.subscription.adminGrant?' —  شهر مجاني (منحة إدارة)':'')):''}</span></div>
     <div class="kpi"><b>${myComm.toFixed(2)} د.أ</b><span>عمولات مستحقة للمنصة (0.50/راكب أو أمانة مكتملة)</span></div>
     <div class="kpi"><b>${d.accepting?' يستقبل':' متوقف'}</b><span>قبول الطلبات <button class="btn-sm btn-ghost" data-act="toggleAccepting">تبديل</button></span></div></div>
+    ${hasActiveTrip?`<p><button class="btn-accent btn-cta" data-act="setTab" data-arg="mytrips">مسح تذكرة الراكب عند الصعود</button></p>`:''}
     ${days!==null && days<=5?`<div class="notice warn"> اشتراكك ينتهي خلال ${days} أيام — جدّد لتجنب الإيقاف. <button class="btn-sm btn-accent" data-act="renewSub">تجديد الاشتراك (إعلان تحويل CliQ — يُفعَّل بتأكيد الإدارة)</button></div>`:''}
     ${!subActive(d.subscription)?`<div class="notice err"> الاشتراك غير فعّال — لا يمكنك استقبال حجوزات. <button class="btn-sm btn-accent" data-act="renewSub">تفعيل/تجديد الاشتراك (إعلان تحويل CliQ)</button></div>`:''}
     </div>
@@ -6953,7 +6960,7 @@
     <p class="muted">عند التفعيل يظهر موقعك الحي لراكب الحجز النشط فقط على خريطته، ويتحدّث تلقائياً كل ~15 ثانية. أوقفه في أي وقت.</p>
     <p class="row"><span class="badge ${d.sharingLocation?'ok':'warn'}">${d.sharingLocation?'المشاركة مفعّلة ':'المشاركة متوقفة '}</span>
     <button class="btn-sm ${d.sharingLocation?'btn-bad':'btn-ok'}" data-act="toggleLocationShare">${d.sharingLocation?'إيقاف مشاركة موقعي':' مشاركة موقعي أثناء الرحلة'}</button>
-    ${d.liveLocation?`<span class="muted">آخر موقع مسجل: ${Number(d.liveLocation.lat).toFixed(5)}، ${Number(d.liveLocation.lng).toFixed(5)} — ${esc(String(d.liveLocation.at||'').replace('T',' '))}</span>`:'<span class="muted">لا موقع مسجل بعد</span>'}</p></div>` : ''}
+    ${d.liveLocation?`<span class="muted">آخر موقع مسجل: ${Number(d.liveLocation.lat).toFixed(5)}، ${Number(d.liveLocation.lng).toFixed(5)} — ${fmtDT(d.liveLocation.at||'')}</span>`:'<span class="muted">لا موقع مسجل بعد</span>'}</p></div>` : ''}
     <div class="tiles cmp-svcs">
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="book"><span class="tile-visual">🚗</span><b>احجز مقعداً</b><span>احجز رحلتك كراكب بنفس حسابك</span></div>
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="parcels"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
@@ -6983,13 +6990,13 @@
     const awaitingConfirm = myCompleted.filter(b=>!paymentSettled(b));
     const pendingSum = P.round2(awaitingConfirm.reduce((a,b)=>a+b.price_snapshot.total,0));
     return `    <div class="card">${viewHeadHtml(' مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)')}
-    <div class="cmp-dues-summary"><p> إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
+    <div class="notice warn"><b>المطلوب منك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b> — حوّله CliQ للإدارة ثم أعلن التحويل بالأسفل.</div><div class="cmp-dues-summary"><p> إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
     <p>تسوية دفعات الرحلات المكتملة: مُسوّاة (أكّدتَ استلامها): <b>${settledSum.toFixed(2)} د.أ</b> — بانتظار تأكيد استلامك: <b>${pendingSum.toFixed(2)} د.أ</b> <span class="muted">(لا تُحتسب الدفعة مُسوّاة إلا بعد موافقتك على الاستلام)</span></p>
     <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — سُوّي فعلاً (حوّلتَ وأكّدت الإدارة): ${driverDuesDeclared(u.id).toFixed(2)} د.أ${driverDuesPending(u.id)>0?` — بانتظار تأكيد الإدارة: ${driverDuesPending(u.id).toFixed(2)} د.أ (لا تُخصم من مستحقاتك حتى تُؤكَّد)`:''} — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
     <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')+(d.subscription.adminGrant?' —  هذه الفترة منحة إدارة مجانية':'')):'لا اشتراك بعد'} (الاشتراك ${S().subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p></div>
     ${state.payments.filter(p=>p.kind==='subscription'&&p.refId===u.id).slice(0,6).map(p=>p.status==='granted'
-      ? `<p><span class="badge ok"> منحة إدارة</span> شهر مجاني من الإدارة — ${esc(String(p.at).replace('T',' '))} — بلا أي مبلغ مستحق</p>`
-      : `<p><span class="badge">اشتراك</span> ${p.amount} د.أ — ${esc(String(p.at).replace('T',' '))}${p.status==='pending_admin_confirmation'?' — <span class="badge warn">بانتظار تأكيد الإدارة (لم يُفعَّل بعد)</span>':p.status==='rejected'?' — <span class="badge bad">رُفض من الإدارة</span>':p.status==='confirmed'?' — <span class="badge ok">مؤكد من الإدارة</span>':''}</p>`).join('')}
+      ? `<p><span class="badge ok"> منحة إدارة</span> شهر مجاني من الإدارة — ${fmtDT(p.at)} — بلا أي مبلغ مستحق</p>`
+      : `<p><span class="badge">اشتراك</span> ${p.amount} د.أ — ${fmtDT(p.at)}${p.status==='pending_admin_confirmation'?' — <span class="badge warn">بانتظار تأكيد الإدارة (لم يُفعَّل بعد)</span>':p.status==='rejected'?' — <span class="badge bad">رُفض من الإدارة</span>':p.status==='confirmed'?' — <span class="badge ok">مؤكد من الإدارة</span>':''}</p>`).join('')}
     <div class="notice info">حوّل مستحقاتك عبر CliQ إلى <b>${esc(platformCliqText())}</b> ثم أعلن التحويل هنا — تؤكد الإدارة الاستلام من لوحتها، ولا يُحتسب مؤكداً قبل ذلك.</div>
     ${ui.duesMode==='renew'?`<div class="notice info">تجديد اشتراك: حوّل ${S().subscriptionPrice} د.أ عبر CliQ إلى الإدارة ثم أعلن التحويل هنا مع مرجع العملية — يُفعَّل اشتراكك بعد تأكيد الإدارة.</div>`:''}
     <div class="row"><label>المبلغ الذي حوّلته فعلاً عبر CliQ (د.أ)</label><input id="dues-amount" type="number" step="0.01" min="0" max="${ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)}" value="${(ui.duesMode==='renew'?S().subscriptionPrice:driverDuesDeclarable(u.id)).toFixed(2)}" style="width:130px" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}><label>مرجع تحويل CliQ</label><input id="dues-ref" placeholder="رقم العملية (إلزامي)" style="width:150px"><button class="btn-accent" data-act="declareDuesPaid" ${(ui.duesMode==='renew'?false:driverDuesDeclarable(u.id)<=0)?'disabled':''}>أعلن أني حوّلت</button></div>
@@ -6997,7 +7004,7 @@
     ${awaitingConfirm.length?`<div class="card"><h2> دفعات رحلات بانتظار تأكيد استلامك</h2>
     <p class="muted">رحلات مكتملة لم تُسوَّ دفعاتها بعد — اضغط «موافق — استلمت الدفع» فقط عندما يصلك المبلغ فعلاً من الراكب (نقداً، أو تحويل CliQ إلى اسم CliQ الخاص بك).</p>
     <div class="tbl-wrap"><table><tr><th>المسار</th><th>الراكب</th><th>الأجرة</th><th>الدفع</th><th>إجراء</th></tr>
-    ${awaitingConfirm.map(b=>`<tr><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${esc(String(b.datetime).replace('T',' '))}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div></div>`:''}`;
+    ${awaitingConfirm.map(b=>`<tr><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${fmtDT(b.datetime)}</span></td><td>${esc(b.passengerName)}</td><td><span class="fare-big">${b.price_snapshot.total} د.أ</span></td><td>${b.paymentMethod==='cliq'?'CliQ':'نقداً'}<br><span class="muted">${b.paymentPassengerMarkedAt?'الراكب أكّد أنه دفع ✔':'لم يؤكد الراكب الدفع بعد'}</span></td><td><button class="btn-sm btn-ok" onclick="A.confirmPaymentReceived('${b.id}')">موافق — استلمت الدفع</button></td></tr>`).join('')}</table></div></div>`:''}`;
   }
 
   /* Driver profile & vehicle (v24): tab 'driverprofile', reached from
@@ -7056,7 +7063,7 @@
     const issueOpen = ui.tripIssueFor === t.id;
     return `<section class="card">
       <h3> رحلتي القادمة <span class="badge ${started ? 'ok' : t.status === 'full' ? 'warn' : 'info'}">${started ? 'انطلقت' : statusAr(t.status)}</span></h3>
-      <p style="margin:6px 0"><b>${esc(centerName(t.fromId))}</b> ← <b>${esc(centerName(t.toId))}</b> ·  الانطلاق: ${esc(String(t.datetime).replace('T', ' '))}<br>
+      <p style="margin:6px 0"><b>${esc(centerName(t.fromId))}</b> ← <b>${esc(centerName(t.toId))}</b> ·  الانطلاق: ${fmtDT(t.datetime)}<br>
       <span class="muted">المقاعد المحجوزة:</span> <b>${t.bookedSeats || 0}/${t.vehicleCapacity}</b>${tripWaitlistCount(t.id) ? `<br><span class="muted"> في قائمة الانتظار:</span> <b>${tripWaitlistCount(t.id)}</b> بانتظار توفر مقعد` : ''}</p>
       <div class="tbl-wrap"><table><tr><th>الراكب</th><th>نقطة الصعود</th><th>مقاعد</th><th>الحالة</th></tr>${rows}</table></div>
       <p class="row" style="margin:10px 0 0">
@@ -7083,12 +7090,12 @@
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(seatCap(),d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(seatCap(),d.vehicle.capacity)}" value="${Math.min(seatCap(),d.vehicle.capacity)}"></div>
     <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div>
-    <div><label>محطة توقف ١ (اختياري)</label><select name="stop1"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
+    </div><details><summary>خيارات إضافية: محطات توقف</summary><div class="grid g2"><div><label>محطة توقف ١ (اختياري)</label><select name="stop1"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
     <div><label>محطة توقف ٢ (اختياري)</label><select name="stop2"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
     <div><label>محطة توقف ٣ (اختياري)</label><select name="stop3"><option value="">— بدون توقف —</option>${centerOptions('')}</select><span class="muted">محطات تمر بها الرحلة بالترتيب بين الانطلاق والوجهة — يستطيع الراكب الصعود/النزول عندها، ويُحجز مقعده على مقطعه فقط.</span></div>
-    <div><label>محطة حي/تجمع سكني (اختياري — v46)</label><select name="stopLoc"><option value="">— بدون محطة حي —</option>${geoOn() ? (window.BARQ_GEO.flat || []).map((it, i) => `<option value="${i}">${esc(it.locality)} — ${esc(it.area)} (${esc(it.gov)})</option>`).join('') : ''}</select><span class="muted">محطة عند حي بعينه: تظهر للراكب باسم الحي، وتُسعَّر بأجرة أقرب مركز إليه (قرار المالك) — تُضاف بعد محطات المراكز في ترتيب المسار. لا يمكن أن يكون أقرب مركز للحي هو نقطة الانطلاق أو الوجهة نفسها.</span></div></div>
-    <p><button class="btn">نشر الرحلة</button></p></form>
-    <h3>رحلاتي</h3>${myTrips.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok"> يقبل أمانات</span>':''}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا رحلات بعد</p>'}</div>
+    <div><label>محطة حي/تجمع سكني (اختياري)</label><select name="stopLoc"><option value="">— بدون محطة حي —</option>${geoOn() ? (window.BARQ_GEO.flat || []).map((it, i) => `<option value="${i}">${esc(it.locality)} — ${esc(it.area)} (${esc(it.gov)})</option>`).join('') : ''}</select><span class="muted">محطة عند حي بعينه: تظهر للراكب باسم الحي، وتُسعَّر بأجرة أقرب مركز إليه — تُضاف بعد محطات المراكز في ترتيب المسار. لا يمكن أن يكون أقرب مركز للحي هو نقطة الانطلاق أو الوجهة نفسها.</span></div></div>
+    </div></details><p><button class="btn">نشر الرحلة</button></p></form>
+    <h3>رحلاتي</h3>${myTrips.length?`<div class="tbl-wrap"><table><tr><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الحالة</th></tr>${myTrips.map(t=>`<tr><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${fmtDT(t.datetime)}</td><td>${t.bookedSeats} / ${t.availableSeats}</td><td>${statusAr(t.status)}${t.acceptsParcels?'<br><span class="badge ok"> يقبل أمانات</span>':''}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا رحلات بعد</p>'}</div>
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
     ${myBookings.length?`<div class="tbl-wrap"><table class="req-cards"><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
     ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
@@ -7108,7 +7115,7 @@
     if (!openTrips.length) return '';
     const blocks = openTrips.map(t=>{
       const ps = claimableParcels(u).filter(p=>p.fromId===t.fromId && p.toId===t.toId);
-      return ps.length?`<h3> ${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))} — ${esc(String(t.datetime).replace('T',' '))}</h3>${ps.map(p=>parcelTaskCardHtml(p, u)).join('')}`:'';
+      return ps.length?`<h3> ${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))} — ${fmtDT(t.datetime)}</h3>${ps.map(p=>parcelTaskCardHtml(p, u)).join('')}`:'';
     }).join('');
     return blocks?`<div class="card"><h2> أمانات على رحلاتك المنشورة</h2>
     <p class="muted">أمانات متاحة على مسارات رحلاتك المنشورة التي تقبل الأمانات — تولَّها لتنقلها مع رحلتك.</p>
@@ -7419,12 +7426,12 @@
     return `<div class="tbl-wrap"><table class="resp-cards"><tr><th>رقم</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السعر المثبت</th><th>السائق والمركبة</th><th>الركاب معه</th><th>الحالة</th><th></th></tr>
     ${list.map(b=>`<tr><td data-label="رقم">${esc(ticketCodeOf(b))}${b.demo?' <span class="badge demo">تجريبي</span>':''}</td><td data-label="الراكب">${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone)}</span></td>
     <td data-label="المسار">${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}<br><span class="muted">${b.pickupPath?endpointText(b,'pickup'):(b.pickupType==='door'?' '+esc(b.pickupAddress||zoneName(b.pickupZoneId)):esc(zoneName(b.pickupZoneId)))}</span></td>
-    <td data-label="الموعد">${esc(b.datetime.replace('T',' '))}</td><td data-label="مقاعد">${b.seats}</td><td data-label="السعر المثبت">${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td data-label="السائق والمركبة">${b.driverId?esc(userName(b.driverId))+(driverVehicleText(b.driverId)?'<br>'+driverVehicleText(b.driverId):''):'—'}</td><td data-label="الركاب معه">${b.tripId?esc(tripPassengerNames(b.tripId).join('، ') || '—'):'<span class="muted">طلب مباشر</span>'}</td>
+    <td data-label="الموعد">${fmtDT(b.datetime)}</td><td data-label="مقاعد">${b.seats}</td><td data-label="السعر المثبت">${b.price_snapshot?b.price_snapshot.total+' د.أ':'<span class="badge warn">تقديرية — لا سعر بعد</span>'}</td><td data-label="السائق والمركبة">${b.driverId?esc(userName(b.driverId))+(driverVehicleText(b.driverId)?'<br>'+driverVehicleText(b.driverId):''):'—'}</td><td data-label="الركاب معه">${b.tripId?esc(tripPassengerNames(b.tripId).join('، ') || '—'):'<span class="muted">طلب مباشر</span>'}</td>
     <td data-label="الحالة">${statusTracksHtml(b)}</td><td class="row" data-label="إجراءات">${b.status==='pending_quote'?(ui.quoteEdit===b.id?`<input id="q-${b.id}" type="number" step="0.01" min="0" placeholder="المبلغ المعتمد (د.أ)" style="width:130px"><button class="btn-sm btn-ok" onclick="A.confirmBookingQuote('${b.id}')">تأكيد التسعيرة</button><button class="btn-sm btn-ghost" data-act="cancelBookingQuote">تراجع</button>`:`<button class="btn-sm btn-ok" onclick="A.setBookingQuote('${b.id}')">إدخال تسعيرة معتمدة</button>`):''}${['assigned','accepted','pending_dispatch','pending_quote'].includes(b.status)?`<button class="btn-sm btn-bad" onclick="A.adminCancelBooking('${b.id}')">إلغاء</button>`:''}</td></tr>`).join('')}</table></div>`;
   }
   function adminBookings(){ return `<div class="card"><h2>إدارة الحجوزات</h2>${bookingRows(state.bookings)}</div>`; }
   function adminTrips(){ return `<div class="card"><h2>إدارة الرحلات المنشورة</h2><div class="tbl-wrap"><table><tr><th>رقم</th><th>السائق والمركبة</th><th>المسار</th><th>الموعد</th><th>محجوز/متاح</th><th>الركاب معه</th><th>الحالة</th><th>إجراء</th></tr>
-    ${state.trips.map(t=>`<tr><td>${esc(tripCodeOf(t))}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}${driverVehicleText(t.driverId)?'<br>'+driverVehicleText(t.driverId):''}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${esc(t.datetime.replace('T',' '))}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${esc(tripPassengerNames(t.id).join('، ') || '—')}</td><td>${statusAr(t.status)}</td><td>${/* v43 (Stage 11, ج3): cancel an open/full trip — the server cancels its live bookings and notifies every passenger with the (mandatory) reason: admin_cancel_trip, s5 */['open','full'].includes(t.status)?(ui.cancelTripFor===t.id?`<span class="row"><input id="ct-reason-${t.id}" maxlength="500" placeholder="سبب الإلغاء — يصل الركاب كما هو"><button class="btn-sm btn-bad" onclick="A.adminCancelTrip('${t.id}')">تأكيد الإلغاء</button><button class="btn-sm btn-ghost" onclick="A.adminCancelTripArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.adminCancelTripArm('${t.id}')">إلغاء الرحلة</button>`):''}</td></tr>`).join('')}</table></div></div>`; }
+    ${state.trips.map(t=>`<tr><td>${esc(tripCodeOf(t))}${t.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(tripDriverName(t))}${driverVehicleText(t.driverId)?'<br>'+driverVehicleText(t.driverId):''}</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</td><td>${fmtDT(t.datetime)}</td><td>${t.bookedSeats}/${t.availableSeats}</td><td>${esc(tripPassengerNames(t.id).join('، ') || '—')}</td><td>${statusAr(t.status)}</td><td>${/* v43 (Stage 11, ج3): cancel an open/full trip — the server cancels its live bookings and notifies every passenger with the (mandatory) reason: admin_cancel_trip, s5 */['open','full'].includes(t.status)?(ui.cancelTripFor===t.id?`<span class="row"><input id="ct-reason-${t.id}" maxlength="500" placeholder="سبب الإلغاء — يصل الركاب كما هو"><button class="btn-sm btn-bad" onclick="A.adminCancelTrip('${t.id}')">تأكيد الإلغاء</button><button class="btn-sm btn-ghost" onclick="A.adminCancelTripArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.adminCancelTripArm('${t.id}')">إلغاء الرحلة</button>`):''}</td></tr>`).join('')}</table></div></div>`; }
   function adminParcels(){ return `<div class="card"><h2>إدارة الأمانات</h2><div class="tbl-wrap"><table><tr><th>رقم</th><th>المرسل ← المستلم</th><th>المسار</th><th>الوصف</th><th>السعر</th><th>الحالة</th><th>إثباتات</th><th>إجراء</th></tr>
     ${state.parcels.map(p=>`<tr><td>${esc(parcelCodeText(p))}${p.demo?' <span class="badge demo">تجريبي</span>':''}</td><td>${esc(p.senderName)} ← ${esc(p.recipientName)}<br><span class="muted">${esc(p.recipientPhone)}</span></td>
     <td>${esc(centerName(p.fromId))} ← ${esc(centerName(p.toId))}</td><td>${esc(p.description)}<br><span class="muted">${esc(p.category||'طرد عام')} — ${esc(PARCEL_SIZE_AR[p.size]||p.size)} — ${p.weightKg}كغ</span>${p.photo?'<br>'+parcelThumb(p):(p.photoName?'<br><span class="muted"> '+esc(p.photoName)+'</span>':'')}${p.status==='rejected_suspicious'?`<br><span style="color:#c0392b;font-weight:600">سبب الرفض: ${esc(p.rejectReason||'')} (بواسطة ${esc(p.rejectedBy||'')})</span>`:''}</td>
@@ -7721,8 +7728,8 @@
     ${b ? `<div class="card"><h2> ${esc(ticketCodeOf(b))} — <span class="badge ${b.status==='completed'?'ok':b.status==='cancelled'?'bad':'warn'}">${statusAr(b.status)}</span></h2>
     <table>
     <tr><th>المسار</th><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td></tr>
-    <tr><th>الموعد</th><td>${esc(String(b.datetime).replace('T',' '))}</td></tr>
-    ${trip ? `<tr><th>الرحلة المنشورة</th><td>${esc(centerName(trip.fromId))} ← ${esc(centerName(trip.toId))} — ${esc(String(trip.datetime).replace('T',' '))} — ${esc(statusAr(trip.status))}</td></tr>` : ''}
+    <tr><th>الموعد</th><td>${fmtDT(b.datetime)}</td></tr>
+    ${trip ? `<tr><th>الرحلة المنشورة</th><td>${esc(centerName(trip.fromId))} ← ${esc(centerName(trip.toId))} — ${fmtDT(trip.datetime)} — ${esc(statusAr(trip.status))}</td></tr>` : ''}
     <tr><th>الراكب</th><td>${esc(b.passengerName || '')} — ${esc(b.passengerPhone || '')}</td></tr>
     <tr><th>السائق</th><td>${esc(b.driverName || (drv ? drv.name : ''))} — ${esc(b.driverPhone || (drv ? drv.phone : ''))}</td></tr>
     <tr><th>المركبة</th><td>${drv && drv.driver && drv.driver.vehicle ? `${esc(drv.driver.vehicle.make || '')}${drv.driver.vehicle.year ? ' — ' + esc(String(drv.driver.vehicle.year)) : ''} — لوحة ${esc(drv.driver.vehicle.plate || '')}` : '—'}</td></tr>
@@ -7791,7 +7798,7 @@
     const rows = state.bookings.filter(b=>b.status==='completed');
     if (!rows.length) return '<p class="muted">لا رحلات مكتملة بعد.</p>';
     return `<div class="tbl-wrap"><table><tr><th>المرجع</th><th>المسار</th><th>الموعد</th><th>الراكب</th><th>السائق</th><th>الأجرة</th><th>عمولة المنصة</th></tr>
-    ${rows.map(b=>`<tr><td>${esc(ticketCodeOf(b))}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td>${b.price_snapshot ? b.price_snapshot.total + ' د.أ' : '—'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}</table></div>`;
+    ${rows.map(b=>`<tr><td>${esc(ticketCodeOf(b))}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${fmtDT(b.datetime)}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td>${b.price_snapshot ? b.price_snapshot.total + ' د.أ' : '—'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}</table></div>`;
   }
   function repDrillCommissions(){
     if (!state.commissions.length) return '<p class="muted">لا عمولات مسجلة بعد.</p>';
@@ -7808,7 +7815,7 @@
     const rows = state.bookings.filter(b=>b.status==='completed');
     if (!rows.length) return '<p class="muted">لا ركاب مكتملين بعد.</p>';
     return `<div class="tbl-wrap"><table><tr><th>الراكب</th><th>الهاتف</th><th>المسار</th><th>الموعد</th><th>المقاعد</th><th>السائق</th></tr>
-    ${rows.map(b=>`<tr><td>${esc(b.passengerName)}</td><td>${esc(b.passengerPhone || '')}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${b.seats}</td><td>${esc(b.driverName || userName(b.driverId))}</td></tr>`).join('')}</table></div>`;
+    ${rows.map(b=>`<tr><td>${esc(b.passengerName)}</td><td>${esc(b.passengerPhone || '')}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${fmtDT(b.datetime)}</td><td>${b.seats}</td><td>${esc(b.driverName || userName(b.driverId))}</td></tr>`).join('')}</table></div>`;
   }
   function repDrillExpenses(){
     if (!expensesLoaded()) return REF.expenses.failed ? '<p class="muted">تعذّر تحميل سجل المصروفات من الخادم.</p>' : '<p class="muted">جارٍ تحميل سجل المصروفات…</p>';
@@ -7996,7 +8003,7 @@
     <p class="muted">طلبات «اطلب سيارة» — طلبات مباشرة من الركاب بلا رحلة منشورة، منفصلة هنا عن حجوزات الرحلات المنشورة في قسم «الحجوزات».</p>
     <div class="row">${chip('all','الكل', direct.length)}${buckets.map(([k, lbl])=>chip(k, lbl, counts[k])).join('')}</div>
     ${shown.length?`<div class="tbl-wrap"><table><tr><th>المرجع</th><th>الراكب</th><th>المسار</th><th>الموعد</th><th>مقاعد</th><th>السائق</th><th>الأجرة</th><th>الحالة</th></tr>
-    ${shown.map(b=>`<tr><td>${esc(ticketCodeOf(b))}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone || '')}</span></td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${b.seats}</td><td>${b.driverId?esc(b.driverName || userName(b.driverId)):'—'}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'—'}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا طلبات مباشرة في هذه الحالة.</p>'}</div>`;
+    ${shown.map(b=>`<tr><td>${esc(ticketCodeOf(b))}</td><td>${esc(b.passengerName)}<br><span class="muted">${esc(b.passengerPhone || '')}</span></td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${fmtDT(b.datetime)}</td><td>${b.seats}</td><td>${b.driverId?esc(b.driverName || userName(b.driverId)):'—'}</td><td>${b.price_snapshot?b.price_snapshot.total+' د.أ':'—'}</td><td>${statusTracksHtml(b)}</td></tr>`).join('')}</table></div>`:'<p class="muted">لا طلبات مباشرة في هذه الحالة.</p>'}</div>`;
   }
   /* ---------- Stage 24 Part B (v61) — المصروفات (expense ledger) ----------
      The platform's OWN expenses (owner decision 2026-12-07: «اه اعمل
@@ -8336,7 +8343,7 @@
     <div class="kpi"><b>${model.kpis.net.toFixed(2)} د.أ</b><span>الصافي (الإيرادات − المصروفات)</span></div>
     </div>
     ${rows.length?`<div class="tbl-wrap"><table><tr><th>التاريخ</th><th>المسار</th><th>الراكب</th><th>الكابتن</th><th>الأجرة</th><th>الدفع</th><th>حالة الدفع</th><th>عمولة المنصة</th></tr>
-    ${rows.map(b=>`<tr><td>${esc(String(b.datetime).replace('T',' '))}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td><b>${b.price_snapshot.total} د.أ</b></td><td>${b.paymentMethod==='cliq'?'كليك':'كاش'}</td><td>${paymentSettled(b)?'<span class="badge ok">مؤكد من السائق</span>':'<span class="badge warn">بانتظار التأكيد</span>'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}
+    ${rows.map(b=>`<tr><td>${fmtDT(b.datetime)}</td><td>${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))}</td><td>${esc(b.passengerName)}</td><td>${esc(b.driverName || userName(b.driverId))}</td><td><b>${b.price_snapshot.total} د.أ</b></td><td>${b.paymentMethod==='cliq'?'كليك':'كاش'}</td><td>${paymentSettled(b)?'<span class="badge ok">مؤكد من السائق</span>':'<span class="badge warn">بانتظار التأكيد</span>'}</td><td>${commissionOfBooking(b)} د.أ</td></tr>`).join('')}
     <tr><th colspan="4">المجموع (${rows.length} رحلة مكتملة)</th><th>${totFare} د.أ</th><th colspan="2">منها مُسوّاة من السائقين: ${settledFare} د.أ</th><th>${totComm} د.أ</th></tr></table></div>`:'<p class="muted">لا رحلات مكتملة ضمن هذا التصفية بعد</p>'}</div>
     <div class="card"><h2>الأمانات المسلّمة</h2>
     ${model.parcels.length?`<div class="tbl-wrap"><table><tr><th>التاريخ</th><th>المسار</th><th>المرسل</th><th>السائق</th><th>الأجرة</th><th>عمولة المنصة</th><th>الحالة</th></tr>
@@ -8387,7 +8394,7 @@
     }
     const rows = REF.auditRows.rows||[];
     return `<div class="card"><h2>سجل العمليات والتدقيق (إداري ومالي)</h2><p class="muted">سجل الخادم — كل عملية موثقة بفاعلها ووقتها، ولا يمكن تعديله أو حذفه.</p><table><tr><th>الوقت</th><th>الفاعل</th><th>العملية</th></tr>
-    ${rows.map(a=>`<tr><td>${esc(String(a.created_at||'').replace('T',' ').slice(0,16))}</td><td>${esc(a.actor_name || a.actor_app_id || '—')}</td><td>${esc(a.action||'')}${a.entity?` <span class="muted">(${esc(a.entity)}${a.entity_id?(' '+esc(a.entity_id)):''})</span>`:''}</td></tr>`).join('')}</table>${rows.length?'':'<p class="muted">لا عمليات مسجلة بعد</p>'}</div>`;
+    ${rows.map(a=>`<tr><td>${fmtDT(a.created_at||'')}</td><td>${esc(a.actor_name || a.actor_app_id || '—')}</td><td>${esc(a.action||'')}${a.entity?` <span class="muted">(${esc(a.entity)}${a.entity_id?(' '+esc(a.entity_id)):''})</span>`:''}</td></tr>`).join('')}</table>${rows.length?'':'<p class="muted">لا عمليات مسجلة بعد</p>'}</div>`;
   }
 
   load(); render(); bootSync();
