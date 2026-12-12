@@ -54,7 +54,7 @@
              trackId:null, // v29: booking id open in the trip-tracking view (session-only)
              board:null, tripDetailId:null, ticketId:null, verify:null, verifyArm:null, scanStream:null, // v42 (Stage 10): timetable-board filters; open trip-details / ticket ids; driver ticket-verification result + no-show arm; camera scan stream (session-only)
              tripIssueFor:null, cancelTripFor:null, // v43 (Stage 11): the driver's open trip-issue form (trip id) / the admin's armed trip-cancel (trip id) — session-only UI state
-             warnFor:null, duesMode:null, bootError:false }; // v38: bootError = signed in but the core tables failed to load (honest error state, no stale fallback) // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
+             warnFor:null, duesMode:null, bootError:false, welcome:true, manualBoardFor:null, reportFrom:'', reportTo:'' }; // v38: bootError = signed in but the core tables failed to load (honest error state, no stale fallback) // v28: admin warning inline-dialog target user id (session-only) — v36: duesMode 'renew' = the dues card declares a subscription renewal
 
   /* v38 (Stage 6): the in-memory state starts EMPTY — no localStorage
      read, no demo seed. The loaders (bootSync → loadAllTables) fill it
@@ -2154,6 +2154,7 @@
     ${b.status==='awaiting_driver'&&b.driverId===u.id?`<span class="req-actions"><button class="btn-ok" onclick="A.approveTripBooking('${b.id}')">✔ موافقة على الحجز</button><button class="btn-bad" onclick="A.declineTripBooking('${b.id}')">✖ رفض الحجز</button></span>`:''}
     ${['accepted','boarded'].includes(b.status)&&b.driverId===u.id?bookingTimeline(b, true):''}
     ${b.driverId===u.id&&b.status==='accepted'?`<button class="btn-sm btn-ok" onclick="A.markBoarded('${b.id}')">✔ تأكيد صعود الراكب</button>`:''}
+    ${b.driverId===u.id&&b.status==='accepted'?(ui.manualBoardFor===b.id?`<span class="row"><input id="mb-reason-${b.id}" placeholder="سبب تعذر المسح (إلزامي) — طابق الاسم ورقم تلفون ${esc(b.passengerPhone||'')}" size="30"><button class="btn-sm btn-accent" onclick="A.manualBoardConfirm('${b.id}')">تأكيد صعود يدوي</button><button class="btn-sm btn-ghost" onclick="A.manualBoardArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-ghost" onclick="A.manualBoardArm('${b.id}')">تعذر المسح؟ تأكيد يدوي</button>`):''}
     ${b.driverId===u.id&&b.status==='boarded'?'<span class="badge ok">صعد الراكب ✔</span>':''}
     ${['accepted','boarded'].includes(b.status)?`<button class="btn-sm btn-cyan" onclick="A.completeBooking('${b.id}')">${b.isPrivate?'إكمال الرحلة':'إكمال الرحلة + عمولة'}</button>`:''}
     ${b.driverId===u.id&&b.status==='accepted'?(ui.verifyArm===b.id?`<span class="row"><span>تسجيل «لم يحضر»؟</span><button class="btn-sm btn-bad" onclick="A.markNoShow('${b.id}')">تأكيد — لم يحضر</button><button class="btn-sm btn-ghost" onclick="A.verifyArm(null)">تراجع</button></span>`:`<button class="btn-sm btn-bad" onclick="A.verifyArm('${b.id}')"> لم يحضر</button>`):''}
@@ -2448,6 +2449,22 @@
        actions (login / register / forgotPassword / resetPassword) are
        byte-identical to v47. */
     setAuthTab(t){ ui.authTab = (t === 'register') ? 'register' : 'login'; render(); },
+    startWelcome(tab){ ui.welcome=false; ui.splash=false; ui.authTab = tab==='register'?'register':'login'; render(); },
+    manualBoardArm(id){ ui.manualBoardFor=id; render(); },
+    manualBoardConfirm(id){ const u=me(); const b=state.bookings.find(x=>x.id===id);
+      const el=document.getElementById('mb-reason-'+id); const reason=el?String(el.value||'').trim():'';
+      if(!reason){ alert('اذكر سبب تعذر المسح أولاً'); return; }
+      if(!b||!u||b.driverId!==u.id||b.status!=='accepted') return;
+      audit(u.name, `تأكيد صعود يدوي عند تعذر المسح — حجز ${id} — الراكب ${b.passengerName} — السبب: ${reason}`);
+      ui.manualBoardFor=null; A.markBoarded(id); },
+    republishTrip(tripId){ const t=state.trips.find(x=>x.id===tripId); if(!t) return;
+      ui.tab='mytrips'; render();
+      setTimeout(()=>{ const f=document.querySelector('form[onsubmit*="publishTrip"]'); if(!f) return;
+        if(f.fromId) f.fromId.value=t.fromId; if(f.toId) f.toId.value=t.toId;
+        if(f.seats) f.seats.value=Math.min(seatCap(),(t.bookedSeats||0)+(t.availableSeats||0)||1);
+        if(f.parcelLimit) f.parcelLimit.value=String(t.parcelLimit==null?(t.acceptsParcels?4:0):t.parcelLimit);
+        f.scrollIntoView({behavior:'smooth'}); },50); },
+    printReport(){ if(typeof window!=='undefined' && window.print) window.print(); },
     togglePw(btn){ const wrap = btn && btn.closest ? btn.closest('.pw-wrap') : null;
       const inp = wrap ? wrap.querySelector('input') : null; if (!inp) return;
       const show = inp.type === 'password'; inp.type = show ? 'text' : 'password';
@@ -3450,7 +3467,7 @@
       // v45 (Stage 13): the draft also carries the segment (default:
       // the full route) and the seat-map selection (empty = the
       // server auto-assigns the lowest free seats).
-      ui.confirm = { kind:'trip', tripId, seats, total:price.total, price, paymentMethod:'cash', board:t.fromId, alight:t.toId, seatNumbers:[] };
+      ui.confirm = { kind:'trip', tripId, seats, total:price.total, price, paymentMethod:'cash', board:t.fromId, alight:t.toId, seatNumbers:[], holdUntil:Date.now()+5*60*1000 };
       ui.tab = 'confirm';
       render();
     },
@@ -3591,7 +3608,7 @@
       if ((t.bookedSeats||0) > 0){ alert('الحجز الخاص متاح فقط عندما تكون السيارة شاغرة بالكامل — هذه الرحلة عليها حجوزات بالفعل'); return; }
       if (bookingClosedFor(t)){ alert('أُغلق الحجز على هذه الرحلة — الانطلاق قريب'); return; }
       const price = privatePriceOf(t);
-      ui.confirm = { kind:'private', tripId, seats: t.vehicleCapacity, total: price.total, price, paymentMethod:'cash' };
+      ui.confirm = { kind:'private', tripId, seats: t.vehicleCapacity, total: price.total, price, paymentMethod:'cash', holdUntil:Date.now()+5*60*1000 };
       ui.tab = 'confirm';
       render();
     },
@@ -3777,7 +3794,7 @@
         vehicleCapacity:cap, bookedSeats:0, availableSeats:seats, status:'open',
         stops: locEff ? stops.concat([locEff]) : stops,
         stopLabels: stops.map(id => centerName(id)).concat(locName ? [locName] : []),
-        acceptsParcels: !!(f.acceptsParcels && f.acceptsParcels.checked) }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
+        parcelLimit: Math.max(0, Math.min(4, parseInt(f.parcelLimit && f.parcelLimit.value, 10) || 0)), acceptsParcels: (parseInt(f.parcelLimit && f.parcelLimit.value, 10) || 0) > 0 }; // per-trip parcels choice (spec scenario 2, step 6) — the form checkbox defaults to the driver's global acceptsParcels setting
       hideClientKey(trip, trip.clientKey);
       const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); ui.tab='mytrips'; render(); };
       if (tmLoaded()){
@@ -5384,7 +5401,7 @@
       hdrBell.setAttribute('aria-label', unread ? ('الإشعارات — ' + unread + ' غير مقروءة') : 'الإشعارات');
     }
     if (ui.bootError && authSession){ app.innerHTML = bootErrorView(); }
-    else if (!u){ app.innerHTML = loginView(); }
+    else if (!u){ app.innerHTML = ui.welcome ? welcomeView() : loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
     else app.innerHTML = userShell(u);
     /* v41 (Stage 9, PRD §11.1): the splash is a brief overlay ON TOP of
@@ -5394,7 +5411,7 @@
        the approved identity (owner guidelines 2026-12-06 §7): the
        lightning-road symbol, the name برق and the approved tagline
        «وجهتك أقرب» on the black identity surface. */
-    if (ui.splash) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#111111;color:#fff"><img src="logo-original.png" alt="برق" style="width:104px;height:104px;border-radius:26px"><div style="font-size:32px;font-weight:900;line-height:1.2;font-family:'Cairo','IBM Plex Sans Arabic',sans-serif">برق</div><div style="font-size:16px;font-weight:700;color:#F4C430">وجهتك أقرب</div></div>`;
+    if (ui.splash && u) app.innerHTML += `<div id="splash" style="position:fixed;inset:0;z-index:60;display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;background:#111111;color:#fff"><img src="logo-original.png" alt="برق" style="width:104px;height:104px;border-radius:26px"><div style="font-size:32px;font-weight:900;line-height:1.2;font-family:'Cairo','IBM Plex Sans Arabic',sans-serif">برق</div><div style="font-size:16px;font-weight:700;color:#F4C430">وجهتك أقرب</div></div>`;
     initMapSlots();
     navPush(); // v25 history: one entry per distinct view (deduped inside)
   }
@@ -5606,7 +5623,14 @@
      form renders NO password input (it emails a recovery link — the new
      password is set on Supabase's hosted page), so it needs no toggle.
      Field names and the four A.* handlers are unchanged. */
+  function welcomeView(){ return `<div id="splash" class="welcome-screen">
+    <img src="logo-original.png" alt="برق" class="welcome-logo">
+    <div class="welcome-name">برق</div><div class="welcome-tag">وجهتك أقرب</div>
+    <div class="welcome-road" aria-hidden="true"></div>
+    <button type="button" class="welcome-start" onclick="A.startWelcome('register')">ابدأ الآن</button>
+    <button type="button" class="welcome-login" onclick="A.startWelcome('login')">تسجيل الدخول</button></div>`; }
   function loginView(){ return `<div class="login-wrap"><div class="card auth-card">
+    <div class="auth-brand"><img src="logo-original.png" alt="" class="auth-logo"><div class="auth-tag">وجهتك أقرب</div></div>
     <div class="tabs auth-tabs" role="tablist" aria-label="تسجيل الدخول أو إنشاء حساب جديد"><button type="button" role="tab" aria-selected="${ui.authTab!=='register'}" class="auth-tab${ui.authTab!=='register'?' active':''}" data-act="setAuthTab" data-arg="login">تسجيل الدخول</button><button type="button" role="tab" aria-selected="${ui.authTab==='register'}" class="auth-tab${ui.authTab==='register'?' active':''}" data-act="setAuthTab" data-arg="register">حساب جديد</button></div>
     ${ui.authTab==='register' ? `<h3>إنشاء حساب جديد (راكب — ويمكنك التقديم كسائق لاحقاً)</h3>
     <form onsubmit="A.register(event)"><label>الاسم</label><input name="name" placeholder="الاسم الكامل" autocomplete="name" required>
@@ -5697,10 +5721,10 @@
     const unread = unreadNotifs(u);
     const badge = unread ? ` <span class="badge bad">${unread}</span>` : '';
     const tabs = shell==='driver'
-      ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
+      ? [['driver',ic('home'),'الرئيسية'],['dues',ic('receipt'),'التقارير']] 
       : [['home',ic('home'),'الرئيسية'],['mybookings',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
-      ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','request','track','ticket'].includes(ui.tab) ? 'driver' : (ui.tab==='tripdetails' ? 'trips' : ui.tab)))
+      ? (ui.tab==='dues' ? 'dues' : 'driver')
       : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm','request'].includes(ui.tab) ? 'home' : (ui.tab==='track' || ui.tab==='ticket' ? 'mybookings' : (ui.tab==='tripdetails' ? 'trips' : ui.tab))));
     let body='';
     /* v41 (Stage 9, PRD §11.1): a brand-new user (users.onboarded_at
@@ -5926,7 +5950,7 @@
     <div class="cmp-trip-top"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
     <span class="muted"> ${fmtDT(dt.slice(0, 10))}${(t.stops&&t.stops.length)?`<br> يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
     <span class="cmp-time-pill"><span class="board-time">${fmtDT(dt.slice(11, 16))}</span></span></div>
-    <div class="cmp-chips">${seatsLeftBadge(t)} <span class="seat-dots" aria-label="المقاعد">${Array.from({length:(t.bookedSeats||0)+(t.availableSeats||0)},(_,i)=>`<i class="${i<(t.availableSeats||0)?'on':''}"></i>`).join('')}</span> <span class="badge">متاح ${t.availableSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?`<span class="badge ok">أمانات: متبقٍ ${Math.max(0,4-(state.parcels||[]).filter(p=>p.driverId===t.driverId&&p.fromId===t.fromId&&p.toId===t.toId&&!['delivered','cancelled','rejected'].includes(p.status)).length)} من 4</span>`:'<span class="badge">لا أمانات</span>'}</div>
+    <div class="cmp-chips">${seatsLeftBadge(t)} <span class="seat-dots" aria-label="المقاعد">${Array.from({length:(t.bookedSeats||0)+(t.availableSeats||0)},(_,i)=>`<i class="${i<(t.availableSeats||0)?'on':''}"></i>`).join('')}</span> <span class="badge">متاح ${t.availableSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?`<span class="badge ok">أمانات: متبقٍ ${Math.max(0,(t.parcelLimit==null?4:t.parcelLimit)-(state.parcels||[]).filter(p=>p.driverId===t.driverId&&p.fromId===t.fromId&&p.toId===t.toId&&!['delivered','cancelled','rejected'].includes(p.status)).length)} من ${t.parcelLimit==null?4:t.parcelLimit}</span>`:'<span class="badge">لا أمانات</span>'}</div>
     <div class="cmp-trip-foot"><div class="cmp-price"><span class="bk-price">${price.total} د.أ</span><span class="muted">للمقعد الواحد</span></div>
     <div class="cmp-trip-actions"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</div></div></div>`;
   }
@@ -6349,7 +6373,7 @@
       : `<div class="confirm-map confirm-map-plain"><span>${esc(fromText)} ← ${esc(toText)}</span></div>`;
     return `<div class="confirm-wrap">
     <div class="confirm-mapwrap">${mapHtml}${backBtnHtml('map')}</div>
-    <div class="card confirm-sheet"><h2>أكّد التفاصيل</h2>
+    <div class="card confirm-sheet"><h2>أكّد التفاصيل</h2>${c.holdUntil?`<div class="notice info">مقاعدك محجوزة مؤقتاً لك حتى ${new Date(c.holdUntil).toLocaleTimeString('ar-JO-u-nu-latn',{hour:'2-digit',minute:'2-digit',hour12:false})} (٥ دقائق) — أكّد قبل انتهائها وإلا عادت متاحة لغيرك.</div>`:''}
     <div class="cmp-route-lines"><div class="cmp-rl"><span class="loc-dot pickup"></span><p class="confirm-route"><b>من:</b> ${esc(fromText)}${fromPath ? `<br><span class="muted">${esc(fromPath)}</span>` : ''}</p></div>
     <div class="cmp-rl"><span class="loc-dot delivery"></span><p class="confirm-route"><b>إلى:</b> ${esc(toText)}${toPath ? `<br><span class="muted">${esc(toPath)}</span>` : ''}</p></div></div>
     <p class="muted" style="margin-top:0">${dtText} — ${c.kind === 'private' ? ` حجز خاص — السيارة كاملة (${seats} مقاعد)` : `${seats} ${seats === 1 ? 'مقعد' : 'مقاعد'}`}</p>
@@ -7016,7 +7040,8 @@
     const awaitingConfirm = myCompleted.filter(b=>!paymentSettled(b));
     const pendingSum = P.round2(awaitingConfirm.reduce((a,b)=>a+b.price_snapshot.total,0));
     return `    <div class="card">${viewHeadHtml(' مستحقات برق — تدفعها أنت للإدارة (لا يدفعها الراكب)')}
-    <div class="notice warn"><b>المطلوب منك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b> — حوّله CliQ للإدارة ثم أعلن التحويل بالأسفل.</div><div class="cmp-dues-summary"><p> إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
+    <div class="notice warn"><b>المطلوب منك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b> — حوّله CliQ للإدارة ثم أعلن التحويل بالأسفل.</div>
+    <div class="notice info">قاعدة التسوية: تسوية أسبوعية أو فوراً عند بلوغ 15 د.أ، أيهما أسبق، مع مهلة يومين بعد الاستحقاق. ${driverDuesOwed(u.id)>=15?'<b>بلغت حد 15 د.أ — التسوية مستحقة الآن.</b>':'لم تبلغ حد 15 د.أ بعد.'} <button class="btn-sm btn-ghost" onclick="A.printReport()">طباعة / حفظ التقرير</button></div><div class="cmp-dues-summary"><p> إجمالي أجورك المحصّلة (رحلات مكتملة + أمانات مسلّمة — دُفعت لك مباشرة من الركاب/المرسلين): <b>${driverEarningsTotal(u.id).toFixed(2)} د.أ</b></p>
     <p>تسوية دفعات الرحلات المكتملة: مُسوّاة (أكّدتَ استلامها): <b>${settledSum.toFixed(2)} د.أ</b> — بانتظار تأكيد استلامك: <b>${pendingSum.toFixed(2)} د.أ</b> <span class="muted">(لا تُحتسب الدفعة مُسوّاة إلا بعد موافقتك على الاستلام)</span></p>
     <p>عمولات متراكمة عليك: <b>${driverCommissionsTotal(u.id).toFixed(2)} د.أ</b> (0.50 عن كل راكب مكتمل / أمانة مسلّمة) — سُوّي فعلاً (حوّلتَ وأكّدت الإدارة): ${driverDuesDeclared(u.id).toFixed(2)} د.أ${driverDuesPending(u.id)>0?` — بانتظار تأكيد الإدارة: ${driverDuesPending(u.id).toFixed(2)} د.أ (لا تُخصم من مستحقاتك حتى تُؤكَّد)`:''} — <b>المتبقي عليك الآن: ${driverDuesOwed(u.id).toFixed(2)} د.أ</b></p>
     <p>حالة الاشتراك: ${d.subscription?('حتى '+d.subscription.end+(subActive(d.subscription)?' — فعّال':' — منتهٍ')+(d.subscription.adminGrant?' —  هذه الفترة منحة إدارة مجانية':'')):'لا اشتراك بعد'} (الاشتراك ${S().subscriptionPrice} د.أ/شهر — يُسوّى للإدارة أيضاً)</p></div>
@@ -7115,7 +7140,7 @@
     <div><label>إلى</label><select name="toId">${centerOptions('amman')}</select></div>
     <div><label>التاريخ والوقت</label><input name="datetime" type="datetime-local" required></div>
     <div><label>المقاعد المتاحة (≤ سعة المركبة ${Math.min(seatCap(),d.vehicle.capacity)})</label><input name="seats" type="number" min="1" max="${Math.min(seatCap(),d.vehicle.capacity)}" value="${Math.min(seatCap(),d.vehicle.capacity)}"></div>
-    <div><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div>
+    <div><label>عدد الأمانات التي أستقبلها على هذه الرحلة (٠–٤)</label><select name="parcelLimit">${[0,1,2,3,4].map(n=>`<option value="${n}" ${n===(d.acceptsParcels!==false?4:0)?'selected':''}>${n}</option>`).join('')}</select><label><input type="checkbox" name="acceptsParcels" style="width:auto" ${d.acceptsParcels!==false?'checked':''}> أقبل الأمانات على هذه الرحلة</label><span class="muted">يأتي افتراضياً من إعداد «أقبل نقل الأمانات» في إعدادات عملك، ويمكنك تغييره لهذه الرحلة فقط — تظهر شارة «يقبل أمانات» على بطاقة الرحلة.</span></div>
     </div><details><summary>خيارات إضافية: محطات توقف</summary><div class="grid g2"><div><label>محطة توقف ١ (اختياري)</label><select name="stop1"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
     <div><label>محطة توقف ٢ (اختياري)</label><select name="stop2"><option value="">— بدون توقف —</option>${centerOptions('')}</select></div>
     <div><label>محطة توقف ٣ (اختياري)</label><select name="stop3"><option value="">— بدون توقف —</option>${centerOptions('')}</select><span class="muted">محطات تمر بها الرحلة بالترتيب بين الانطلاق والوجهة — يستطيع الراكب الصعود/النزول عندها، ويُحجز مقعده على مقطعه فقط.</span></div>
@@ -7125,7 +7150,7 @@
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
     ${myBookings.length?`<div class="tbl-wrap"><table class="req-cards"><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
     ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
-    <div class="card"><h2>رحلاتي المكتملة</h2>${myBookings.filter(b=>b.status==='completed').length?myBookings.filter(b=>b.status==='completed').map(b=>`<div class="bk-card"><span class="badge ok">✓ مكتملة</span> ${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))} — ${fmtDT(b.datetime)}<br><span class="muted">قبضت: ${b.price_snapshot?b.price_snapshot.total:0} د.أ — عمولة المنصة: ${b.isPrivate?0:((b.seats||1)*S().commissionPerPassenger).toFixed(2)} د.أ — الراكب: ${esc(b.passengerName||'')}</span></div>`).join(''):'<p class="muted">لا رحلات مكتملة بعد</p>'}</div>
+    <div class="card"><h2>رحلاتي المكتملة</h2>${myBookings.filter(b=>b.status==='completed').length?myBookings.filter(b=>b.status==='completed').map(b=>`<div class="bk-card"><span class="badge ok">✓ مكتملة</span> ${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))} — ${fmtDT(b.datetime)}<br><span class="muted">قبضت: ${b.price_snapshot?b.price_snapshot.total:0} د.أ — عمولة المنصة: ${b.isPrivate?0:((b.seats||1)*S().commissionPerPassenger).toFixed(2)} د.أ — صافيك: ${b.price_snapshot?(b.price_snapshot.total-(b.isPrivate?0:(b.seats||1)*S().commissionPerPassenger)).toFixed(2):0} د.أ — الراكب: ${esc(b.passengerName||'')} ${b.status==='completed'?'— صعد':'— لم يصعد'}</span><p class="row"><button class="btn-sm btn-ghost" onclick="A.setTab('mytrips')">التفاصيل</button>${b.tripId?`<button class="btn-sm btn-accent" onclick="A.republishTrip('${b.tripId}')">انشر مثلها</button>`:''}</p></div>`).join(''):'<p class="muted">لا رحلات مكتملة بعد</p>'}</div>
     ${ticketVerifyCardHtml(u)}
     ${driverTripParcelsHtml(u)}`;
   }
@@ -7274,7 +7299,7 @@
      section bodies and the SAME A.setAdminTab navigation (tab ids and
      history keys unchanged). The sprite below is the mockup's SVG symbol
      set, paths verbatim. */
-  const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n    <symbol id=\"i-search\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"m16 16 5 5\"/></symbol>\n  </defs>\n</svg>";
+  const BQ_SPRITE = "<svg width=\"0\" height=\"0\" style=\"position:absolute\" aria-hidden=\"true\">\n  <defs>\n    <symbol id=\"i-bolt\" viewBox=\"0 0 24 24\"><path d=\"M13 2 4 14h7l-1 8 9-12h-7z\"/></symbol>\n    <symbol id=\"i-menu\" viewBox=\"0 0 24 24\"><path d=\"M4 7h16M4 12h16M4 17h16\"/></symbol>\n    <symbol id=\"i-close\" viewBox=\"0 0 24 24\"><path d=\"m6 6 12 12M18 6 6 18\"/></symbol>\n    <symbol id=\"i-logout\" viewBox=\"0 0 24 24\"><path d=\"M10 4H5v16h5M15 8l4 4-4 4M19 12H9\"/></symbol>\n    <symbol id=\"i-chart\" viewBox=\"0 0 24 24\"><path d=\"M4 20v-9M10 20V4M16 20v-6M2 20h20\"/></symbol>\n    <symbol id=\"i-ticket\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"12\" rx=\"2\"/><path d=\"M9 6v12\"/></symbol>\n    <symbol id=\"i-bus\" viewBox=\"0 0 24 24\"><rect x=\"4\" y=\"4\" width=\"16\" height=\"13\" rx=\"2\"/><path d=\"M4 11h16\"/><circle cx=\"8\" cy=\"19.5\" r=\"1\"/><circle cx=\"16\" cy=\"19.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-box\" viewBox=\"0 0 24 24\"><path d=\"m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9\"/></symbol>\n    <symbol id=\"i-map\" viewBox=\"0 0 24 24\"><path d=\"m9 4-6 2v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14\"/></symbol>\n    <symbol id=\"i-tag\" viewBox=\"0 0 24 24\"><path d=\"M5 19 19 5\"/><circle cx=\"7\" cy=\"7\" r=\"2\"/><circle cx=\"17\" cy=\"17\" r=\"2\"/></symbol>\n    <symbol id=\"i-receipt\" viewBox=\"0 0 24 24\"><path d=\"M6 3h12v18l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6\"/></symbol>\n    <symbol id=\"i-cal\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"5\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M8 3v4M16 3v4\"/></symbol>\n    <symbol id=\"i-card\" viewBox=\"0 0 24 24\"><rect x=\"2\" y=\"5\" width=\"20\" height=\"14\" rx=\"2\"/><path d=\"M2 10h20M6 15h4\"/></symbol>\n    <symbol id=\"i-wallet\" viewBox=\"0 0 24 24\"><rect x=\"3\" y=\"6\" width=\"18\" height=\"13\" rx=\"2\"/><path d=\"M3 10h18\"/><circle cx=\"16\" cy=\"14.5\" r=\"1\"/></symbol>\n    <symbol id=\"i-users\" viewBox=\"0 0 24 24\"><circle cx=\"9\" cy=\"8\" r=\"3.2\"/><path d=\"M3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 5.2a3 3 0 0 1 0 5.6M18 14.8c1.8.7 3 2.4 3 5.2\"/></symbol>\n    <symbol id=\"i-check\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><path d=\"m8 12.5 2.7 2.7L16 9.5\"/></symbol>\n    <symbol id=\"i-buoy\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"9\"/><circle cx=\"12\" cy=\"12\" r=\"3.5\"/><path d=\"m5.6 5.6 3.9 3.9M14.5 14.5l3.9 3.9M18.4 5.6l-3.9 3.9M9.5 14.5l-3.9 3.9\"/></symbol>\n    <symbol id=\"i-trend\" viewBox=\"0 0 24 24\"><path d=\"m3 17 6-6 4 4 8-8M15 7h6v6\"/></symbol>\n    <symbol id=\"i-spark\" viewBox=\"0 0 24 24\"><path d=\"m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z\"/></symbol>\n    <symbol id=\"i-list\" viewBox=\"0 0 24 24\"><path d=\"M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01\"/></symbol>\n    <symbol id=\"i-bell\" viewBox=\"0 0 24 24\"><path d=\"M6 16v-5.5C6 7 8.6 4.5 12 4.5s6 2.5 6 6V16l1.5 3h-15z\"/><path d=\"M10.2 21a2 2 0 0 0 3.6 0\"/></symbol>\n    <symbol id=\"i-search\" viewBox=\"0 0 24 24\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"m16 16 5 5\"/></symbol>\n  </defs>\n</svg>";
   const ADMIN_GROUPS = [
     ['التحليل', [['dashboard','المؤشرات','i-chart'],['reports','التقارير','i-trend'],['ai','تحليلات ذكية','i-spark'],['audit','سجل العمليات','i-list']]],
     ['العمليات', [['bookings','الحجوزات','i-ticket'],['direct','طلبات مباشرة','i-bolt'],['trips','الرحلات','i-bus'],['livestatus','حالة السائقين','i-users'],['parcels','الأمانات','i-box'],['refsearch','بحث برقم مرجعي','i-search'],['geo','المناطق','i-map']]],
@@ -7320,7 +7345,7 @@
     <header class="top"><div class="wrap">
       <div class="brand"><div class="logo"><img src="assets/logo-symbol.svg" alt="برق"></div><span>برق</span><span class="tag">وجهتك أقرب</span></div>
       <div class="spacer"></div>
-      <div class="user"><span class="uname">${esc(u.name)}</span><div class="avatar" aria-hidden="true">${initial}</div></div>
+      <button class="iconbtn" onclick="A.setAdminTab('complaints')" aria-label="الإشعارات"><svg class="i"><use href="#i-bell"/></svg></button><div class="user"><span class="uname">${esc(u.name)}</span><div class="avatar" aria-hidden="true">${initial}</div></div>
       <button class="iconbtn bq-menu-btn" onclick="A.dashMenu(true)" aria-label="فتح القائمة" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg></button>
     </div></header>
     <main class="wrap">
@@ -7328,10 +7353,10 @@
       ${body}
     </main>
     <nav class="bnav" aria-label="التنقل السريع"><div class="wrap">
-      <button data-target="dashboard" data-act="setAdminTab" data-arg="dashboard"${cur('dashboard')}><svg class="i"><use href="#i-chart"/></svg>المؤشرات</button>
-      <button data-target="bookings" data-act="setAdminTab" data-arg="bookings"${cur('bookings')}><svg class="i"><use href="#i-ticket"/></svg>الحجوزات</button>
-      <button data-target="trips" data-act="setAdminTab" data-arg="trips"${cur('trips')}><svg class="i"><use href="#i-bus"/></svg>الرحلات</button>
-      <button class="bq-menu-btn" onclick="A.dashMenu(true)" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg>المزيد</button>
+      <button data-target="dashboard" data-act="setAdminTab" data-arg="dashboard"${cur('dashboard')}><svg class="i"><use href="#i-chart"/></svg>الرئيسية</button>
+      <button data-target="drivers" data-act="setAdminTab" data-arg="drivers"${cur('drivers')}><svg class="i"><use href="#i-users"/></svg>الكباتن</button>
+      <button data-target="commissions" data-act="setAdminTab" data-arg="commissions"${cur('commissions')}><svg class="i"><use href="#i-wallet"/></svg>المالية</button>
+      <button class="bq-menu-btn" onclick="A.dashMenu(true)" aria-expanded="false" aria-controls="bqdrawer"><svg class="i"><use href="#i-menu"/></svg>القائمة</button>
     </div></nav>
     <div class="scrim" onclick="A.dashMenu(false)"></div>
     <aside class="drawer" id="bqdrawer" aria-label="القائمة الرئيسية" aria-hidden="true">
