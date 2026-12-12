@@ -1578,6 +1578,10 @@
     if (pollTimer && typeof pollTimer.unref === 'function') pollTimer.unref(); // Node test runners: never hold the process open
     if (typeof document !== 'undefined' && document.addEventListener){
       document.addEventListener('visibilitychange', () => { if (!document.hidden) pollTables(); });
+      /* Security (owner 2026-12-12): idle session ends after 30 minutes. */
+      let lastAct = Date.now();
+      ['pointerdown','keydown','touchstart'].forEach(ev => document.addEventListener(ev, () => { lastAct = Date.now(); }, {passive:true}));
+      setInterval(() => { if (authSession && Date.now() - lastAct > 30*60*1000){ lastAct = Date.now(); A.logout(); alert('انتهت جلستك بعد 30 دقيقة دون نشاط — سجّل دخولك من جديد'); } }, 60000);
       window.addEventListener('focus', pollTables);
     }
   }
@@ -2035,7 +2039,8 @@
   }
   function readImageFile(file, cb, maxDim){
     if (!file) return;
-    if (!/^image\//.test(file.type||'')){ alert('اختر ملف صورة فقط (jpg/png…)'); return; }
+    if (!/^image\/(jpeg|png|webp)$/.test(file.type||'')){ alert('اختر صورة jpg أو png أو webp فقط'); return; }
+    if (file.size > 8*1024*1024){ alert('الصورة أكبر من 8 ميغابايت — اختر صورة أصغر'); return; }
     const reader = new FileReader();
     reader.onload = () => {
       const fallback = () => cb(String(reader.result||''), file.name||'');
@@ -5366,6 +5371,18 @@
        and logged-out screens have no menu to open. */
     const hdrMenu = document.getElementById('hdr-menu');
     if (hdrMenu) hdrMenu.style.display = (u && u.role !== 'admin' && u.role !== 'staff') ? '' : 'none';
+    /* Identity plan (2026-12-11): the top notifications bell — passenger
+       and captain alike, all of their notifications, unread count on the
+       badge. Same visibility rule as the menu button. */
+    const hdrBell = document.getElementById('hdr-bell');
+    if (hdrBell){
+      const showBell = !!(u && u.role !== 'admin' && u.role !== 'staff');
+      hdrBell.style.display = showBell ? '' : 'none';
+      const unread = showBell ? unreadNotifs(u) : 0;
+      const bellBadge = document.getElementById('hdr-bell-badge');
+      if (bellBadge){ bellBadge.textContent = unread ? String(unread) : ''; bellBadge.style.display = unread ? '' : 'none'; }
+      hdrBell.setAttribute('aria-label', unread ? ('الإشعارات — ' + unread + ' غير مقروءة') : 'الإشعارات');
+    }
     if (ui.bootError && authSession){ app.innerHTML = bootErrorView(); }
     else if (!u){ app.innerHTML = loginView(); }
     else if (u.role==='admin'||u.role==='staff'){ app.innerHTML = adminView(u); }
@@ -5681,7 +5698,7 @@
     const badge = unread ? ` <span class="badge bad">${unread}</span>` : '';
     const tabs = shell==='driver'
       ? [['driver',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mytrips',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]]
-      : [['home',ic('home'),'الرئيسية'],['trips',ic('bus'),'الرحلات المنشورة'],['mybookings',ic('ticket'),'حجوزاتي'],['menu',ic('menu'),'القائمة'+badge]];
+      : [['home',ic('home'),'الرئيسية'],['mybookings',ic('ticket'),'رحلاتي'],['menu',ic('menu'),'القائمة'+badge]];
     const activeTab = shell==='driver'
       ? (DRV_MENU_TABS.includes(ui.tab) ? 'menu' : (['book','parcels','mybookings','results','confirm','request','track','ticket'].includes(ui.tab) ? 'driver' : (ui.tab==='tripdetails' ? 'trips' : ui.tab)))
       : (PASS_MENU_TABS.includes(ui.tab) ? 'menu' : (['chat','results','confirm','request'].includes(ui.tab) ? 'home' : (ui.tab==='track' || ui.tab==='ticket' ? 'mybookings' : (ui.tab==='tripdetails' ? 'trips' : ui.tab))));
@@ -5907,9 +5924,9 @@
     const dt = String(t.datetime).replace('T', ' ');
     return `<div class="bk-card board-trip cmp-trip${left <= 0 ? ' board-full' : ''}">
     <div class="cmp-trip-top"><div><span class="bk-route">${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))}</span><br>
-    <span class="muted"> ${fmtDT(dt.slice(0, 10))} — ${esc(tripDriverName(t))}${dv.rating?` — ★ ${dv.rating}`:(t.driverRating!=null?` — ★ ${t.driverRating}`:'')}${dv.vehicle?`<br> ${esc(dv.vehicle.make)} — لوحة <span class="plate">${esc(dv.vehicle.plate)}</span>`:(t.vehicleMake?`<br> ${esc(t.vehicleMake)} — لوحة <span class="plate">${esc(t.vehiclePlate||'')}</span>`:'')}${(t.stops&&t.stops.length)?`<br> يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
+    <span class="muted"> ${fmtDT(dt.slice(0, 10))}${(t.stops&&t.stops.length)?`<br> يمر بـ: ${esc(tripStopsLabel(t))}`:''}</span></div>
     <span class="cmp-time-pill"><span class="board-time">${fmtDT(dt.slice(11, 16))}</span></span></div>
-    <div class="cmp-chips">${seatsLeftBadge(t)} <span class="badge">محجوز ${t.bookedSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?'<span class="badge ok"> يقبل أمانات</span>':''}</div>
+    <div class="cmp-chips">${seatsLeftBadge(t)} <span class="seat-dots" aria-label="المقاعد">${Array.from({length:(t.bookedSeats||0)+(t.availableSeats||0)},(_,i)=>`<i class="${i<(t.availableSeats||0)?'on':''}"></i>`).join('')}</span> <span class="badge">متاح ${t.availableSeats||0} من ${(t.bookedSeats||0)+(t.availableSeats||0)}</span>${t.acceptsParcels?`<span class="badge ok">أمانات: متبقٍ ${Math.max(0,4-(state.parcels||[]).filter(p=>p.driverId===t.driverId&&p.fromId===t.fromId&&p.toId===t.toId&&!['delivered','cancelled','rejected'].includes(p.status)).length)} من 4</span>`:'<span class="badge">لا أمانات</span>'}</div>
     <div class="cmp-trip-foot"><div class="cmp-price"><span class="bk-price">${price.total} د.أ</span><span class="muted">للمقعد الواحد</span></div>
     <div class="cmp-trip-actions"><button type="button" class="btn-sm btn-ghost" onclick="A.openTrip('${t.id}')">تفاصيل الرحلة</button>${t.driverId!==u.id?tripActionCell(t):'<span class="badge">رحلتك</span>'}</div></div></div>`;
   }
@@ -6010,7 +6027,7 @@
      item 4.5 stays unbuilt — it needs its own owner decision). */
   function requestCarView(u){
     const atm = Number(S().acceptanceTimeoutMinutes) || 0;
-    return `<div class="card"><h2> اطلب سيارة</h2>
+    return `<div class="card"><h2> اطلب مباشرة</h2>
     <div class="notice info">طلب سيارة بديل ثانوي يُبثّ للسائقين بسعر المنصة الثابت، والدفع للسائق مباشرة. القبول ليس مضموناً${atm ? ` ويُغلق الطلب بعد ${atm} دقيقة دون قبول` : ''}.</div>
     <p class="row" style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="trips"> تصفح الرحلات المنشورة أولاً</button></p></div>
     <div class="card book-card">${bookingCardInner(u, { direct:true })}</div>`;
@@ -6029,7 +6046,8 @@
     <h2 class="muted" style="margin:16px 4px 8px">خدمات أخرى</h2><div class="tiles cmp-svcs">
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="goHomeCard" data-arg="parcel"><span class="tile-visual">🛵</span><b>أرسل أمانة</b><span>أرسل طردك بين المحافظات</span></div>
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="chat"><span class="tile-visual">💬</span><b>احجز بالمحادثة</b><span>أسئلة قصيرة وإجابات بضغطة واحدة — بدون نماذج</span></div>
-    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="request"><span class="tile-visual">🚗</span><b>اطلب سيارة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="request"><span class="tile-visual">🚗</span><b>اطلب مباشرة</b><span>طلب يُبثّ للسائقين بسعر المنصة الثابت</span></div>
+    <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="trips"><span class="tile-visual">📅</span><b>احجز لاحقاً</b><span>سيارة كاملة بموعد وتاريخ تختارهما من الرحلات المنشورة</span></div>
     <div class="tile cmp-svc" role="button" tabindex="0" data-act="setTab" data-arg="assistant"><span class="tile-visual">🤖</span><b>مساعد برق</b><span>اسألني عن الرحلات والأسعار وحجوزاتك — أجيبك من بيانات برق الحقيقية</span></div>
     </div>`;
   }
@@ -6540,7 +6558,7 @@
     </div>
     <div class="card"><h3 style="margin-top:0">ما وجدت رحلة مناسبة في اللوحة؟</h3>
     <p class="muted">الرحلات المنشورة هي الأساس. «طلب سيارة» بديل عند الحاجة، وقبوله غير مضمون.</p>
-    <p style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="request"> اطلب سيارة</button></p></div>`;
+    <p style="margin-bottom:0"><button type="button" class="btn-ghost" data-act="setTab" data-arg="request"> اطلب مباشرة</button></p></div>`;
   }
 
   /* ================= v42 (Stage 10, Bundle 1 — أ2): trip details =================
@@ -6637,6 +6655,14 @@
     if (bi <= 0 && ai >= pts.length - 1) return '';
     return `<tr><td>مقطع من رحلة</td><td>${esc(centerName(t.fromId))} ← ${esc(centerName(t.toId))} (يمر بـ: ${esc(tripStopsLabel(t))})</td></tr>`;
   }
+  function functionalNo(u){ if(!u) return ''; const base=u.driver?1000:100; let h=0; for(const c of String(u.id)) h=(h*31+c.charCodeAt(0))%900; return String(base+h); }
+  function captainVerifyHtml(driverId){
+    const drv=state.users.find(x=>x.id===driverId && x.driver);
+    if(!drv) return `<div class="card captain-verify"><h2>التحقق من الكابتن</h2><p class="bad">✗ غير معتمد</p></div>`;
+    const active=drv.driver.verification==='approved' && drv.status!=='suspended';
+    const dv=drv.driver;
+    return `<div class="card captain-verify"><h2>امسح للتعرف على الكابتن</h2><p class="${active?'ok':'bad'}">${active?'✓ معتمد':'✗ غير معتمد'}</p><p><b>${esc(drv.name)}</b> — الرقم الوظيفي ${functionalNo(drv)}</p>${dv.photo?parcelThumb({photo:dv.photo}):''}<p>الهاتف: ${esc(drv.phone||'')}</p><p>السيارة: ${esc((dv.vehicle&&dv.vehicle.make)||'')} — لوحة ${esc((dv.vehicle&&dv.vehicle.plate)||'')}</p></div>`;
+  }
   function ticketView(u){
     const b = state.bookings.find(x => x.id === ui.ticketId);
     if (!b || b.passengerId !== u.id || !ticketEligible(b))
@@ -6657,7 +6683,7 @@
     <tr><td>السعر</td><td>${b.price_snapshot.total} د.أ</td></tr>
     ${b.driverId ? `<tr><td>السائق</td><td>${esc(tripDriverName({ driverId: b.driverId, driverName: b.driverName }))}</td></tr>` : ''}
     </table>
-    <div class="ticket-qr"><div class="cmp-qrbox">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}</div><p style="margin:10px 0 0">هذه تذكرتك الرسمية — وجّه الرمز لكاميرا السائق عند الصعود، وارفع إضاءة الشاشة ليسهل مسحه.</p><p style="margin:4px 0 0">أو أعطِ السائق رقم الحجز <b style="font-size:22px;letter-spacing:1px">${esc(ticketCodeOf(b))}</b></p></div>
+    <div class="ticket-total-strip">المجموع: ${b.price_snapshot.total} د.أ — حجز مؤكد</div><div class="ticket-qr ticket-stub"><div class="cmp-qrbox">${qr || '<p class="muted">تعذّر رسم رمز QR — أظهر رقم الحجز للسائق عند الصعود.</p>'}</div><p style="margin:10px 0 0">امسح عند الركوب — وجّه الرمز لكاميرا الكابتن، وارفع إضاءة الشاشة.</p><p style="margin:4px 0 0">أو أعطِ السائق رقم الحجز <b style="font-size:22px;letter-spacing:1px">${esc(ticketCodeOf(b))}</b></p></div>
     <p class="muted">هذه التذكرة مرتبطة بهذا الحجز فقط ولا تصلح لرحلة أخرى. الإلغاء مجاني في أي وقت من «حجوزاتي».</p>
     <p class="row" style="margin-bottom:0"><button class="btn-ghost" data-act="setTab" data-arg="mybookings"> حجوزاتي</button></p>
     </div>`;
@@ -7099,6 +7125,7 @@
     <div class="card"><h2>حجوزاتي كسائق (طلبات تولّيتها)</h2>
     ${myBookings.length?`<div class="tbl-wrap"><table class="req-cards"><tr><th>المسار</th><th>الراكب</th><th>الاستلام الدقيق</th><th>الموعد</th><th>مقاعد</th><th>الأجرة</th><th>إجراء</th></tr>
     ${myBookings.map(b=>driverIncomingRow(b, u)).join('')}</table></div>`:'<p class="muted">لا حجوزات تولّيتها بعد — الطلبات التي تقبلها تظهر هنا وفي رئيسية السائق</p>'}</div>
+    <div class="card"><h2>رحلاتي المكتملة</h2>${myBookings.filter(b=>b.status==='completed').length?myBookings.filter(b=>b.status==='completed').map(b=>`<div class="bk-card"><span class="badge ok">✓ مكتملة</span> ${esc(centerName(b.fromId))} ← ${esc(centerName(b.toId))} — ${fmtDT(b.datetime)}<br><span class="muted">قبضت: ${b.price_snapshot?b.price_snapshot.total:0} د.أ — عمولة المنصة: ${b.isPrivate?0:((b.seats||1)*S().commissionPerPassenger).toFixed(2)} د.أ — الراكب: ${esc(b.passengerName||'')}</span></div>`).join(''):'<p class="muted">لا رحلات مكتملة بعد</p>'}</div>
     ${ticketVerifyCardHtml(u)}
     ${driverTripParcelsHtml(u)}`;
   }
@@ -7402,7 +7429,7 @@
   function adminUsers(){
     const viewer = me();
     const customers = state.users.filter(x=>x.role==='user');
-    return `<div class="card"><h2>المستخدمون والركاب والصلاحيات — وإدارة المخالفات (إنذارات / إيقاف / حذف)</h2><div class="tbl-wrap"><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
+    return `<div class="card"><h2>الركاب/المشتركين والصلاحيات — وإدارة المخالفات (إنذارات / إيقاف / حذف)</h2><div class="tbl-wrap"><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
     ${state.users.map(x=>adminUserRow(x, viewer, 'users')).join('')}</table></div>
     <div class="notice info">نموذج الصلاحيات: المدير = كل شيء بما فيه الأسعار والإنذارات وإيقاف الحسابات وحذفها؛ الموظف = تشغيل ودعم فقط (يُمنع من تعديل الأسعار — جرّب من حساب staff@barq.jo)؛ المستخدم = راكب/سائق حسب الاعتماد. الإنذارات لا توقف أحداً تلقائياً: عند الإنذار الثالث يُظلَّل الصف «وصل للحد — بانتظار قرارك» وقرار الإيقاف لك وحدك بزر «إيقاف الحساب». الحساب الموقوف: لا يستقبل طلبات جديدة ولا يقبل/ينشر/يتولّى مهام (سائق) ورحلاته المنشورة تتوقف عن قبول حجوزات جديدة، ولا ينشئ حجوزات أو أمانات (راكب) — وتظهر له رسالة واضحة بحالة حسابه. الحذف نهائي ويزيل الحساب، وتبقى سجلاته التاريخية منسوبة لاسمه.</div></div>
     <div class="card"><h2>العملاء (حسابات الركاب والسائقين)</h2><div class="tbl-wrap"><table><tr><th>الاسم</th><th>التواصل</th><th>الدور</th><th>صفة سائق</th><th>حالة الحساب</th><th>إجراءات</th></tr>
