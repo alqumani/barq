@@ -56,6 +56,13 @@ header.top .spacer{flex:1}
 .hdr-menu-btn{background:var(--brand);color:var(--ink);border-radius:12px;min-width:44px;min-height:44px;padding:10px;display:flex;align-items:center;justify-content:center}
 .hdr-menu-btn svg{width:22px;height:22px;stroke:currentColor;stroke-width:2.4;fill:none;stroke-linecap:round}
 .hdr-menu-btn:active{transform:scale(.96)}
+/* Identity plan (2026-12-11): top notifications bell (passenger + captain).
+   White icon on the black header — the yellow stays a light dose, used
+   only for the unread count badge. */
+.hdr-bell-btn{position:relative;background:transparent;color:#fff;border-radius:12px;min-width:44px;min-height:44px;padding:10px;display:flex;align-items:center;justify-content:center}
+.hdr-bell-btn svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round}
+.hdr-bell-btn:active{transform:scale(.96)}
+.hdr-bell-badge{position:absolute;top:2px;inset-inline-end:2px;background:var(--brand);color:var(--ink);border-radius:999px;min-width:18px;height:18px;padding:0 5px;font-size:11px;font-weight:800;line-height:18px;text-align:center}
 .chip{background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.35);color:#fff;padding:5px 12px;border-radius:999px;font-size:12px}
 button{font-family:inherit;cursor:pointer;border:none;border-radius:12px;padding:10px 18px;font-size:14px;min-height:44px;touch-action:manipulation;transition:background .18s ease,transform .15s ease,box-shadow .2s ease}
 button:active{transform:scale(.98)}
@@ -907,3 +914,7 @@ body.bq-admin-mode > main{max-width:none;padding:0}
   .board-filters .bf-field{flex:1 1 44%}
   .board-filters .bf-reset{flex:1 1 100%}
 }
+.seat-dots{display:inline-flex;gap:4px;vertical-align:middle}.seat-dots i{width:10px;height:10px;border-radius:50%;background:#ddd;display:inline-block}.seat-dots i.on{background:#F4C430;border:1px solid #111}
+.ticket-total-strip{background:#F4C430;color:#111;font-weight:800;padding:10px;border-radius:10px;text-align:center;margin:10px 0}
+.ticket-stub{background:#111;color:#fff;border-radius:14px;padding:14px;border-inline-start:3px dashed #F4C430}.ticket-stub .cmp-qrbox{background:#fff;border-radius:10px;padding:8px;display:inline-block}
+.captain-verify{text-align:center}.captain-verify .ok{color:#137333;font-weight:800}.captain-verify .bad{color:#b3261e;font-weight:800}
