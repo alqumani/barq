@@ -918,3 +918,13 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .ticket-total-strip{background:#F4C430;color:#111;font-weight:800;padding:10px;border-radius:10px;text-align:center;margin:10px 0}
 .ticket-stub{background:#111;color:#fff;border-radius:14px;padding:14px;border-inline-start:3px dashed #F4C430}.ticket-stub .cmp-qrbox{background:#fff;border-radius:10px;padding:8px;display:inline-block}
 .captain-verify{text-align:center}.captain-verify .ok{color:#137333;font-weight:800}.captain-verify .bad{color:#b3261e;font-weight:800}
+/* Identity plan: welcome + auth brand + print */
+.welcome-screen{position:fixed;inset:0;z-index:60;background:#111111;color:#F5F5F5;display:flex;flex-flow:column nowrap;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center}
+.welcome-logo{width:120px;height:120px;border-radius:28px}
+.welcome-name{font-family:"Cairo","IBM Plex Sans Arabic",sans-serif;font-weight:900;font-size:44px;line-height:1.1}
+.welcome-tag{color:#F4C430;font-weight:700;font-size:19px}
+.welcome-road{width:min(420px,90vw);height:26px;margin:18px 0;background:repeating-linear-gradient(90deg,#F4C430 0 34px,transparent 34px 58px) center/100% 5px no-repeat;transform:perspective(120px) rotateX(38deg)}
+.welcome-start{width:min(420px,90vw);background:#F4C430;color:#111111;font-weight:800;font-size:18px;border-radius:14px;padding:16px}
+.welcome-login{background:transparent;color:#F5F5F5;font-weight:700;padding:10px 22px}
+.auth-brand{text-align:center;margin-bottom:12px}.auth-logo{width:84px;height:84px;border-radius:20px}.auth-tag{color:#111111;font-weight:800;margin-top:6px}
+@media print{.bottom-nav,.top,footer,.hdr-bell-btn,.hdr-menu-btn{display:none!important}body{background:#fff}}
