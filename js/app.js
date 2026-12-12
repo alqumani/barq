@@ -836,7 +836,7 @@
       driverId:tmUserAppId(row.driver_id), fromId:row.from_center, toId:row.to_center,
       datetime:tzNaive(row.trip_at), vehicleCapacity:row.vehicle_capacity, bookedSeats:row.seats_taken||0,
       availableSeats:Math.max(0,(row.seats_total||0)-(row.seats_taken||0)), status:row.status,
-      acceptsParcels:row.accepts_parcels!==false, driverName:row.driver_name||null,
+      acceptsParcels:row.accepts_parcels!==false, parcelLimit:(row.parcel_limit==null?null:row.parcel_limit), driverName:row.driver_name||null,
       /* v43 (Stage 11, ج1): the trip's start stamp (trips.started_at,
          s1/s5) — absent on a pre-cutover server, reads as null. */
       startedAt:row.started_at||null,
@@ -3468,6 +3468,7 @@
       // the full route) and the seat-map selection (empty = the
       // server auto-assigns the lowest free seats).
       ui.confirm = { kind:'trip', tripId, seats, total:price.total, price, paymentMethod:'cash', board:t.fromId, alight:t.toId, seatNumbers:[], holdUntil:Date.now()+5*60*1000 };
+      try{ if (t.tableId) sbRest('POST','rpc/hold_seats',{p_trip:t.tableId,p_seats:seats}).catch(()=>{}); }catch(e){}
       ui.tab = 'confirm';
       render();
     },
@@ -3799,7 +3800,7 @@
       const finish = () => { state.trips.unshift(trip); audit(u.name,'نشر رحلة جديدة'); ui.tab='mytrips'; render(); };
       if (tmLoaded()){
         tmCall('publish_trip', { p_from_center:trip.fromId, p_to_center:trip.toId, p_trip_at:trip.datetime, p_seats:seats, p_accepts_parcels:trip.acceptsParcels, p_client_key:trip.clientKey, p_stops: rpcStops.length ? rpcStops : null }, {
-          ok: res => { trip.tableAppId = res.trip_app_id; finish(); },
+          ok: res => { trip.tableAppId = res.trip_app_id; try{ sbRest('PATCH','trips?app_id=eq.'+encodeURIComponent(res.trip_app_id),{parcel_limit:trip.parcelLimit}).catch(()=>{}); }catch(e){} finish(); },
           reject: () => alert('تعذّر نشر الرحلة — تحقق من البيانات (المسار/المقاعد/الاشتراك) وحاول مجدداً'),
           fallback: connFail });
         return;
