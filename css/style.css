@@ -928,3 +928,34 @@ body.bq-admin-mode > main{max-width:none;padding:0}
 .welcome-login{background:transparent;color:#F5F5F5;font-weight:700;padding:10px 22px}
 .auth-brand{text-align:center;margin-bottom:12px}.auth-logo{width:84px;height:84px;border-radius:20px}.auth-tag{color:#111111;font-weight:800;margin-top:6px}
 @media print{.bottom-nav,.top,footer,.hdr-bell-btn,.hdr-menu-btn{display:none!important}body{background:#fff}}
+
+/* ===== Refero Lamborghini discipline (owner-approved 2026-12-16, local) =====
+   One yellow primary action per screen; black/off-white alternating
+   surfaces; 8px spacing; flat (no decorative shadows); big Cairo
+   headings. Settled identity/logo/nav/rules unchanged; semantic
+   ok/bad status colours kept for safety. Secondary yellow surfaces
+   demoted to neutral so #F4C430 signals only the main action. */
+:root{--shadow:none;--shadow-sm:none;--brand-tint:#F5F5F5;--brand-tint-line:#E3E3E3;--brand-pale:#ffffff;--info-bg:#F5F5F5;--info-line:#E3E3E3}
+header.top,.hero,.bottom-nav,.tile,.driver-row,.bk-card,.card,.kpi,.hero-search,.btn-accent,.hero-later{box-shadow:none}
+h2{font-family:"Cairo","IBM Plex Sans Arabic",sans-serif;font-weight:900;font-size:24px;line-height:1.3;margin:8px 0 16px}
+h3{font-family:"Cairo","IBM Plex Sans Arabic",sans-serif;font-weight:900;font-size:17px;margin:16px 0 8px}
+.hero{padding:24px;margin-bottom:16px}
+.hero-greet{font-family:"Cairo","IBM Plex Sans Arabic",sans-serif;font-weight:900;font-size:32px;line-height:1.2}
+.hero-sub{margin:8px 0 16px}
+main{padding:16px}
+.card{padding:16px;margin-bottom:16px}
+main .grid{gap:16px}.tiles{gap:16px;margin-bottom:16px}.tile{padding:16px}
+.bk-card{padding:16px;margin-bottom:8px}
+.hdr-menu-btn{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.35)}
+.hero-later{background:transparent;color:#fff;border:1.5px solid #fff}
+.tabs button.active{background:var(--ink);color:#fff;border-color:var(--ink)}
+.switch{background:#EDEDED}.switch button.active{background:var(--ink);color:#fff}
+.auth-tabs{background:#EDEDED;border-color:var(--line)}
+.info-chip,.badge,.badge.info{background:#fff;border:1px solid var(--line);color:var(--ink)}
+.badge.ok{background:var(--ok-bg);color:#0a5c41}.badge.bad{background:var(--bad-bg);color:#8f2438}.badge.warn{background:var(--warn-bg);color:#7a5205}
+.pw-eye{background:#fff;border-color:var(--line)}
+.demo-accts,.price-box,.captain{background:#fff;border-color:var(--line)}
+th{background:#F5F5F5}
+.menu-ic,.tile-visual,.loc-dot,.empty-state .es-ic{background:#F5F5F5;border-color:var(--line)}
+.barq-map,.confirm-map{background:#F5F5F5}
+.btn-cta{font-family:"Cairo","IBM Plex Sans Arabic",sans-serif;font-weight:900}
